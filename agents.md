@@ -147,8 +147,8 @@ All network I/O is **async**. **No** planning/specialist module may call an unin
 
 ### Ingestion (`contract_analysis/ingestion/`)
 
-- `parse_pdf(path) -> Document`
-- `chunk_document(document) -> list[ClauseChunk]`
+- `parse_pdf(path) -> Document` — PyMuPDF text only; no OCR. Unreadable pages are flagged.
+- `chunk_document(document) -> list[ClauseChunk]` — numbered sections, articles, and real schedule/appendix/exhibit labels (`Schedule A`, `Exhibit 1`). A sentence that merely starts with “schedule is …” is not a heading. A title-only parent section is merged into its first subsection. A line break after `Section` / `Article` / `Clause` does not start a new section.
 
 ### Retrieval (`contract_analysis/retrieval/`)
 
@@ -167,14 +167,15 @@ All network I/O is **async**. **No** planning/specialist module may call an unin
 - `async create_plan(state, runtime) -> AnalysisPlan`
 - `async replan(state, runtime) -> AnalysisPlan`
 - `validate_plan(plan, state) -> list[ValidationIssue]`
+- `repair_plan` (`planning/repair.py`) runs after materialization and again (chunk coverage only) in `validate_plan`. It fills omitted rule rows, a `ChunkTag` for every chunk, and a task for every applicable rule. The planner LLM is capped at `planning_chunk_tag_limit` (default 60); repair is what keeps large contracts from looping on `MISSING_CHUNK_COVERAGE`. Classification itself is not repaired: it is the planner’s `ContractType` plus `Confidence` enum, or `UNKNOWN` / `LOW` on fallback.
 
 ### Specialists (`contract_analysis/agents/`)
 
-- `async analyze_task(task, state, runtime) -> list[Finding]`
+- `async analyze_task(task, state, runtime) -> list[Finding]` — the prompt includes a clause index of every parsed section and the initial chunks plus one hop of cross-referenced chunks. Quotes are aligned to page text with whitespace/line-break folding (`locate_quote_offsets`); the stored `exact_quote` is the page slice. A `RISK_IDENTIFIED` finding with no grounded quote becomes `UNVERIFIED`. A finding that says a parsed section is missing or not found is downgraded (`reconcile_false_section_absence`) and linked to that chunk.
 
 ### Verification (`contract_analysis/agents/` or dedicated module per integration design)
 
-- `async verify_findings(state, runtime) -> list[VerificationResult]`
+- `async verify_findings(state, runtime) -> list[VerificationResult]` — one finding at a time. Additional evidence is a quote draft, not a strict `Evidence` object; offsets are resolved in code. A schema failure is retried once, then that finding is skipped so the rest of the batch still runs.
 
 ### Validation (`contract_analysis/validation/`)
 
@@ -196,7 +197,7 @@ All network I/O is **async**. **No** planning/specialist module may call an unin
 - Atomic **execution budget** (thread/async safe)
 - Instrumented **LLM** and **embedding** calls
 - Guarded **retrieval** invocation
-- Deterministic **calculator** (use `Decimal` / `FinancialAmount`)
+- Deterministic **calculator** (use `Decimal` / `FinancialAmount`). Agent tool schemas must use `REGISTERED_CALCULATOR_OPERATIONS` from `tools/calculator.py` (for example `percentage`, `date_difference`). Do not advertise a second operation list.
 - **Checkpoint** init (SQLite + `build_checkpoint_serializer()`)
 - **Progress** detection (consecutive no-progress rounds)
 - Structured **JSON event** logging to `CONTRACT_ANALYSIS_LOG_PATH`
@@ -318,6 +319,8 @@ Configured in `ExecutionLimits` ([`contract_analysis/core/config.py`](contract_a
 
 Enforce in **runtime code**, not prompts alone. Failed/exhausted runs must retain partial findings and report incomplete coverage. **Human review wait time does not** count toward active processing time.
 
+`RuntimeAdapter.can_retrieve` still stops retrieval for a task at `max_retrieval_calls_per_task` even when unlimited mode is on. Unlimited mode skips budget termination inside `BudgetManager`; it does not remove that per-task tool gate. The specialist tool loop itself is capped by `RuntimeAdapter.max_tool_loop_iterations` (8).
+
 ## Human review behavior
 
 1. `prepare_review_items` builds packages for unresolved ambiguities, unsupported conclusions, and similar issues (`requires_human_review` on validation issues).  
@@ -325,6 +328,7 @@ Enforce in **runtime code**, not prompts alone. Failed/exhausted runs must retai
 3. CLI collects decisions (`ACCEPT_INTERPRETATION`, `PROVIDE_INTERPRETATION`, `LEAVE_UNRESOLVED`).  
 4. `validate_human_decision` normalizes input; state resumes via checkpoint.  
 5. Report reflects `human_decisions` and `unresolved_findings` where applicable.
+6. Preparing review sets `termination_reason=human_judgment_required` so the run pauses. That reason alone does **not** force `OverallStatus.PARTIAL` after the decision is recorded. Budget exhaustion, critical failure, and incomplete coverage still do.
 
 ## Observability (LangSmith)
 
@@ -397,7 +401,7 @@ Rates include numerator and denominator and are `null` when the denominator is z
 
 ## Testing expectations
 
-Run: `python -m pytest tests -q` (core, ingestion, retrieval, rules, planning, agents, validation, human_review, reporting, runtime, tools, integration, observability). Current baseline: **199 tests passing** with mocked external APIs in agent/integration tests and a mocked LangSmith client. Tests force `LANGSMITH_TRACING=false` and use temporary checkpoint/log paths, never `.runtime/`. Observability tests must not upload to LangSmith.
+Run: `python -m pytest tests -q` (core, ingestion, retrieval, rules, planning, agents, validation, human_review, reporting, runtime, tools, integration, observability). Current baseline: **221 tests passing** with mocked external APIs in agent/integration tests and a mocked LangSmith client. Tests force `LANGSMITH_TRACING=false` and use temporary checkpoint/log paths, never `.runtime/`. Observability tests must not upload to LangSmith. Operator setup and CLI usage: [`README.md`](README.md).
 
 ## Definition of done (per module)
 

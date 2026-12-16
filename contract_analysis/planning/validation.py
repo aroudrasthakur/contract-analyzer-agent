@@ -16,7 +16,8 @@ from contract_analysis.rules.registry import (
 )
 from contract_analysis.rules.loader import load_general_rules
 
-_NON_SUBSTANTIVE_MARKER = "non-substantive"
+NON_SUBSTANTIVE_MARKER = "non-substantive"
+_NON_SUBSTANTIVE_MARKER = NON_SUBSTANTIVE_MARKER
 
 
 def _issue(

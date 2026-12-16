@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from contract_analysis.agents.runtime import AgentRuntime, LLMResponse, LLMToolCall
+from contract_analysis.tools.calculator import Calculator, CalculatorError
 from contract_analysis.agents.schemas import SpecialistFindingsOutput, VerificationOutput
 from contract_analysis.core.config import ExecutionLimits, Settings
 from contract_analysis.core.models import (
@@ -170,6 +171,7 @@ class MockRuntime:
     retrieval_calls: int = 0
     retrieval_by_task: dict[str, int] = field(default_factory=dict)
     calculator_calls: list[dict[str, Any]] = field(default_factory=list)
+    calculator_engine: Calculator = field(default_factory=Calculator)
     chunks: list[ClauseChunk] = field(default_factory=list)
     tool_loop_max: int = 5
 
@@ -264,12 +266,10 @@ class MockRuntime:
 
     def calculator(self, operation: str, operands: dict[str, Any]) -> dict[str, Any]:
         self.calculator_calls.append({"operation": operation, "operands": operands})
-        if operation == "add":
-            values = operands.get("values", [])
-            return {"result": sum(float(v) for v in values)}
-        if operation == "days_between":
-            return {"result": 30}
-        return {"result": None, "operation": operation}
+        try:
+            return self.calculator_engine.compute(operation, operands).model_dump(mode="json")
+        except CalculatorError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 def findings_output_for_rules(

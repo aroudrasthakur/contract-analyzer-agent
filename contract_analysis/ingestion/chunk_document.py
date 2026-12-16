@@ -38,8 +38,8 @@ _HEADING_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"^\s*(Schedule|SCHEDULE|Appendix|APPENDIX|Exhibit|EXHIBIT)\s+([A-Z0-9]+)\s*[\.:\-–—]?\s*(.*)$",
-            re.IGNORECASE,
+            r"^\s*(Schedule|SCHEDULE|Appendix|APPENDIX|Exhibit|EXHIBIT)\s+"
+            r"([A-Za-z0-9]+)\s*[\.:\-–—]?\s*(.*)$",
         ),
         "appendix",
     ),
@@ -67,6 +67,27 @@ _HEADING_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 _UNNUMBERED_HEADING = re.compile(r"^([A-Z][A-Z0-9\s,&\-]{2,60})\s*$")
+_SCHEDULE_STOPWORDS = frozenset(
+    {
+        "is",
+        "are",
+        "the",
+        "of",
+        "and",
+        "or",
+        "to",
+        "for",
+        "be",
+        "as",
+        "in",
+        "on",
+        "if",
+        "by",
+        "with",
+    }
+)
+_SCHEDULE_ID = re.compile(r"^(?:[A-Za-z]|\d{1,3}|[IVXLC]{1,6})$", re.IGNORECASE)
+
 _DEFINITION_LINE = re.compile(
     r'^[\s"\u201c]?([A-Z][A-Za-z0-9\s/&\-]{0,80}?)[\s"\u201d]'
     r"(?:means|shall mean|has the meaning|refers to)\b",
@@ -171,8 +192,11 @@ def _parse_heading_line(line: str) -> tuple[str, str] | None:
         if kind == "section":
             return m.group(1), (m.group(2) or "").strip()
         if kind == "appendix":
+            label_id = m.group(2)
+            if label_id.lower() in _SCHEDULE_STOPWORDS or not _SCHEDULE_ID.match(label_id):
+                continue
             label = m.group(1).title()
-            return f"{label} {m.group(2)}", (m.group(3) or "").strip()
+            return f"{label} {label_id}", (m.group(3) or "").strip()
         if kind == "decimal_title":
             return m.group(1), m.group(2).strip()
         if kind == "decimal":
@@ -188,6 +212,51 @@ def _parse_heading_line(line: str) -> tuple[str, str] | None:
         term = def_m.group(1).strip()
         return stable_id("def", term), f'"{term}"'
     return None
+
+
+def _line_continues_prior_section_reference(prev_line: str) -> bool:
+    """Detect wrapped cross-references like 'subject to Section\\n13. No limitation'."""
+    prev = prev_line.rstrip()
+    return bool(re.search(r"\b(?:Section|Article|Clause)\s*$", prev, re.IGNORECASE))
+
+
+def _section_is_heading_only(sec: _Section) -> bool:
+    """True when a section contains only its own title line (no body text)."""
+    nonempty = [ln.text.strip() for ln in sec.lines if ln.text.strip()]
+    if len(nonempty) != 1:
+        return False
+    only = nonempty[0]
+    parsed = _parse_heading_line(only)
+    if parsed is None:
+        return False
+    return parsed[0] == sec.section_id
+
+
+def _merge_heading_only_parents(sections: list[_Section]) -> list[_Section]:
+    """Fold standalone section titles into their first subsection chunk."""
+    if not sections:
+        return sections
+    merged: list[_Section] = []
+    i = 0
+    while i < len(sections):
+        sec = sections[i]
+        if (
+            _section_is_heading_only(sec)
+            and i + 1 < len(sections)
+            and sections[i + 1].parent_section_id == sec.section_id
+        ):
+            child = sections[i + 1]
+            child.lines = list(sec.lines) + list(child.lines)
+            if sec.heading and (
+                not child.heading or child.heading == child.section_id
+            ):
+                child.heading = sec.heading
+            merged.append(child)
+            i += 2
+            continue
+        merged.append(sec)
+        i += 1
+    return merged
 
 
 def _parent_section_id(section_id: str) -> str | None:
@@ -216,6 +285,11 @@ def _split_sections(records: list[_LineRecord]) -> list[_Section]:
     for idx, rec in enumerate(records):
         first_line = rec.text.splitlines()[0] if rec.text else ""
         parsed = _parse_heading_line(first_line.strip())
+        if parsed and idx > 0:
+            prev_lines = records[idx - 1].text.splitlines()
+            prev_last = prev_lines[-1].strip() if prev_lines else ""
+            if _line_continues_prior_section_reference(prev_last):
+                parsed = None
         if parsed:
             sid, heading = parsed
             boundaries.append((idx, sid, heading or sid))
@@ -259,7 +333,7 @@ def _split_sections(records: list[_LineRecord]) -> list[_Section]:
                     lines=orphan,
                 )
             )
-    return sections
+    return _merge_heading_only_parents(sections)
 
 
 def _lines_to_text(lines: list[_LineRecord]) -> str:

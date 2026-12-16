@@ -49,6 +49,7 @@ from contract_analysis.observability.summaries import (
     document_summary,
     findings_summary,
     issues_summary,
+    plan_validation_failure_summary,
     report_summary,
     review_items_summary,
     revision_summary,
@@ -65,6 +66,7 @@ from contract_analysis.observability.tracer import (
     activate,
 )
 from contract_analysis.planning import create_fallback_plan, create_plan, replan, validate_plan
+from contract_analysis.planning.repair import repair_plan
 from contract_analysis.reporting import aggregate_risks, build_report
 from contract_analysis.retrieval import build_indexes
 from contract_analysis.rules.loader import load_general_rules
@@ -349,6 +351,7 @@ async def planning_agent_node(state: AnalysisState, config: RunnableConfig) -> d
         "rule_assignments": {a.rule_id: a for a in plan.rule_assignments},
         "chunk_tags": {t.chunk_id: t for t in plan.chunk_tags},
         "iteration": plan.iteration,
+        "plan_validation_replan": False,
         "execution_budget": adapter.runtime.snapshot_budget(),
     }
     adapter.runtime.logger.emit(
@@ -408,10 +411,30 @@ async def validate_plan_node(state: AnalysisState, config: RunnableConfig) -> di
                 "investigation_complete": True,
                 "classification": resolve_classification(missing_state),  # type: ignore[arg-type]
             }
+        repaired = repair_plan(
+            plan,
+            state,
+            include_rule_assignments=False,
+            include_task_coverage=False,
+        )
+        if repaired != plan:
+            adapter.runtime.logger.emit(
+                "plan_auto_repaired",
+                component="validate_plan",
+                metadata={
+                    "chunk_tag_count": len(repaired.chunk_tags),
+                    "task_count": len(repaired.tasks),
+                },
+            )
+            plan = repaired
         issues = validate_plan(plan, state)
         updates: dict = {
+            "plan": plan,
+            "chunk_tags": {t.chunk_id: t for t in plan.chunk_tags},
+            "rule_assignments": {a.rule_id: a for a in plan.rule_assignments},
             "validation_issues": issues,
             "plan_correction_attempts": int(state.get("plan_correction_attempts", 0)),
+            "plan_validation_replan": False,
         }
         decision = "dispatch_all"
         if issues:
@@ -422,13 +445,15 @@ async def validate_plan_node(state: AnalysisState, config: RunnableConfig) -> di
             )
             span.event(
                 "Plan Validation Failed",
-                {"failures": issues_summary(issues)},
+                {"failures": plan_validation_failure_summary(issues)},
                 severity="WARNING",
             )
             attempts = int(state.get("plan_correction_attempts", 0))
             if attempts < adapter.limits.max_replanning_rounds and adapter.planning_budget_available():
                 updates["plan_correction_attempts"] = attempts + 1
                 updates["pending_tasks"] = []
+                updates["dispatch_batch_task_ids"] = []
+                updates["plan_validation_replan"] = True
                 decision = "replan_for_correction"
                 tracer.note(REPLAN_TRIGGER_NOTE, "plan_validation_failed")
             else:
@@ -451,7 +476,7 @@ async def validate_plan_node(state: AnalysisState, config: RunnableConfig) -> di
                 "plan_iteration": plan.iteration,
                 "decision": decision,
                 "validation_failure_count": len(issues),
-                "validation_failures": issues_summary(issues),
+                "validation_failures": plan_validation_failure_summary(issues),
                 "dispatch_task_ids": [t.task_id for t in updates.get("pending_tasks") or []],
             }
         )
@@ -479,9 +504,7 @@ def _filter_valid_tasks(tasks, state, issues):
 
 
 def route_after_validate_plan(state: AnalysisState) -> Literal["planning_agent", "dispatch_tasks"]:
-    issues = list((state.get("validation_issues") or {}).values())
-    attempts = int(state.get("plan_correction_attempts", 0))
-    if issues and attempts > 0 and attempts <= 2 and not state.get("pending_tasks"):
+    if state.get("plan_validation_replan"):
         return "planning_agent"
     return "dispatch_tasks"
 

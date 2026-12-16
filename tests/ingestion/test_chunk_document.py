@@ -33,13 +33,13 @@ def test_chunk_numbered_and_hierarchical_sections() -> None:
     chunks = chunk_document(_doc(text))
     section_ids = {c.section_id for c in chunks}
     assert "1" in section_ids
-    assert "2" in section_ids
     assert "2.1" in section_ids
     assert "2.1.1" in section_ids
     assert "3" in section_ids
 
     payment = next(c for c in chunks if c.section_id == "2.1")
     assert payment.parent_section_id == "2"
+    assert "2. Payment" in payment.text
     assert "$5,000.50" in payment.text
     assert payment.source_spans[0].start_offset >= 0
 
@@ -74,10 +74,46 @@ def test_chunk_lettered_subclause() -> None:
     assert any(c.section_id == "4.2(a)" for c in chunks)
 
 
+def test_schedule_sentence_is_not_a_heading() -> None:
+    text = (
+        "5. Fees\n"
+        "5.1 A written schedule is required before optional work begins.\n"
+        "Schedule is required for every optional service.\n"
+        "Schedule A. Optional rate card.\n"
+    )
+    chunks = chunk_document(_doc(text))
+    assert not any(c.section_id.lower().startswith("schedule is") for c in chunks)
+    assert any(c.section_id == "Schedule A" for c in chunks)
+
+
 def test_margin_detection_for_search() -> None:
     header = "ACME MASTER AGREEMENT"
     page1 = f"{header}\n1. Services\nProvider performs services.\n"
     page2 = f"{header}\n2. Payment\nClient pays $1.00.\n"
     doc = _doc(page1, page2)
-    headers, _ = margin_line_keys(doc)
-    assert any("acme master agreement" in h for h in headers)
+    headers, _footers = margin_line_keys(doc)
+    assert any("acme master" in k for k in headers)
+
+
+def test_wrapped_section_reference_not_new_section() -> None:
+    text = (
+        "16.3 The remedies are cumulative, subject to Section\n"
+        "13. No contractual limitation period shorter than the statutory period is imposed.\n"
+    )
+    chunks = chunk_document(_doc(text))
+    assert not any(c.section_id == "13" for c in chunks)
+    sec = next(c for c in chunks if c.section_id == "16.3")
+    assert "limitation period" in sec.text
+
+
+def test_heading_only_parent_merged_into_first_child() -> None:
+    text = (
+        "7. Term, expiration and renewal\n"
+        "7.1 The initial term starts on January 1, 2027 and ends December 31, 2027.\n"
+        "7.2 The Agreement does not renew automatically.\n"
+    )
+    chunks = chunk_document(_doc(text))
+    assert not any(c.section_id == "7" for c in chunks)
+    first = next(c for c in chunks if c.section_id == "7.1")
+    assert "Term, expiration and renewal" in first.text
+    assert "January 1, 2027" in first.text

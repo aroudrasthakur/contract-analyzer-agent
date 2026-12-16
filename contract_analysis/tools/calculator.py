@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-_OPERATIONS = frozenset(
+REGISTERED_CALCULATOR_OPERATIONS = frozenset(
     {
         "add",
         "subtract",
@@ -32,6 +32,8 @@ _OPERATIONS = frozenset(
         "subtract_business_days",
     }
 )
+
+_OPERATIONS = REGISTERED_CALCULATOR_OPERATIONS
 
 
 class DayAdjustmentConvention(StrEnum):

@@ -5,7 +5,6 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from contract_analysis.core.models import (
-    Evidence,
     FindingStatus,
     IssueType,
     Severity,
@@ -56,11 +55,22 @@ class VerificationIssueDraft(BaseModel):
     requires_human_review: bool = False
 
 
+class VerificationEvidenceDraft(BaseModel):
+    """Quote the verifier wants attached. Offsets are resolved against the document."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    chunk_id: str = ""
+    section_id: str = ""
+    page_number: int = 1
+    exact_quote: str = ""
+
+
 class VerificationOutput(BaseModel):
     model_config = _BASE
 
     finding_id: str
     verdict: Verdict
     explanation: str
-    additional_evidence: list[Evidence] = Field(default_factory=list)
+    additional_evidence: list[VerificationEvidenceDraft] = Field(default_factory=list)
     validation_issues: list[VerificationIssueDraft] = Field(default_factory=list)

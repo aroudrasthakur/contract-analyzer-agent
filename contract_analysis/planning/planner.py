@@ -24,6 +24,7 @@ from contract_analysis.core.state import AnalysisState
 from contract_analysis.planning.prompts import PLANNING_SYSTEM_PROMPT_APPENDIX
 from contract_analysis.planning.runtime import PlanningRuntime
 from contract_analysis.planning.normalize import plan_draft_from_llm
+from contract_analysis.planning.repair import repair_plan
 from contract_analysis.planning.schemas import PlanDraft, PlanDraftLlm, TaskDraft
 from contract_analysis.rules.loader import load_general_rules
 
@@ -419,7 +420,10 @@ async def create_plan(state: AnalysisState, runtime: PlanningRuntime) -> Analysi
             response_model=PlanDraftLlm,
         )
         draft = plan_draft_from_llm(draft_llm, state["document"])
-        return _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit)
+        return repair_plan(
+            _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit),
+            state,
+        )
     except _PLANNING_TRANSIENT_ERRORS as exc:
         _log_planning_failure(runtime, operation="planning_create", exc=exc)
         detail = _llm_failure_detail(exc)
@@ -511,7 +515,10 @@ async def replan(state: AnalysisState, runtime: PlanningRuntime) -> AnalysisPlan
                 )
             )
         draft = draft.model_copy(update={"tasks": enriched_tasks})
-        return _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit)
+        return repair_plan(
+            _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit),
+            state,
+        )
     except _PLANNING_TRANSIENT_ERRORS as exc:
         _log_planning_failure(runtime, operation="planning_replan", exc=exc)
         detail = _llm_failure_detail(exc)

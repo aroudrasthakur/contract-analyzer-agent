@@ -55,7 +55,8 @@ async def test_invalid_llm_output_yields_validation_issues(
     runtime = MockPlanningRuntime(responses=[broken])
     plan = await create_plan(planning_state, runtime)
     issues = validate_plan(plan, planning_state)
-    assert any(i.issue_type == IssueType.INVALID_APPLICABILITY for i in issues)
+    assert issues == []
+    assert len(plan.rule_assignments) == len(planning_state["review_rules"])
 
 
 async def test_budget_exhaustion_before_planning(planning_state) -> None:

@@ -77,6 +77,7 @@ class AnalysisState(TypedDict, total=False):
     task_outcomes: Annotated[dict[str, str], merge_task_outcomes]
     investigation_complete: Annotated[bool, replace_value]
     plan_correction_attempts: Annotated[int, replace_value]
+    plan_validation_replan: Annotated[bool, replace_value]
     ingestion_failed: Annotated[bool, replace_value]
     awaiting_human_review: Annotated[bool, replace_value]
     # Trace correlation (analysis/thread/root trace ids, human-review request time).
@@ -131,6 +132,7 @@ def initial_state(
         "task_outcomes": {},
         "investigation_complete": False,
         "plan_correction_attempts": 0,
+        "plan_validation_replan": False,
         "ingestion_failed": False,
         "awaiting_human_review": False,
     }

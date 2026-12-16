@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from contract_analysis.agents.schemas import EvidenceDraft, FindingDraft
 from contract_analysis.core.ids import stable_id
 from contract_analysis.core.models import (
@@ -15,6 +17,28 @@ from contract_analysis.core.models import (
 )
 
 
+def _collapse_whitespace(text: str) -> tuple[str, list[int]]:
+    """Collapse whitespace runs to one space and map each kept character to the source."""
+    out: list[str] = []
+    origins: list[int] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        if text[i].isspace():
+            j = i + 1
+            while j < length and text[j].isspace():
+                j += 1
+            if out and out[-1] != " ":
+                out.append(" ")
+                origins.append(i)
+            i = j
+            continue
+        out.append(text[i])
+        origins.append(i)
+        i += 1
+    return "".join(out), origins
+
+
 def locate_quote_offsets(
     document: Document,
     *,
@@ -25,9 +49,21 @@ def locate_quote_offsets(
         return None
     page_text = document.pages[page_number - 1].text
     idx = page_text.find(exact_quote)
-    if idx < 0:
+    if idx >= 0:
+        return idx, idx + len(exact_quote)
+    collapsed_page, origins = _collapse_whitespace(page_text)
+    collapsed_quote, _ = _collapse_whitespace(exact_quote.strip())
+    collapsed_quote = collapsed_quote.strip()
+    if not collapsed_quote:
         return None
-    return idx, idx + len(exact_quote)
+    pos = collapsed_page.find(collapsed_quote)
+    if pos < 0 or pos + len(collapsed_quote) > len(origins):
+        return None
+    start = origins[pos]
+    end = origins[pos + len(collapsed_quote) - 1] + 1
+    if end <= start:
+        return None
+    return start, end
 
 
 def evidence_from_draft(
@@ -42,12 +78,13 @@ def evidence_from_draft(
     if offsets is None:
         return None
     start, end = offsets
+    page_slice = document.pages[draft.page_number - 1].text[start:end]
     return Evidence(
         document_id=document.document_id,
         chunk_id=draft.chunk_id,
         section_id=draft.section_id,
         page_number=draft.page_number,
-        exact_quote=draft.exact_quote,
+        exact_quote=page_slice,
         start_offset=start,
         end_offset=end,
     )
@@ -168,6 +205,99 @@ def select_company_policies(
         if policy.assigned_agent == role:
             selected.append(policy)
     return selected
+
+
+_ABSENT_SECTION = re.compile(
+    r"\b(?:Section|Article|Clause)\s+([0-9]+(?:\.[0-9]+)*)\b"
+    r"[^.]{0,160}?\b(?:missing|not found|not present|does not exist|is absent|"
+    r"cannot be found|not in the (?:supplied )?evidence|which is not found)\b",
+    re.IGNORECASE,
+)
+
+
+def reconcile_false_section_absence(finding: Finding, chunks: list) -> Finding:
+    """Downgrade absence claims when the named section was parsed into chunks."""
+    claimed = {
+        match.group(1)
+        for match in _ABSENT_SECTION.finditer(f"{finding.title}. {finding.observation}")
+    }
+    if not claimed:
+        return finding
+    present = []
+    seen: set[str] = set()
+    for section_id in claimed:
+        for chunk in chunks:
+            chunk_section = getattr(chunk, "section_id", "")
+            if chunk_section == section_id or chunk_section.startswith(f"{section_id}."):
+                chunk_id = chunk.chunk_id
+                if chunk_id not in seen:
+                    seen.add(chunk_id)
+                    present.append(chunk)
+    if not present:
+        return finding
+    labels = ", ".join(sorted({chunk.section_id for chunk in present}))
+    note = (
+        f"Parsed sections {labels} exist in the contract. "
+        "The draft treated them as absent without citing them."
+    )
+    related = list(finding.related_chunk_ids)
+    for chunk in present:
+        if chunk.chunk_id not in related:
+            related.append(chunk.chunk_id)
+    status = finding.status
+    severity = finding.severity
+    if status in (
+        FindingStatus.AMBIGUOUS,
+        FindingStatus.MISSING,
+        FindingStatus.RISK_IDENTIFIED,
+        FindingStatus.NOT_APPLICABLE,
+    ):
+        status = FindingStatus.UNVERIFIED
+        severity = Severity.LOW
+    info = list(finding.missing_information)
+    if note not in info:
+        info.append(note)
+    return finding.model_copy(
+        update={
+            "status": status,
+            "severity": severity,
+            "observation": f"{finding.observation.rstrip()} {note}",
+            "related_chunk_ids": related,
+            "missing_information": info,
+        }
+    )
+
+
+def expand_with_cross_references(
+    selected: list,
+    all_chunks: list,
+    *,
+    limit: int = 16,
+) -> list:
+    """Add chunks targeted by cross-references on the chunks already in context."""
+    by_section: dict[str, list] = {}
+    for chunk in all_chunks:
+        by_section.setdefault(chunk.section_id, []).append(chunk)
+    seen = {chunk.chunk_id for chunk in selected}
+    extra: list = []
+    for chunk in selected:
+        refs = list(getattr(chunk, "cross_references", []) or [])
+        for ref in refs:
+            candidates = list(by_section.get(ref, []))
+            root = ref.split(".")[0]
+            if root != ref:
+                candidates.extend(by_section.get(root, []))
+            for section_id, kids in by_section.items():
+                if section_id == ref or section_id.startswith(f"{ref}."):
+                    candidates.extend(kids)
+            for target in candidates:
+                if target.chunk_id in seen:
+                    continue
+                seen.add(target.chunk_id)
+                extra.append(target)
+                if len(extra) >= limit:
+                    return [*selected, *extra]
+    return [*selected, *extra]
 
 
 def select_initial_chunks(

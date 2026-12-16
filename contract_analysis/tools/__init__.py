@@ -1,6 +1,7 @@
 """Deterministic agent tools."""
 
 from contract_analysis.tools.calculator import (
+    REGISTERED_CALCULATOR_OPERATIONS,
     BusinessCalendar,
     Calculator,
     CalculatorError,
@@ -10,6 +11,7 @@ from contract_analysis.tools.calculator import (
 from contract_analysis.tools.langchain_tools import CalculatorToolInput, build_calculator_tool
 
 __all__ = [
+    "REGISTERED_CALCULATOR_OPERATIONS",
     "BusinessCalendar",
     "Calculator",
     "CalculatorError",

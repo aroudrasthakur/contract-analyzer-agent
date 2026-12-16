@@ -8,8 +8,10 @@ from pydantic import ValidationError
 
 from contract_analysis.agents.findings import (
     ensure_rule_coverage,
+    expand_with_cross_references,
     finding_from_draft,
     prior_findings_from_state,
+    reconcile_false_section_absence,
     select_company_policies,
     select_initial_chunks,
     select_rules,
@@ -86,7 +88,10 @@ async def analyze_task(
 
     assigned_rules = select_rules(review_rules, task.rule_ids)
     policies = select_company_policies(state.get("company_policies"), task.agent_role)
-    initial_chunks = select_initial_chunks(all_chunks, task.initial_chunk_ids)
+    initial_chunks = expand_with_cross_references(
+        select_initial_chunks(all_chunks, task.initial_chunk_ids),
+        all_chunks,
+    )
     prior = prior_findings_from_state(findings_state, task.previous_finding_ids)
 
     allowed = allowed_tools_for_role(task.agent_role)
@@ -102,6 +107,7 @@ async def analyze_task(
         prior_findings=prior,
         validation_feedback=task.validation_feedback,
         budget_summary=runtime.budget_summary(),
+        clause_chunks=all_chunks,
     )
 
     messages = await run_tool_loop(
@@ -116,11 +122,14 @@ async def analyze_task(
     output = await _invoke_specialist_structured(runtime, messages, task.task_id)
 
     built: list[Finding] = [
-        finding_from_draft(
-            draft,
-            task_id=task.task_id,
-            agent_role=task.agent_role,
-            document=document,
+        reconcile_false_section_absence(
+            finding_from_draft(
+                draft,
+                task_id=task.task_id,
+                agent_role=task.agent_role,
+                document=document,
+            ),
+            all_chunks,
         )
         for draft in output.findings
     ]

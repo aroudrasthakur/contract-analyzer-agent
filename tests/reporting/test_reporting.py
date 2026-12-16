@@ -80,6 +80,15 @@ def test_failed_status_when_terminated_without_findings() -> None:
     assert determine_overall_status(state) == OverallStatus.FAILED
 
 
+def test_human_judgment_reason_does_not_force_partial() -> None:
+    plain = base_state(findings={})
+    marked = base_state(findings={})
+    marked["execution_budget"] = ExecutionBudget(
+        termination_reason=TerminationReason.HUMAN_JUDGMENT_REQUIRED
+    )
+    assert determine_overall_status(marked) == determine_overall_status(plain)
+
+
 def test_partial_status_when_coverage_incomplete() -> None:
     state = base_state(findings={})
     assert determine_overall_status(state) == OverallStatus.PARTIAL

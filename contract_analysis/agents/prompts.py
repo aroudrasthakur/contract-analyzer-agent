@@ -334,6 +334,20 @@ def _format_policies(policies: list[CompanyPolicy]) -> str:
     return "\n\n".join(blocks)
 
 
+def _format_clause_index(chunks: list[ClauseChunk]) -> str:
+    if not chunks:
+        return "(no parsed sections)"
+    lines = [
+        "CLAUSE INDEX (every section parsed from the contract). "
+        "A section listed here exists. Do not report it as missing, not found, or absent. "
+        "Call lookup_clause before marking a rule NOT_APPLICABLE, MISSING, or AMBIGUOUS "
+        "because a provision was not in the initial chunks.",
+    ]
+    for chunk in chunks:
+        lines.append(f"- {chunk.section_id} | {chunk.heading}")
+    return "\n".join(lines)
+
+
 def _format_chunks(chunks: list[ClauseChunk]) -> str:
     if not chunks:
         return "(no initial clause chunks supplied)"
@@ -377,6 +391,7 @@ def compose_specialist_messages(
     prior_findings: list[Finding],
     validation_feedback: str,
     budget_summary: str,
+    clause_chunks: list[ClauseChunk] | None = None,
 ) -> list[dict[str, str]]:
     """Build chat messages for a specialist agent invocation."""
     specialist_prompt = SPECIALIST_PROMPTS[role]
@@ -401,6 +416,8 @@ def compose_specialist_messages(
             validation_feedback or "(none)",
             "Remaining execution budget:",
             budget_summary,
+            "Clause index:",
+            _format_clause_index(clause_chunks if clause_chunks is not None else initial_chunks),
             "Initial assigned clause chunks:",
             _format_chunks(initial_chunks),
         ]

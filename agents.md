@@ -307,7 +307,7 @@ Configured in `ExecutionLimits` ([`contract_analysis/core/config.py`](contract_a
 | Initial planning rounds | 1 |
 | Replanning rounds | 2 |
 | Verification rounds | 3 |
-| Retrieval calls per task | 10 |
+| Retrieval calls per task | 20 |
 | Total retrieval calls per contract | 100 |
 | Max LLM calls per contract | 100 |
 | Total LLM token budget | 200,000 |

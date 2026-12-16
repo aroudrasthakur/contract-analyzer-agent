@@ -68,7 +68,7 @@ class ExecutionLimits(BaseModel):
     initial_planning_rounds: int = 1
     max_replanning_rounds: int = 2
     max_verification_rounds: int = 3
-    max_retrieval_calls_per_task: int = 10
+    max_retrieval_calls_per_task: int = 20
     max_total_retrieval_calls: int = 100
     max_llm_calls: int = 100
     max_total_tokens: int = 200_000
@@ -127,6 +127,8 @@ def execution_limits_from_env(env: Mapping[str, str]) -> ExecutionLimits:
         "CONTRACT_ANALYSIS_MAX_TOTAL_TOKENS": "max_total_tokens",
         "CONTRACT_ANALYSIS_MAX_REPLANNING_ROUNDS": "max_replanning_rounds",
         "CONTRACT_ANALYSIS_MAX_VERIFICATION_ROUNDS": "max_verification_rounds",
+        "CONTRACT_ANALYSIS_MAX_RETRIEVAL_CALLS_PER_TASK": "max_retrieval_calls_per_task",
+        "CONTRACT_ANALYSIS_MAX_TOTAL_RETRIEVAL_CALLS": "max_total_retrieval_calls",
         "CONTRACT_ANALYSIS_PLANNING_CHUNK_INVENTORY_LIMIT": "planning_chunk_inventory_limit",
         "CONTRACT_ANALYSIS_PLANNING_MAX_OUTPUT_TOKENS": "planning_max_output_tokens",
         "CONTRACT_ANALYSIS_LANGGRAPH_RECURSION_LIMIT": "langgraph_recursion_limit",

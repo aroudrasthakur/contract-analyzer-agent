@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from contract_analysis.core.models import SpecialistRole
+from contract_analysis.tools.calculator import REGISTERED_CALCULATOR_OPERATIONS
 
 TOOL_HYBRID_SEARCH = "hybrid_search"
 TOOL_SEMANTIC_SEARCH = "semantic_search"
@@ -40,19 +41,6 @@ TOOL_PERMISSIONS: dict[SpecialistRole, frozenset[str]] = {
 SEARCH_TOOL_NAMES = frozenset(
     {TOOL_HYBRID_SEARCH, TOOL_SEMANTIC_SEARCH, TOOL_KEYWORD_SEARCH}
 )
-
-_ALLOWED_CALCULATOR_OPERATIONS = frozenset(
-    {
-        "add",
-        "subtract",
-        "multiply",
-        "divide",
-        "percentage_of",
-        "sum",
-        "days_between",
-    }
-)
-
 
 def allowed_tools_for_role(role: SpecialistRole) -> frozenset[str]:
     return TOOL_PERMISSIONS[role]
@@ -144,18 +132,21 @@ def tool_schemas_for(names: frozenset[str]) -> list[dict[str, Any]]:
                     "function": {
                         "name": name,
                         "description": (
-                            "Deterministic calculator for amounts, percentages, and dates."
+                            "Deterministic calculator for amounts, percentages, and dates. "
+                            "Use decimal strings for money (operands a/b for add/subtract/multiply/"
+                            "divide; amount and rate for percentage; start_date and end_date ISO "
+                            "strings for date_difference; see each operation in the registry)."
                         ),
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "operation": {
                                     "type": "string",
-                                    "enum": sorted(_ALLOWED_CALCULATOR_OPERATIONS),
+                                    "enum": sorted(REGISTERED_CALCULATOR_OPERATIONS),
                                 },
                                 "operands": {
                                     "type": "object",
-                                    "description": "Operation-specific numeric or date operands.",
+                                    "description": "Operation-specific operands (decimal strings, ISO dates).",
                                 },
                             },
                             "required": ["operation", "operands"],
@@ -182,7 +173,7 @@ def validate_tool_args(name: str, args: dict[str, Any]) -> None:
             raise ValueError("chunk_id must be a non-empty string")
     elif name == TOOL_CALCULATOR:
         op = args.get("operation")
-        if op not in _ALLOWED_CALCULATOR_OPERATIONS:
+        if op not in REGISTERED_CALCULATOR_OPERATIONS:
             raise ValueError(f"unsupported calculator operation: {op!r}")
         if not isinstance(args.get("operands"), dict):
             raise ValueError("operands must be an object")

@@ -9,6 +9,7 @@ from contract_analysis.core.models import (
     Severity,
     TaskOutcome,
 )
+from contract_analysis.runtime.termination import TerminationReason
 from contract_analysis.core.state import AnalysisState
 from contract_analysis.validation.coverage import compute_coverage_metrics
 
@@ -23,7 +24,10 @@ def determine_overall_status(state: AnalysisState) -> OverallStatus:
 
     metrics = compute_coverage_metrics(state)
     budget = state.get("execution_budget")
-    terminated = bool(budget and budget.termination_reason)
+    reason = budget.termination_reason if budget is not None else None
+    # Human review sets this reason before the reviewer answers. A recorded
+    # decision should not by itself keep the report partial.
+    terminated = bool(reason) and reason != TerminationReason.HUMAN_JUDGMENT_REQUIRED
 
     findings = state.get("findings") or {}
     task_outcomes = state.get("task_outcomes") or {}

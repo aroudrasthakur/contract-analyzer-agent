@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
+
+from contract_analysis.agents.findings import evidence_from_draft
 from contract_analysis.agents.loop import run_tool_loop
 from contract_analysis.agents.prompts import compose_verification_messages
 from contract_analysis.agents.runtime import AgentRuntime
-from contract_analysis.agents.schemas import VerificationOutput
+from contract_analysis.agents.schemas import EvidenceDraft, VerificationEvidenceDraft, VerificationOutput
 from contract_analysis.agents.tools import allowed_tools_for_verification, tool_schemas_for
 from contract_analysis.core.models import (
     ClauseChunk,
+    Evidence,
     FindingRecord,
     ReviewRule,
     ValidationIssue,
@@ -20,7 +24,14 @@ from contract_analysis.core.state import AnalysisState
 
 _VERIFICATION_TASK_ID = "verification"
 _STRUCTURED_OUTPUT_INSTRUCTION = (
-    "Return a structured VerificationResult for the finding under review."
+    "Return a structured VerificationResult for the finding under review. "
+    "For additional evidence, supply page_number, section_id, chunk_id, and an exact_quote "
+    "copied from the contract. Do not invent document ids or character offsets."
+)
+_REPAIR_INSTRUCTION = (
+    "Your previous structured verification output failed schema validation. "
+    "Return finding_id, verdict, explanation, and optional evidence quotes only. "
+    "Do not include document hashes or character offsets."
 )
 
 
@@ -66,12 +77,10 @@ async def verify_findings(
             task_id=_VERIFICATION_TASK_ID,
         )
         messages.append({"role": "user", "content": _STRUCTURED_OUTPUT_INSTRUCTION})
-        structured = await runtime.invoke_structured(
-            messages,
-            VerificationOutput,
-            task_id=_VERIFICATION_TASK_ID,
-        )
-        output = VerificationOutput.model_validate(structured)
+        try:
+            output = await _invoke_verification_structured(runtime, messages)
+        except (ValidationError, ValueError):
+            continue
         if output.finding_id != finding.finding_id:
             output = output.model_copy(update={"finding_id": finding.finding_id})
 
@@ -93,11 +102,61 @@ async def verify_findings(
                 finding_id=output.finding_id,
                 verdict=output.verdict,
                 explanation=output.explanation,
-                additional_evidence=output.additional_evidence,
+                additional_evidence=_resolve_additional_evidence(
+                    output.additional_evidence,
+                    state.get("document"),
+                ),
                 validation_issues=validation_issues,
             )
         )
     return results
+
+
+async def _invoke_verification_structured(
+    runtime: AgentRuntime,
+    messages: list[dict[str, Any]],
+) -> VerificationOutput:
+    structured = await runtime.invoke_structured(
+        messages,
+        VerificationOutput,
+        task_id=_VERIFICATION_TASK_ID,
+    )
+    try:
+        return VerificationOutput.model_validate(structured)
+    except ValidationError:
+        repaired = await runtime.invoke_structured(
+            [
+                *messages,
+                {"role": "user", "content": _REPAIR_INSTRUCTION},
+            ],
+            VerificationOutput,
+            task_id=_VERIFICATION_TASK_ID,
+        )
+        return VerificationOutput.model_validate(repaired)
+
+
+def _resolve_additional_evidence(
+    drafts: list[VerificationEvidenceDraft],
+    document,
+) -> list[Evidence]:
+    if document is None:
+        return []
+    resolved: list[Evidence] = []
+    for draft in drafts:
+        if not draft.exact_quote.strip():
+            continue
+        evidence = evidence_from_draft(
+            EvidenceDraft(
+                chunk_id=draft.chunk_id or "unknown",
+                section_id=draft.section_id,
+                page_number=draft.page_number,
+                exact_quote=draft.exact_quote,
+            ),
+            document,
+        )
+        if evidence is not None:
+            resolved.append(evidence)
+    return resolved
 
 
 def _related_chunks(

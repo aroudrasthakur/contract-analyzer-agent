@@ -105,6 +105,28 @@ def issues_summary(issues: Iterable[ValidationIssue]) -> dict[str, Any]:
     }
 
 
+def plan_validation_failure_summary(issues: Iterable[ValidationIssue]) -> dict[str, Any]:
+    """Richer metadata for Plan Validation Failed span events."""
+    items = list(issues)
+    summary = issues_summary(items)
+    samples: dict[str, list[str]] = {}
+    for issue_type, count in sorted(summary.get("issues_by_type", {}).items()):
+        if count < 1:
+            continue
+        samples[issue_type] = [
+            issue.explanation[:160]
+            for issue in items
+            if issue.issue_type.value == issue_type
+        ][:5]
+    summary["sample_explanations_by_type"] = samples
+    chunk_ids = summary.get("related_chunk_ids") or []
+    if chunk_ids:
+        summary["related_chunk_id_sample"] = chunk_ids[:10]
+        if len(chunk_ids) > 10:
+            summary["related_chunk_id_omitted_count"] = len(chunk_ids) - 10
+    return summary
+
+
 def issues_by_type_with_ids(issues: Iterable[ValidationIssue], issue_type: IssueType) -> list[dict]:
     return [
         {"issue_id": i.issue_id, "finding_id": i.finding_id, "rule_id": i.rule_id}

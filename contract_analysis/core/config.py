@@ -44,11 +44,27 @@ def load_env_files(*, dotenv_path: Path | str | None = None) -> Path | None:
     return Path(path)
 
 
+def _env_flag(env: Mapping[str, str], key: str, *, default: bool) -> bool:
+    raw = env.get(key, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+# Per-request / per-operation caps when unlimited_execution is enabled (avoid hanging forever on dead connections).
+_DEV_UNLIMITED_REQUEST_TIMEOUT_SECONDS = 86_400.0
+
+
 class ExecutionLimits(BaseModel):
     """Configurable guardrails enforced by runtime code."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    unlimited_execution: bool = True
     initial_planning_rounds: int = 1
     max_replanning_rounds: int = 2
     max_verification_rounds: int = 3
@@ -101,6 +117,11 @@ class ExecutionLimits(BaseModel):
 
 def execution_limits_from_env(env: Mapping[str, str]) -> ExecutionLimits:
     """Build execution limits from optional CONTRACT_ANALYSIS_* environment variables."""
+    unlimited = _env_flag(
+        env,
+        "CONTRACT_ANALYSIS_UNLIMITED_EXECUTION",
+        default=True,
+    )
     int_fields = {
         "CONTRACT_ANALYSIS_MAX_LLM_CALLS": "max_llm_calls",
         "CONTRACT_ANALYSIS_MAX_TOTAL_TOKENS": "max_total_tokens",
@@ -124,7 +145,18 @@ def execution_limits_from_env(env: Mapping[str, str]) -> ExecutionLimits:
         raw = env.get(env_key, "").strip()
         if raw:
             kwargs[field_name] = float(raw)
-    return ExecutionLimits(**kwargs) if kwargs else ExecutionLimits()
+    limits = ExecutionLimits(unlimited_execution=unlimited, **kwargs) if kwargs else ExecutionLimits(
+        unlimited_execution=unlimited
+    )
+    if limits.unlimited_execution:
+        return limits.model_copy(
+            update={
+                "max_active_processing_seconds": _DEV_UNLIMITED_REQUEST_TIMEOUT_SECONDS,
+                "llm_request_timeout_seconds": _DEV_UNLIMITED_REQUEST_TIMEOUT_SECONDS,
+                "operation_timeout_cap_seconds": _DEV_UNLIMITED_REQUEST_TIMEOUT_SECONDS,
+            }
+        )
+    return limits
 
 
 class Settings(BaseModel):

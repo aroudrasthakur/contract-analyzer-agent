@@ -73,9 +73,29 @@ def test_execution_limits_reject_non_positive() -> None:
         ExecutionLimits(max_llm_calls=0)
 
 
+def test_execution_limits_unlimited_from_env(monkeypatch) -> None:
+    import os
+
+    monkeypatch.setenv("CONTRACT_ANALYSIS_UNLIMITED_EXECUTION", "true")
+    limits = execution_limits_from_env(os.environ)
+    assert limits.unlimited_execution is True
+    assert limits.llm_request_timeout_seconds >= 86_400.0
+
+
+def test_execution_limits_guardrails_when_unlimited_disabled(monkeypatch) -> None:
+    import os
+
+    monkeypatch.setenv("CONTRACT_ANALYSIS_UNLIMITED_EXECUTION", "false")
+    monkeypatch.setenv("CONTRACT_ANALYSIS_MAX_TOTAL_TOKENS", "200000")
+    limits = execution_limits_from_env(os.environ)
+    assert limits.unlimited_execution is False
+    assert limits.max_total_tokens == 200_000
+
+
 def test_execution_limits_from_env_overrides(monkeypatch) -> None:
     import os
 
+    monkeypatch.setenv("CONTRACT_ANALYSIS_UNLIMITED_EXECUTION", "false")
     monkeypatch.setenv("CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS", "90")
     monkeypatch.setenv("CONTRACT_ANALYSIS_OPERATION_TIMEOUT_CAP_SECONDS", "75")
     limits = execution_limits_from_env(os.environ)

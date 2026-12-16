@@ -33,6 +33,18 @@ def test_empty_state_metrics_are_null_not_zero() -> None:
     assert "rule_coverage_rate" not in {item["key"] for item in items}
 
 
+def test_feedback_omits_oversized_numeric_scores() -> None:
+    metrics = compute_deterministic_metrics(
+        {"execution_budget": initial_execution_budget().model_copy(
+            update={"input_tokens": 150_000, "output_tokens": 50_668}
+        )}
+    )
+    items = {item["key"]: item for item in feedback_items(metrics)}
+    token_item = items["total_tokens"]
+    assert token_item["score"] is None
+    assert token_item["value"] == {"count": 200_668}
+
+
 def test_budget_derived_values() -> None:
     budget = initial_execution_budget().model_copy(
         update={

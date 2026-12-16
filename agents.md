@@ -298,9 +298,11 @@ Prefer importing public types from `contract_analysis.core` and runtime protocol
 
 ## Execution budget limits (defaults)
 
-Configured in `ExecutionLimits` ([`contract_analysis/core/config.py`](contract_analysis/core/config.py)):
+Configured in `ExecutionLimits` ([`contract_analysis/core/config.py`](contract_analysis/core/config.py)).
 
-| Limit | Default |
+**`CONTRACT_ANALYSIS_UNLIMITED_EXECUTION`** (default **`true`**) disables enforcement of token budgets, active processing time, retrieval/planning/verification round caps, and no-progress termination. Counters still increment for reporting and LangSmith metrics. Per-request HTTP timeouts are raised to 24 hours while unlimited mode is on. Set to **`false`** to apply the numeric limits below in production.
+
+| Limit | Default (when unlimited is false) |
 |-------|---------|
 | Initial planning rounds | 1 |
 | Replanning rounds | 2 |

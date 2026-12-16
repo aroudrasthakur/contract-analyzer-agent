@@ -10,7 +10,10 @@ from contract_analysis.runtime.active_time import ActiveTimeTracker
 
 
 def test_human_wait_excluded_from_active_time() -> None:
-    limits = ExecutionLimits(max_active_processing_seconds=10.0)
+    limits = ExecutionLimits(
+        unlimited_execution=False,
+        max_active_processing_seconds=10.0,
+    )
     tracker = ActiveTimeTracker(limits)
     time.sleep(0.05)
     before_pause = tracker.flush()
@@ -22,7 +25,10 @@ def test_human_wait_excluded_from_active_time() -> None:
 
 
 def test_restore_from_budget() -> None:
-    limits = ExecutionLimits(max_active_processing_seconds=5.0)
+    limits = ExecutionLimits(
+        unlimited_execution=False,
+        max_active_processing_seconds=5.0,
+    )
     tracker = ActiveTimeTracker(limits, accumulated_seconds=2.5)
     tracker.restore(ExecutionBudget(active_processing_seconds=4.0))
     assert tracker.remaining_seconds() <= 1.01

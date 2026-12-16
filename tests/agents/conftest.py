@@ -158,6 +158,7 @@ class MockRuntime:
         default_factory=lambda: Settings(
             openai_api_key="sk-test",
             execution_limits=ExecutionLimits(
+                unlimited_execution=False,
                 max_retrieval_calls_per_task=3,
                 max_total_retrieval_calls=5,
             ),

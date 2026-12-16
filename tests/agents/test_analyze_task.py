@@ -5,6 +5,8 @@ import asyncio
 import pytest
 
 from contract_analysis.agents import analyze_task
+from contract_analysis.agents.findings import finding_from_draft
+from contract_analysis.agents.schemas import FindingDraft
 from contract_analysis.agents.runtime import LLMResponse, LLMToolCall
 from contract_analysis.agents.schemas import SpecialistFindingsOutput
 from contract_analysis.core.models import (
@@ -19,6 +21,24 @@ from tests.agents.conftest import (
     findings_output_for_rules,
     make_task,
 )
+
+
+def test_finding_from_draft_coerces_incompatible_severity(sample_document) -> None:
+    draft = FindingDraft(
+        rule_id="LIF-01",
+        title="Effective date",
+        observation="Effective date is stated.",
+        status=FindingStatus.CLEAR,
+        severity=Severity.HIGH,
+        reasoning="Model returned HIGH severity for CLEAR.",
+    )
+    finding = finding_from_draft(
+        draft,
+        task_id="task_coerce",
+        agent_role=SpecialistRole.LIFECYCLE,
+        document=sample_document,
+    )
+    assert finding.severity == Severity.LOW
 
 
 @pytest.mark.asyncio

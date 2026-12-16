@@ -73,6 +73,12 @@ def finding_from_draft(
         severity = Severity.LOW
     if status == FindingStatus.RISK_IDENTIFIED and severity == Severity.NONE:
         severity = Severity.MEDIUM
+    if status in (
+        FindingStatus.CLEAR,
+        FindingStatus.NOT_APPLICABLE,
+        FindingStatus.MISSING,
+    ) and severity not in (Severity.NONE, Severity.LOW):
+        severity = Severity.LOW
     return Finding(
         finding_id=finding_id,
         task_id=task_id,

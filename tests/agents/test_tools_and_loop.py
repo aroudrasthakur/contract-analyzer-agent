@@ -65,7 +65,10 @@ async def test_retrieval_budget_enforced() -> None:
             openai_api_key="sk-test",
             execution_limits=__import__(
                 "contract_analysis.core.config", fromlist=["ExecutionLimits"]
-            ).ExecutionLimits(max_retrieval_calls_per_task=1),
+            ).ExecutionLimits(
+                unlimited_execution=False,
+                max_retrieval_calls_per_task=1,
+            ),
         )
     )
     runtime.llm_queue = [

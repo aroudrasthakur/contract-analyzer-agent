@@ -23,7 +23,8 @@ from contract_analysis.core.models import (
 from contract_analysis.core.state import AnalysisState
 from contract_analysis.planning.prompts import PLANNING_SYSTEM_PROMPT_APPENDIX
 from contract_analysis.planning.runtime import PlanningRuntime
-from contract_analysis.planning.schemas import PlanDraft, TaskDraft
+from contract_analysis.planning.normalize import plan_draft_from_llm
+from contract_analysis.planning.schemas import PlanDraft, PlanDraftLlm, TaskDraft
 from contract_analysis.rules.loader import load_general_rules
 
 _SUBSTANTIVE_MIN_CHARS = 20
@@ -170,6 +171,7 @@ def build_planning_user_prompt(
     rules = state.get("review_rules") or load_general_rules()
     sections = [
         f"analysis_id={state['analysis_id']}",
+        f"document_id={document.document_id}",
         f"filename={document.filename}",
         f"page_count={document.page_count}",
         f"iteration={state.get('iteration', 0)}",
@@ -405,7 +407,7 @@ async def create_plan(state: AnalysisState, runtime: PlanningRuntime) -> Analysi
     chunk_limit = _planning_chunk_limit(runtime)
     tag_limit = _planning_tag_prompt_limit(runtime)
     try:
-        draft = await runtime.structured_llm(
+        draft_llm = await runtime.structured_llm(
             operation="planning_create",
             system_prompt=PLANNING_SYSTEM_PROMPT_APPENDIX,
             user_prompt=build_planning_user_prompt(
@@ -414,8 +416,9 @@ async def create_plan(state: AnalysisState, runtime: PlanningRuntime) -> Analysi
                 chunk_inventory_limit=chunk_limit,
                 chunk_tag_limit=tag_limit,
             ),
-            response_model=PlanDraft,
+            response_model=PlanDraftLlm,
         )
+        draft = plan_draft_from_llm(draft_llm, state["document"])
         return _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit)
     except _PLANNING_TRANSIENT_ERRORS as exc:
         _log_planning_failure(runtime, operation="planning_create", exc=exc)
@@ -477,7 +480,7 @@ async def replan(state: AnalysisState, runtime: PlanningRuntime) -> AnalysisPlan
     chunk_limit = _planning_chunk_limit(runtime)
     tag_limit = _planning_tag_prompt_limit(runtime)
     try:
-        draft = await runtime.structured_llm(
+        draft_llm = await runtime.structured_llm(
             operation="planning_replan",
             system_prompt=PLANNING_SYSTEM_PROMPT_APPENDIX,
             user_prompt=build_planning_user_prompt(
@@ -486,8 +489,9 @@ async def replan(state: AnalysisState, runtime: PlanningRuntime) -> AnalysisPlan
                 chunk_inventory_limit=chunk_limit,
                 chunk_tag_limit=tag_limit,
             ),
-            response_model=PlanDraft,
+            response_model=PlanDraftLlm,
         )
+        draft = plan_draft_from_llm(draft_llm, state["document"])
         enriched_tasks: list[TaskDraft] = []
         for task_draft in draft.tasks:
             finding_ids = list(task_draft.previous_finding_ids)

@@ -18,7 +18,7 @@ from contract_analysis.core.models import (
     SpecialistRole,
 )
 from contract_analysis.core.state import initial_state
-from contract_analysis.planning.schemas import PlanDraft, TaskDraft
+from contract_analysis.planning.schemas import PlanDraft, PlanDraftLlm, TaskDraft
 from contract_analysis.rules import load_general_rules
 from tests.core.conftest import DOC_ID
 
@@ -176,10 +176,12 @@ class MockPlanningRuntime:
         if not self.responses:
             raise RuntimeError("no mock response configured")
         value = self.responses.pop(0)
-        if isinstance(value, response_model):
-            return value
         if isinstance(value, Exception):
             raise value
+        if isinstance(value, response_model):
+            return value
+        if isinstance(value, PlanDraft) and response_model is PlanDraftLlm:
+            return PlanDraftLlm.model_validate(value.model_dump(mode="json"))
         return response_model.model_validate(value)
 
     def planning_budget_available(self) -> bool:

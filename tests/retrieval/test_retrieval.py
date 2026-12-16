@@ -119,7 +119,11 @@ async def test_retrieval_budget_enforced(sample_chunks: list[ClauseChunk]) -> No
     from contract_analysis.core.config import ExecutionLimits
 
     runtime = MockRetrievalRuntime(
-        limits=ExecutionLimits(max_retrieval_calls_per_task=1, max_total_retrieval_calls=100)
+        limits=ExecutionLimits(
+            unlimited_execution=False,
+            max_retrieval_calls_per_task=1,
+            max_total_retrieval_calls=100,
+        )
     )
     service = await build_indexes(sample_chunks, runtime)
     await service.search("payment", task_id="task-a")

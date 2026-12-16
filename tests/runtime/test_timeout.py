@@ -13,7 +13,10 @@ from contract_analysis.runtime.errors import ActiveTimeExhaustedError
 
 @pytest.mark.asyncio
 async def test_operation_timeout_when_active_time_exhausted() -> None:
-    limits = ExecutionLimits(max_active_processing_seconds=0.01)
+    limits = ExecutionLimits(
+        unlimited_execution=False,
+        max_active_processing_seconds=0.01,
+    )
     tracker = ActiveTimeTracker(limits)
     await asyncio.sleep(0.02)
     assert tracker.is_exhausted()

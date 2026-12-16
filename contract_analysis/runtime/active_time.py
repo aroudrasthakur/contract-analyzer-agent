@@ -29,11 +29,15 @@ class ActiveTimeTracker:
         self._paused = False
 
     def remaining_seconds(self) -> float:
+        if self._limits.unlimited_execution:
+            return self._limits.max_active_processing_seconds
         with self._lock:
             used = self._accumulated + self._segment_elapsed_locked()
             return max(0.0, self._limits.max_active_processing_seconds - used)
 
     def is_exhausted(self) -> bool:
+        if self._limits.unlimited_execution:
+            return False
         return self.remaining_seconds() <= 0.0
 
     def pause(self) -> None:
@@ -52,6 +56,8 @@ class ActiveTimeTracker:
             self._paused = False
 
     def operation_timeout_seconds(self, *, cap: float = 30.0) -> float:
+        if self._limits.unlimited_execution:
+            return cap
         remaining = self.remaining_seconds()
         if remaining <= 0.0:
             return 0.0

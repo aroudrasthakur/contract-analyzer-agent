@@ -17,6 +17,7 @@ from contract_analysis.runtime.termination import TerminationReason
 
 def _manager(limits: ExecutionLimits | None = None) -> BudgetManager:
     limits = limits or ExecutionLimits(
+        unlimited_execution=False,
         max_llm_calls=20,
         max_total_tokens=10_000,
         max_concurrent_llm_requests=2,
@@ -77,7 +78,13 @@ async def test_token_reconciliation_releases_unused_reserve() -> None:
 
 @pytest.mark.asyncio
 async def test_failed_request_still_counts_llm_call() -> None:
-    mgr = _manager(ExecutionLimits(max_llm_calls=2, max_concurrent_llm_requests=1))
+    mgr = _manager(
+        ExecutionLimits(
+            unlimited_execution=False,
+            max_llm_calls=2,
+            max_concurrent_llm_requests=1,
+        )
+    )
     reservation_id = uuid.uuid4().hex
     with pytest.raises(RuntimeError):
         async with mgr.reserve_llm_call(
@@ -107,10 +114,11 @@ def test_snapshot_and_restore_round_trip() -> None:
     mgr = _manager()
     mgr.reserve_retrieval_call("t1")
     snap = mgr.snapshot()
+    limited = ExecutionLimits(unlimited_execution=False)
     other = BudgetManager(
-        ExecutionLimits(),
+        limited,
         snapshot=ExecutionBudget(),
-        active_time=ActiveTimeTracker(ExecutionLimits()),
+        active_time=ActiveTimeTracker(limited),
     )
     other.restore(snap)
     restored = other.snapshot()
@@ -119,7 +127,10 @@ def test_snapshot_and_restore_round_trip() -> None:
 
 
 def test_no_progress_threshold_sets_termination() -> None:
-    limits = ExecutionLimits(max_consecutive_no_progress_rounds=1)
+    limits = ExecutionLimits(
+        unlimited_execution=False,
+        max_consecutive_no_progress_rounds=1,
+    )
     mgr = BudgetManager(
         limits,
         active_time=ActiveTimeTracker(limits),

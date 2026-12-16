@@ -25,7 +25,7 @@ class EvidenceDraft(BaseModel):
 
 
 class FindingDraft(BaseModel):
-    model_config = _BASE
+    model_config = ConfigDict(extra="ignore")
 
     rule_id: str
     title: str

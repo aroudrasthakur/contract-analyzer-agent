@@ -127,7 +127,12 @@ class BudgetManager:
             + self._state.reserved_tokens
         )
 
+    def _enforce_limits(self) -> bool:
+        return not self.limits.unlimited_execution
+
     def _check_active_time_locked(self) -> None:
+        if not self._enforce_limits():
+            return
         if self._active_time.is_exhausted():
             self._state.termination_reason = (
                 self._state.termination_reason or TerminationReason.ACTIVE_TIME_EXHAUSTED
@@ -143,7 +148,10 @@ class BudgetManager:
         with self._lock:
             self._check_active_time_locked()
             task_count = self._state.retrieval_calls_by_task.get(task_id, 0)
-            if task_count >= self.limits.max_retrieval_calls_per_task:
+            if (
+                self._enforce_limits()
+                and task_count >= self.limits.max_retrieval_calls_per_task
+            ):
                 self._notify_guardrail(
                     "retrieval_per_task_limit",
                     task_id=task_id,
@@ -151,7 +159,10 @@ class BudgetManager:
                     limit=self.limits.max_retrieval_calls_per_task,
                 )
                 raise BudgetExhaustedError("per-task retrieval limit exhausted")
-            if self._state.total_retrieval_calls >= self.limits.max_total_retrieval_calls:
+            if (
+                self._enforce_limits()
+                and self._state.total_retrieval_calls >= self.limits.max_total_retrieval_calls
+            ):
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.RETRIEVAL_BUDGET_EXHAUSTED
@@ -169,7 +180,10 @@ class BudgetManager:
     def consume_planning_round(self) -> None:
         with self._lock:
             self._check_active_time_locked()
-            if self._state.planning_rounds >= self.limits.initial_planning_rounds:
+            if (
+                self._enforce_limits()
+                and self._state.planning_rounds >= self.limits.initial_planning_rounds
+            ):
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.PLANNING_LIMIT_EXHAUSTED
@@ -185,7 +199,10 @@ class BudgetManager:
     def consume_replanning_round(self) -> None:
         with self._lock:
             self._check_active_time_locked()
-            if self._state.replanning_rounds >= self.limits.max_replanning_rounds:
+            if (
+                self._enforce_limits()
+                and self._state.replanning_rounds >= self.limits.max_replanning_rounds
+            ):
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.REPLANNING_LIMIT_EXHAUSTED
@@ -201,7 +218,10 @@ class BudgetManager:
     def consume_verification_round(self) -> None:
         with self._lock:
             self._check_active_time_locked()
-            if self._state.verification_rounds >= self.limits.max_verification_rounds:
+            if (
+                self._enforce_limits()
+                and self._state.verification_rounds >= self.limits.max_verification_rounds
+            ):
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.VERIFICATION_LIMIT_EXHAUSTED
@@ -217,6 +237,8 @@ class BudgetManager:
     def record_no_progress_round(self) -> bool:
         """Increment consecutive no-progress counter; return True if threshold hit."""
         with self._lock:
+            if not self._enforce_limits():
+                return False
             self._state.consecutive_no_progress_rounds += 1
             if (
                 self._state.consecutive_no_progress_rounds
@@ -254,7 +276,7 @@ class BudgetManager:
         try:
             with self._lock:
                 self._check_active_time_locked()
-                if self._state.llm_calls >= self.limits.max_llm_calls:
+                if self._enforce_limits() and self._state.llm_calls >= self.limits.max_llm_calls:
                     self._state.termination_reason = (
                         self._state.termination_reason
                         or TerminationReason.LLM_BUDGET_EXHAUSTED
@@ -267,7 +289,8 @@ class BudgetManager:
                     raise BudgetExhaustedError("LLM call limit exhausted")
                 reserve_total = estimated_input_tokens + max_output_tokens
                 if (
-                    self._total_tokens_used_locked() + reserve_total
+                    self._enforce_limits()
+                    and self._total_tokens_used_locked() + reserve_total
                     > self.limits.max_total_tokens
                 ):
                     self._state.termination_reason = (
@@ -352,7 +375,10 @@ class BudgetManager:
             pass
         elif actual_total > reserved_total:
             extra = actual_total - reserved_total
-            if self._total_tokens_used_locked() + extra > self.limits.max_total_tokens:
+            if (
+                self._enforce_limits()
+                and self._total_tokens_used_locked() + extra > self.limits.max_total_tokens
+            ):
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.TOKEN_BUDGET_EXHAUSTED
@@ -367,7 +393,11 @@ class BudgetManager:
     def reserve_embedding_tokens(self, estimated_tokens: int) -> None:
         with self._lock:
             self._check_active_time_locked()
-            if self._total_tokens_used_locked() + estimated_tokens > self.limits.max_total_tokens:
+            if (
+                self._enforce_limits()
+                and self._total_tokens_used_locked() + estimated_tokens
+                > self.limits.max_total_tokens
+            ):
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.TOKEN_BUDGET_EXHAUSTED
@@ -395,7 +425,10 @@ class BudgetManager:
             self._state.input_tokens += actual
             if actual > reserved_tokens:
                 extra = actual - reserved_tokens
-                if self._total_tokens_used_locked() + extra > self.limits.max_total_tokens:
+                if (
+                    self._enforce_limits()
+                    and self._total_tokens_used_locked() + extra > self.limits.max_total_tokens
+                ):
                     self._state.termination_reason = (
                         self._state.termination_reason
                         or TerminationReason.TOKEN_BUDGET_EXHAUSTED

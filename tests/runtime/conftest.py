@@ -21,6 +21,7 @@ def runtime_env(tmp_path: Path) -> dict[str, str]:
 @pytest.fixture
 def tight_limits() -> ExecutionLimits:
     return ExecutionLimits(
+        unlimited_execution=False,
         initial_planning_rounds=1,
         max_replanning_rounds=1,
         max_verification_rounds=1,

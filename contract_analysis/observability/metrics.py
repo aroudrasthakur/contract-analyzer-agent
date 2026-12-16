@@ -237,11 +237,19 @@ def feedback_items(metrics: Mapping[str, Any]) -> list[dict[str, Any]]:
         if value is None:
             continue
         numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+        score: float | int | None = None
+        payload: Any = value
+        if numeric:
+            # LangSmith feedback scores must stay within +/- 99999.9999.
+            if abs(float(value)) <= 99_999.9999:
+                score = value
+            else:
+                payload = {"count": value}
         items.append(
             {
                 "key": key,
-                "score": value if numeric else None,
-                "value": value if not numeric else None,
+                "score": score,
+                "value": payload if numeric else value,
                 "comment": (
                     "Estimated from static list prices."
                     if key == "estimated_cost_usd"

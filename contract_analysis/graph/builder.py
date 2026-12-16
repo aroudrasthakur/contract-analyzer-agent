@@ -138,6 +138,17 @@ def _format_worker_exception(exc: Exception) -> str:
     if isinstance(exc, KeyError):
         key = exc.args[0] if exc.args else "?"
         return f"KeyError({key!r})"
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        if errors:
+            first = errors[0]
+            loc = ".".join(str(part) for part in first.get("loc", ()))
+            msg = first.get("msg", "")
+            tail = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
+            detail = f"{loc}: {msg}{tail}" if loc else f"{msg}{tail}"
+            return f"ValidationError({detail})"
     return exc.__class__.__name__
 
 

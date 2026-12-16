@@ -8,7 +8,10 @@ from contract_analysis.runtime.context import Runtime
 
 
 def test_empty_progress_signatures_do_not_trigger_no_progress(tmp_path) -> None:
-    limits = ExecutionLimits(max_consecutive_no_progress_rounds=1)
+    limits = ExecutionLimits(
+        unlimited_execution=False,
+        max_consecutive_no_progress_rounds=1,
+    )
     settings = Settings.from_env(
         {
             "OPENAI_API_KEY": "sk-test",

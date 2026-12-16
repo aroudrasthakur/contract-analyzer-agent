@@ -20,6 +20,9 @@ dependencies = [
     "PyYAML>=6.0.5,<7.0.0",
 ]
 
+[project.scripts]
+contract-analysis = "contract_analysis.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2.0,<10.0.0",

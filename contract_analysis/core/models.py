@@ -110,6 +110,22 @@ class OverallStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class CriterionEvaluationStatus(StrEnum):
+    SATISFIED = "SATISFIED"
+    PARTIALLY_SATISFIED = "PARTIALLY_SATISFIED"
+    NOT_SATISFIED = "NOT_SATISFIED"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    UNKNOWN = "UNKNOWN"
+
+
+class TaskOutcome(StrEnum):
+    SUCCESS = "SUCCESS"
+    FAILED = "FAILED"
+    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+    CANCELLED = "CANCELLED"
+
+
 def _validate_document_id(value: str) -> str:
     if not _DOCUMENT_ID_PATTERN.match(value):
         raise ValueError("document_id must be a 64-character lowercase hex SHA-256 hash")
@@ -310,6 +326,37 @@ class AnalysisTask(BaseModel):
     iteration: int = 0
     previous_finding_ids: list[str] = Field(default_factory=list)
     validation_feedback: str = ""
+    reviewed_chunk_ids: list[str] = Field(default_factory=list)
+
+
+class CriterionAssessment(BaseModel):
+    model_config = _BASE
+
+    rule_id: str
+    criterion_index: int
+    criterion_text: str
+    evaluation_status: CriterionEvaluationStatus
+    explanation: str
+    supporting_evidence: list[Evidence] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+
+    @field_validator("criterion_index")
+    @classmethod
+    def non_negative_index(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("criterion_index must be >= 0")
+        return value
+
+
+class CalculationRecord(BaseModel):
+    model_config = _BASE
+
+    operation: str
+    input_values: dict[str, str]
+    result: str
+    unit: str = ""
+    currency: str = ""
+    supporting_evidence: list[Evidence] = Field(default_factory=list)
 
 
 class AnalysisPlan(BaseModel):
@@ -339,6 +386,12 @@ class Finding(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     alternative_interpretations: list[str] = Field(default_factory=list)
     recommended_action: str = ""
+    affected_parties: list[str] = Field(default_factory=list)
+    company_policy_ids: list[str] = Field(default_factory=list)
+    criterion_assessments: list[CriterionAssessment] = Field(default_factory=list)
+    reviewed_chunk_ids: list[str] = Field(default_factory=list)
+    search_record_ids: list[str] = Field(default_factory=list)
+    calculation_records: list[CalculationRecord] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_status_severity_evidence(self) -> Finding:

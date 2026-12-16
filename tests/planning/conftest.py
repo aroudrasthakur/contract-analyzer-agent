@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-pytest_plugins = ["tests.core.conftest"]
-
 from dataclasses import dataclass, field
 from typing import Any
 

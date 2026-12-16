@@ -189,3 +189,16 @@ def merge_budget(
 def replace_value(existing: Any, update: Any) -> Any:
     """Last-write reducer for sequential nodes."""
     return update if update is not None else existing
+
+
+def merge_task_outcomes(
+    existing: dict[str, str] | None,
+    update: dict[str, str] | str | None,
+) -> dict[str, str]:
+    base = dict(existing or {})
+    if update is None:
+        return base
+    if isinstance(update, str):
+        raise ValueError("task outcome update must be a dict")
+    base.update(update)
+    return base

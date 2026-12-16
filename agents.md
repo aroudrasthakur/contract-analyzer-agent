@@ -196,6 +196,76 @@ All network I/O is **async**. **No** planning/specialist module may call an unin
 
 **Runtime container:** integration agents pass a `Runtime` object holding settings, budget mutex, instrumented clients, and per-run retrieval service factory. Define the concrete class in `runtime/`; other modules depend on the protocol, not globals.
 
+## Module layout (implemented)
+
+| Path | Responsibility |
+|------|----------------|
+| `contract_analysis/core/` | Pydantic models, config, state, reducers, checkpoint serializer |
+| `contract_analysis/ingestion/` | `parse_pdf`, `chunk_document` |
+| `contract_analysis/retrieval/` | `build_indexes`, `RetrievalService`, hybrid/BM25/semantic search |
+| `contract_analysis/rules/` | `general_review_rules.yaml` (27 rules), loaders, `ValidatedCompanyPolicy` |
+| `contract_analysis/planning/` | Planning Agent (`create_plan`, `replan`, `validate_plan`) |
+| `contract_analysis/agents/` | Five specialists + verification; `prompts.py` (shared + role prompts) |
+| `contract_analysis/validation/` | Coverage, citations, company policy evaluation |
+| `contract_analysis/human_review/` | Review packages, terminal render, interrupt payloads |
+| `contract_analysis/reporting/` | `build_report`, risk aggregation, terminal/JSON formatters |
+| `contract_analysis/runtime/` | Budget, LLM/embedding/retrieval gateways, checkpoints, `Runtime`, `RuntimeAdapter` |
+| `contract_analysis/tools/` | Deterministic `Calculator` + LangChain tool |
+| `contract_analysis/graph/` | LangGraph `compile_analysis_graph`, node implementations |
+| `contract_analysis/graph.py` | Workflow re-exports |
+| `contract_analysis/cli.py` | Terminal commands |
+| `contract_analysis/__main__.py` | `python -m contract_analysis` |
+
+## LangGraph graph nodes (`contract_analysis/graph/builder.py`)
+
+1. `parse_document` → 2. `chunk_document` → 3. `build_retrieval_indexes` → 4. `planning_agent` → 5. `validate_plan` → 6. `dispatch_tasks` → parallel specialist nodes (`financial_agent`, `obligations_agent`, `legal_risk_agent`, `lifecycle_agent`, `completeness_agent`) via **`Send`** → 7. `aggregate_findings` → 8. `validate_rule_coverage` → 9. `validate_citations` → 10. `verification_agent` → 11. `evaluate_progress_and_budget` → (conditional replan to `planning_agent`) → 12. `prepare_human_review` → 13. `human_review_interrupt` (LangGraph `interrupt`) → 14. `record_human_decisions` → 15. `aggregate_risks` → 16. `generate_report` → END.
+
+Ingestion failure routes directly to `generate_report` with `FAILED` status.
+
+Runtime dependencies (`Runtime`, `RuntimeAdapter`, `RetrievalService`) are passed through `RunnableConfig.configurable` — not checkpointed. Indexes are rebuilt from persisted `clause_chunks` on resume.
+
+## CLI
+
+```text
+python -m contract_analysis analyze PATH_TO_USER_CONTRACT.pdf
+python -m contract_analysis analyze PATH.pdf --company-policy PATH_TO_USER_POLICY.yaml
+python -m contract_analysis analyze PATH.pdf --format json
+python -m contract_analysis analyze PATH.pdf --non-interactive
+python -m contract_analysis resume ANALYSIS_ID
+python -m contract_analysis status ANALYSIS_ID
+python -m contract_analysis metrics ANALYSIS_ID
+```
+
+Optional `--output PATH` writes a user-requested report file (see `reporting.format.write_report_to_path`). Startup stderr discloses OpenAI API usage. JSON mode writes only JSON to stdout.
+
+## Prompts (verbatim locations)
+
+| Prompt | Module |
+|--------|--------|
+| Shared system prompt (all LLM agents) | `contract_analysis/agents/prompts.py` → `SHARED_SYSTEM_PROMPT` |
+| Planning Agent appendix | `contract_analysis/planning/prompts.py` → `PLANNING_SYSTEM_PROMPT_APPENDIX` |
+| Financial / Obligations / Legal risk / Lifecycle / Completeness | `contract_analysis/agents/prompts.py` role constants |
+| Verification Agent | `contract_analysis/agents/prompts.py` → `VERIFICATION_AGENT_PROMPT` |
+
+## Extended finding schema
+
+`Finding` includes: `affected_parties`, `company_policy_ids`, `criterion_assessments` (`CriterionAssessment`), `reviewed_chunk_ids`, `search_record_ids`, `calculation_records` (`CalculationRecord`). Revision history remains in `FindingRecord` (`current_revision`, `history`).
+
+`AnalysisTask.reviewed_chunk_ids` records chunks actually reviewed per task.
+
+Graph state also tracks `dispatch_batch_task_ids`, `task_outcomes`, `investigation_complete`, `plan_correction_attempts`, `ingestion_failed`, `awaiting_human_review`.
+
+## Runtime integration
+
+Use `RuntimeAdapter` (`contract_analysis.runtime.adapter`) as the concrete `AgentRuntime` and `PlanningRuntime` for planning, specialists, and verification. Construct per analysis:
+
+```python
+runtime = Runtime.from_settings(settings, analysis_id=..., document_id=...)
+adapter = RuntimeAdapter(runtime)
+await build_indexes(chunks, runtime, document=document, chunk_tags=tags)
+adapter.set_retrieval(service)
+```
+
 ## Module ownership
 
 | Owner | Paths |
@@ -206,9 +276,9 @@ All network I/O is **async**. **No** planning/specialist module may call an unin
 | Specialists | `agents/`, tests |
 | Validation & human review | `validation/`, `human_review/`, `reporting/`, tests |
 | Guardrails & infra | `runtime/`, `tools/`, tests |
-| Integration | `graph.py`, `cli.py`, `__main__.py`, `tests/integration/` |
+| Integration | `graph/`, `graph.py`, `cli.py`, `__main__.py`, `tests/integration/` |
 
-Only the **core** owner edits `contract_analysis/core/*`. Other agents import public types from `contract_analysis.core` and implement their interfaces without cross-editing.
+Prefer importing public types from `contract_analysis.core` and runtime protocols from `contract_analysis.agents.runtime` / `contract_analysis.planning.runtime`.
 
 ## Parallel development workflow
 
@@ -260,6 +330,18 @@ Enforce in **runtime code**, not prompts alone. Failed/exhausted runs must retai
 - No contract PDF fixtures in the repository.  
 - Do not claim behavior works without tests.
 
+## Known limitations
+
+- Live analysis requires a user-supplied PDF and valid `OPENAI_API_KEY`; integration tests use mocked LLM/embedding responses.
+- Company policies load as `ValidatedCompanyPolicy`; graph state uses core `CompanyPolicy` (CLI converts).
+- OCR for scanned PDFs is not implemented; unreadable pages are flagged and restrict definitive absence claims.
+- Retrieval indexes are in-memory and rebuilt after checkpoint resume (not stored in graph state).
+- `human_review_interrupt` is idempotent; interactive decisions are collected in the CLI, not inside specialist nodes.
+
+## Testing expectations
+
+Run: `python -m pytest tests -q` (core, ingestion, retrieval, rules, planning, agents, validation, human_review, reporting, runtime, tools, integration). Current baseline: **149 tests passing** with mocked external APIs in agent/integration tests.
+
 ## Definition of done (per module)
 
 1. Implements the interfaces above with real logic (no stubs, `TODO`, or `NotImplementedError`).  
@@ -268,4 +350,6 @@ Enforce in **runtime code**, not prompts alone. Failed/exhausted runs must retai
 4. Evidence and budget rules honored.  
 5. For integration: full graph matches the architecture sequence, CLI runs analysis on user PDF path, checkpoints and interrupt/resume function.
 
-**Shared foundation done when:** `tests/core` passes, `agents.md` is current, and `contract_analysis.core` exports stable models, state, config, ids, reducers, and `build_checkpoint_serializer()`.
+**Application integration done when:** user PDFs parse through the CLI, LangGraph executes the full node sequence with dynamic `Send` dispatch, checkpoints and human-review interrupt/resume function, validation and reporting run deterministically, and the full pytest suite passes.
+
+**Instructions for future coding agents:** read this file first; implement only your owned paths; use `RuntimeAdapter` for all LLM/retrieval/calculator access; never log contract text or secrets; add tests under your module’s `tests/` tree; run `pytest` before handing off.

@@ -13,6 +13,7 @@ from contract_analysis.runtime.checkpoints import (
     CheckpointSession,
     ResumeGuard,
 )
+from contract_analysis.runtime.adapter import RuntimeAdapter
 from contract_analysis.runtime.context import Runtime
 from contract_analysis.runtime.embedding_gateway import EmbeddingGateway
 from contract_analysis.runtime.errors import (
@@ -55,6 +56,7 @@ __all__ = [
     "RetrievalBackend",
     "RetrievalGateway",
     "Runtime",
+    "RuntimeAdapter",
     "TerminationReason",
     "VERIFICATION_TASK_ID",
     "estimate_tokens_from_messages",

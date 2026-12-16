@@ -7,6 +7,9 @@ from contract_analysis.core.config import (
 )
 from contract_analysis.core.ids import sha256_bytes, sha256_file, stable_id
 from contract_analysis.core.models import (
+    CalculationRecord,
+    CriterionAssessment,
+    CriterionEvaluationStatus,
     AgentRole,
     AnalysisPlan,
     AnalysisTask,
@@ -16,6 +19,7 @@ from contract_analysis.core.models import (
     Confidence,
     ContractClassification,
     ContractReport,
+    TaskOutcome,
     ContractType,
     DecisionType,
     Document,
@@ -48,6 +52,7 @@ from contract_analysis.core.models import (
 from contract_analysis.core.reducers import (
     merge_budget,
     merge_findings,
+    merge_task_outcomes,
     merge_validation_issues,
     union_sorted,
 )
@@ -69,7 +74,10 @@ __all__ = [
     "Confidence",
     "ConfigurationError",
     "ContractClassification",
+    "CalculationRecord",
     "ContractReport",
+    "CriterionAssessment",
+    "CriterionEvaluationStatus",
     "ContractType",
     "DecisionType",
     "Document",
@@ -97,6 +105,7 @@ __all__ = [
     "Severity",
     "SourceSpan",
     "SpecialistRole",
+    "TaskOutcome",
     "ValidationIssue",
     "Verdict",
     "VerificationResult",
@@ -104,6 +113,7 @@ __all__ = [
     "initial_state",
     "merge_budget",
     "merge_findings",
+    "merge_task_outcomes",
     "merge_validation_issues",
     "new_analysis_id",
     "sha256_bytes",

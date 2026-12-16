@@ -38,6 +38,7 @@ from contract_analysis.core.reducers import (
     merge_human_decisions,
     merge_human_review_items,
     merge_rule_assignments,
+    merge_task_outcomes,
     merge_validation_issues,
     merge_verification_results,
     replace_value,
@@ -72,6 +73,12 @@ class AnalysisState(TypedDict, total=False):
     iteration: Annotated[int, replace_value]
     final_report: ContractReport
     errors: Annotated[list[str], append_unique]
+    dispatch_batch_task_ids: Annotated[list[str], replace_value]
+    task_outcomes: Annotated[dict[str, str], merge_task_outcomes]
+    investigation_complete: Annotated[bool, replace_value]
+    plan_correction_attempts: Annotated[int, replace_value]
+    ingestion_failed: Annotated[bool, replace_value]
+    awaiting_human_review: Annotated[bool, replace_value]
 
 
 def new_analysis_id(document_id: str) -> str:
@@ -117,6 +124,12 @@ def initial_state(
         "execution_budget": initial_execution_budget(),
         "iteration": 0,
         "errors": [],
+        "dispatch_batch_task_ids": [],
+        "task_outcomes": {},
+        "investigation_complete": False,
+        "plan_correction_attempts": 0,
+        "ingestion_failed": False,
+        "awaiting_human_review": False,
     }
     return state
 

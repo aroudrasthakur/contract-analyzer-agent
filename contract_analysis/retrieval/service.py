@@ -89,10 +89,26 @@ class RetrievalService:
         except KeyError as exc:
             raise KeyError(f"Unknown chunk_id: {chunk_id}") from exc
 
+    def is_cached(
+        self,
+        query: str,
+        top_k: int = DEFAULT_RESULT_COUNT,
+        filters: SearchFilters | None = None,
+        *,
+        mode: SearchMode | None = None,
+    ) -> bool:
+        """Whether an identical search would be served from this contract's result cache."""
+        top_k = min(max(top_k, 1), MAX_TOP_K)
+        effective = self._effective_mode_for(mode or self.mode)
+        return self._cache_key(query, top_k, filters or SearchFilters(), effective) in self._cache
+
     def _effective_mode(self) -> SearchMode:
-        if self.semantic_degraded and self.mode in ("hybrid", "semantic"):
+        return self._effective_mode_for(self.mode)
+
+    def _effective_mode_for(self, mode: SearchMode) -> SearchMode:
+        if self.semantic_degraded and mode in ("hybrid", "semantic"):
             return "keyword"
-        return self.mode
+        return mode
 
     def _cache_key(self, query: str, top_k: int, filters: SearchFilters, mode: SearchMode) -> str:
         payload = {

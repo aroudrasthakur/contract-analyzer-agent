@@ -2,6 +2,7 @@
 
 from contract_analysis.planning.planner import (
     build_planning_user_prompt,
+    create_fallback_plan,
     create_plan,
     replan,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "PlanningRuntime",
     "TaskDraft",
     "build_planning_user_prompt",
+    "create_fallback_plan",
     "create_plan",
     "replan",
     "validate_plan",

@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Iterator
 
+from langgraph.checkpoint.serde.base import SerializerProtocol
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from contract_analysis.core.config import Settings
@@ -17,25 +18,52 @@ from contract_analysis.core.state import build_checkpoint_serializer
 from contract_analysis.runtime.budget import LLMReservationLedger
 
 
+async def clear_analysis_thread(
+    checkpointer: AsyncSqliteSaver,
+    thread_id: str,
+    settings: Settings,
+) -> None:
+    """
+    Drop LangGraph checkpoints for ``thread_id`` and reset auxiliary runtime files.
+
+    Used when ``analyze`` starts a new run so stale budgets, errors, and plans are
+    not merged into the fresh invocation.
+    """
+    await checkpointer.adelete_thread(thread_id)
+    BudgetLedgerStore(
+        settings.contract_analysis_db_path.parent / f"{thread_id}.ledger.sqlite"
+    ).clear()
+    lock_path = settings.contract_analysis_db_path.parent / f"{thread_id}.resume.lock"
+    if lock_path.exists():
+        lock_path.unlink(missing_ok=True)
+
+
 class CheckpointSession:
     """Async context manager that yields a configured ``AsyncSqliteSaver``."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self, db_path: Path, *, serde: SerializerProtocol | None = None
+    ) -> None:
         self._db_path = db_path
-        self._inner: Any = None
+        self._serde = serde or build_checkpoint_serializer()
+        self._conn: Any = None
         self._saver: AsyncSqliteSaver | None = None
 
     async def __aenter__(self) -> AsyncSqliteSaver:
+        import aiosqlite
+
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         _restrict_permissions(self._db_path)
-        self._inner = AsyncSqliteSaver.from_conn_string(str(self._db_path))
-        self._saver = await self._inner.__aenter__()
+        self._conn = await aiosqlite.connect(str(self._db_path))
+        self._saver = AsyncSqliteSaver(self._conn, serde=self._serde)
         await self._saver.setup()
         return self._saver
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        if self._inner is not None:
-            await self._inner.__aexit__(exc_type, exc, tb)
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+            self._saver = None
 
 
 class CheckpointFactory:
@@ -51,7 +79,9 @@ class CheckpointFactory:
 
     def session(self) -> CheckpointSession:
         self._settings.ensure_runtime_dirs()
-        return CheckpointSession(self._settings.contract_analysis_db_path)
+        return CheckpointSession(
+            self._settings.contract_analysis_db_path, serde=self._serializer
+        )
 
     @property
     def serializer(self):

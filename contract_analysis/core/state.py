@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -79,6 +79,9 @@ class AnalysisState(TypedDict, total=False):
     plan_correction_attempts: Annotated[int, replace_value]
     ingestion_failed: Annotated[bool, replace_value]
     awaiting_human_review: Annotated[bool, replace_value]
+    # Trace correlation (analysis/thread/root trace ids, human-review request time).
+    # Plain JSON-safe dict so a resumed process can link a continuation trace.
+    observability_context: Annotated[dict[str, Any], replace_value]
 
 
 def new_analysis_id(document_id: str) -> str:
@@ -153,4 +156,6 @@ def build_checkpoint_serializer() -> JsonPlusSerializer:
             allowed.append(obj)
         elif issubclass(obj, enum.StrEnum):
             allowed.append(obj)
-    return JsonPlusSerializer().with_msgpack_allowlist(allowed)
+    # Default JsonPlusSerializer uses allowed_msgpack_modules=True (warn on every
+    # custom type). Start from an explicit allowlist so with_msgpack_allowlist merges.
+    return JsonPlusSerializer(allowed_msgpack_modules=()).with_msgpack_allowlist(allowed)

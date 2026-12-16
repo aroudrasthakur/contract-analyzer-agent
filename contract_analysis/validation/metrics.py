@@ -26,5 +26,5 @@ class CoverageMetrics:
 
 def _pct(numerator: int, denominator: int) -> float:
     if denominator <= 0:
-        return 100.0 if numerator == 0 else 0.0
+        return 0.0
     return round(100.0 * numerator / denominator, 2)

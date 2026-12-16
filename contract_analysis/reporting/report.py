@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from contract_analysis.core.models import (
+    Confidence,
+    ContractClassification,
     ContractReport,
+    ContractType,
     SpecialistRole,
 )
 from contract_analysis.core.state import AnalysisState
@@ -16,14 +19,30 @@ from contract_analysis.reporting.summary import (
 from contract_analysis.validation.coverage import compute_coverage_metrics
 
 
+def resolve_classification(state: AnalysisState) -> ContractClassification:
+    """Return classification from state, plan, or a partial-analysis fallback."""
+    classification = state.get("classification")
+    if classification is not None:
+        return classification
+    plan = state.get("plan")
+    if plan is not None and plan.classification is not None:
+        return plan.classification
+    errors = state.get("errors") or []
+    detail = "; ".join(errors[:3]) if errors else "Planning did not complete."
+    return ContractClassification(
+        primary_type=ContractType.UNKNOWN,
+        confidence=Confidence.LOW,
+        explanation=f"Classification unavailable for final report. {detail}",
+        evidence=[],
+    )
+
+
 def build_report(state: AnalysisState) -> ContractReport:
     document = state.get("document")
     if document is None:
         raise ValueError("build_report requires a parsed document in state")
 
-    classification = state.get("classification")
-    if classification is None:
-        raise ValueError("build_report requires contract classification in state")
+    classification = resolve_classification(state)
 
     metrics = compute_coverage_metrics(state)
     all_findings = [rec.current for rec in (state.get("findings") or {}).values()]

@@ -7,6 +7,7 @@ from contract_analysis.core.models import (
     FindingStatus,
     OverallStatus,
     Severity,
+    TaskOutcome,
 )
 from contract_analysis.core.state import AnalysisState
 from contract_analysis.validation.coverage import compute_coverage_metrics
@@ -23,6 +24,16 @@ def determine_overall_status(state: AnalysisState) -> OverallStatus:
     metrics = compute_coverage_metrics(state)
     budget = state.get("execution_budget")
     terminated = bool(budget and budget.termination_reason)
+
+    findings = state.get("findings") or {}
+    task_outcomes = state.get("task_outcomes") or {}
+    if (
+        terminated
+        and not findings
+        and task_outcomes
+        and all(outcome != TaskOutcome.SUCCESS.value for outcome in task_outcomes.values())
+    ):
+        return OverallStatus.FAILED
 
     applicable_gaps = metrics.missing_evaluations > 0 or (
         metrics.applicable_rules > 0

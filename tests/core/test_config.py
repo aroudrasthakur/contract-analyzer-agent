@@ -6,6 +6,7 @@ from contract_analysis.core.config import (
     ConfigurationError,
     ExecutionLimits,
     Settings,
+    execution_limits_from_env,
     load_env_files,
 )
 
@@ -70,3 +71,13 @@ def test_dotenv_does_not_override_shell(monkeypatch, tmp_path) -> None:
 def test_execution_limits_reject_non_positive() -> None:
     with pytest.raises(Exception):
         ExecutionLimits(max_llm_calls=0)
+
+
+def test_execution_limits_from_env_overrides(monkeypatch) -> None:
+    import os
+
+    monkeypatch.setenv("CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS", "90")
+    monkeypatch.setenv("CONTRACT_ANALYSIS_OPERATION_TIMEOUT_CAP_SECONDS", "75")
+    limits = execution_limits_from_env(os.environ)
+    assert limits.llm_request_timeout_seconds == 90.0
+    assert limits.operation_timeout_cap_seconds == 75.0

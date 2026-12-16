@@ -66,6 +66,12 @@ def build_executive_summary(
 
 
 def _coverage_sentence(metrics: CoverageMetrics) -> str:
+    if metrics.applicable_rules == 0 and metrics.evaluated_rules == 0:
+        return (
+            "Analysis coverage: no rules were evaluated "
+            f"({metrics.evaluated_rules} of {metrics.total_general_rules} rules in the rulebook; "
+            "applicability assignments missing or planning did not complete)."
+        )
     return (
         "Analysis coverage: "
         f"{metrics.pct_applicable_evaluated}% of applicable rules evaluated, "

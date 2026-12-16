@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from contract_analysis.observability.tracer import current_correlation
+
 _EVENT_TYPES = frozenset(
     {
         "analysis_started",
@@ -16,6 +18,7 @@ _EVENT_TYPES = frozenset(
         "node_completed",
         "node_failed",
         "plan_generated",
+        "planning_llm_failed",
         "plan_validation_failed",
         "task_dispatched",
         "task_started",
@@ -43,8 +46,37 @@ _EVENT_TYPES = frozenset(
         "human_review_resumed",
         "report_generated",
         "analysis_completed",
+        "guardrail_blocked",
+        "trace_event",
+        "observability_degraded",
     }
 )
+
+_ERROR_EVENTS = frozenset({"node_failed", "task_failed", "llm_failed"})
+_WARNING_EVENTS = frozenset(
+    {
+        "budget_warning",
+        "budget_exhausted",
+        "no_progress_detected",
+        "guardrail_blocked",
+        "plan_validation_failed",
+        "coverage_validation_failed",
+        "citation_validation_failed",
+        "planning_llm_failed",
+        "observability_degraded",
+    }
+)
+SEVERITIES = frozenset({"DEBUG", "INFO", "WARNING", "ERROR"})
+
+
+def default_severity(event_type: str, status: str | None) -> str:
+    if event_type in _ERROR_EVENTS:
+        return "WARNING" if status == "retryable" else "ERROR"
+    if event_type in _WARNING_EVENTS:
+        return "WARNING"
+    if status in {"failed", "error"}:
+        return "ERROR"
+    return "INFO"
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(api[_-]?key|secret|password|token|authorization|prompt|quote|contract|reviewer)",
@@ -104,17 +136,29 @@ class JsonlEventLogger:
         status: str | None = None,
         error_category: str | None = None,
         metadata: dict[str, Any] | None = None,
+        severity: str | None = None,
+        finding_id: str | None = None,
+        review_id: str | None = None,
     ) -> None:
         if event_type not in _EVENT_TYPES:
             raise ValueError(f"unsupported event type: {event_type}")
+        resolved_severity = severity if severity in SEVERITIES else default_severity(
+            event_type, status
+        )
+        correlation = current_correlation()
         payload: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "severity": resolved_severity,
             "analysis_id": self._analysis_id,
             "thread_id": self._thread_id,
+            "trace_id": correlation.get("trace_id"),
+            "run_id": correlation.get("run_id"),
             "event_type": event_type,
             "component": component,
             "agent_role": agent_role,
             "task_id": task_id,
+            "finding_id": finding_id,
+            "review_id": review_id,
             "iteration": iteration,
             "duration_ms": duration_ms,
             "input_tokens": input_tokens,

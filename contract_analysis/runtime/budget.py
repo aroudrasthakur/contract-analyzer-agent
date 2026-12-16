@@ -6,7 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from threading import RLock
-from typing import AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from contract_analysis.core.config import ExecutionLimits
 from contract_analysis.core.models import ExecutionBudget
@@ -22,6 +22,10 @@ from contract_analysis.runtime.termination import TerminationReason
 # Stable task identifiers for non-specialist retrieval accounting.
 PLANNING_TASK_ID = "planning"
 VERIFICATION_TASK_ID = "verification"
+
+# Called as listener(guardrail_name, details) whenever a guardrail blocks an
+# operation or sets a termination reason. Observability only; never controls budgets.
+GuardrailListener = Callable[[str, dict[str, Any]], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +59,31 @@ class BudgetManager:
         self._state = snapshot.model_copy(deep=True) if snapshot else ExecutionBudget()
         self.embedding_requests = 0
         self._in_flight_llm: dict[str, LLMReservationLedger] = {}
+        self._guardrail_listener: GuardrailListener | None = None
+
+    def set_guardrail_listener(self, listener: GuardrailListener | None) -> None:
+        self._guardrail_listener = listener
+
+    def _notify_guardrail(self, guardrail: str, **details: Any) -> None:
+        listener = self._guardrail_listener
+        if listener is None:
+            return
+        details.setdefault("termination_reason", self._state.termination_reason)
+        try:
+            listener(guardrail, details)
+        except Exception:  # noqa: BLE001 - notification must never alter enforcement
+            return
+
+    def in_flight_llm_count(self) -> int:
+        with self._lock:
+            return len(self._in_flight_llm)
+
+    def _assert_not_terminated_for(self, operation: str, task_id: str | None = None) -> None:
+        if self.is_terminated():
+            self._notify_guardrail(
+                "analysis_terminated", operation=operation, task_id=task_id
+            )
+            raise AnalysisTerminatedError(self.termination_reason() or "terminated")
 
     def snapshot(self) -> ExecutionBudget:
         with self._lock:
@@ -103,19 +132,35 @@ class BudgetManager:
             self._state.termination_reason = (
                 self._state.termination_reason or TerminationReason.ACTIVE_TIME_EXHAUSTED
             )
+            self._notify_guardrail(
+                "active_time",
+                limit_seconds=self.limits.max_active_processing_seconds,
+            )
             raise ActiveTimeExhaustedError("active processing time exhausted")
 
     def reserve_retrieval_call(self, task_id: str) -> None:
-        self.assert_not_terminated()
+        self._assert_not_terminated_for("retrieval", task_id)
         with self._lock:
             self._check_active_time_locked()
             task_count = self._state.retrieval_calls_by_task.get(task_id, 0)
             if task_count >= self.limits.max_retrieval_calls_per_task:
+                self._notify_guardrail(
+                    "retrieval_per_task_limit",
+                    task_id=task_id,
+                    used=task_count,
+                    limit=self.limits.max_retrieval_calls_per_task,
+                )
                 raise BudgetExhaustedError("per-task retrieval limit exhausted")
             if self._state.total_retrieval_calls >= self.limits.max_total_retrieval_calls:
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.RETRIEVAL_BUDGET_EXHAUSTED
+                )
+                self._notify_guardrail(
+                    "retrieval_total_limit",
+                    task_id=task_id,
+                    used=self._state.total_retrieval_calls,
+                    limit=self.limits.max_total_retrieval_calls,
                 )
                 raise BudgetExhaustedError("global retrieval limit exhausted")
             self._state.retrieval_calls_by_task[task_id] = task_count + 1
@@ -129,6 +174,11 @@ class BudgetManager:
                     self._state.termination_reason
                     or TerminationReason.PLANNING_LIMIT_EXHAUSTED
                 )
+                self._notify_guardrail(
+                    "planning_round_limit",
+                    used=self._state.planning_rounds,
+                    limit=self.limits.initial_planning_rounds,
+                )
                 raise BudgetExhaustedError("planning round limit exhausted")
             self._state.planning_rounds += 1
 
@@ -140,6 +190,11 @@ class BudgetManager:
                     self._state.termination_reason
                     or TerminationReason.REPLANNING_LIMIT_EXHAUSTED
                 )
+                self._notify_guardrail(
+                    "replanning_round_limit",
+                    used=self._state.replanning_rounds,
+                    limit=self.limits.max_replanning_rounds,
+                )
                 raise BudgetExhaustedError("replanning round limit exhausted")
             self._state.replanning_rounds += 1
 
@@ -150,6 +205,11 @@ class BudgetManager:
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.VERIFICATION_LIMIT_EXHAUSTED
+                )
+                self._notify_guardrail(
+                    "verification_round_limit",
+                    used=self._state.verification_rounds,
+                    limit=self.limits.max_verification_rounds,
                 )
                 raise BudgetExhaustedError("verification round limit exhausted")
             self._state.verification_rounds += 1
@@ -165,6 +225,11 @@ class BudgetManager:
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.NO_PROGRESS_THRESHOLD
+                )
+                self._notify_guardrail(
+                    "no_progress",
+                    consecutive_rounds=self._state.consecutive_no_progress_rounds,
+                    limit=self.limits.max_consecutive_no_progress_rounds,
                 )
                 return True
             return False
@@ -182,7 +247,7 @@ class BudgetManager:
         max_output_tokens: int,
     ) -> AsyncIterator[None]:
         """Atomically reserve one LLM call, tokens, and a concurrency slot."""
-        self.assert_not_terminated()
+        self._assert_not_terminated_for("llm")
         await self._llm_semaphore.acquire()
         reserved = False
         ledger: LLMReservationLedger | None = None
@@ -194,6 +259,11 @@ class BudgetManager:
                         self._state.termination_reason
                         or TerminationReason.LLM_BUDGET_EXHAUSTED
                     )
+                    self._notify_guardrail(
+                        "llm_call_limit",
+                        used=self._state.llm_calls,
+                        limit=self.limits.max_llm_calls,
+                    )
                     raise BudgetExhaustedError("LLM call limit exhausted")
                 reserve_total = estimated_input_tokens + max_output_tokens
                 if (
@@ -203,6 +273,13 @@ class BudgetManager:
                     self._state.termination_reason = (
                         self._state.termination_reason
                         or TerminationReason.TOKEN_BUDGET_EXHAUSTED
+                    )
+                    self._notify_guardrail(
+                        "token_budget",
+                        operation="llm",
+                        used=self._total_tokens_used_locked(),
+                        requested=reserve_total,
+                        limit=self.limits.max_total_tokens,
                     )
                     raise BudgetExhaustedError("token budget exhausted")
                 self._state.llm_calls += 1
@@ -280,6 +357,12 @@ class BudgetManager:
                     self._state.termination_reason
                     or TerminationReason.TOKEN_BUDGET_EXHAUSTED
                 )
+                self._notify_guardrail(
+                    "token_budget",
+                    operation="llm_reconcile",
+                    used=self._total_tokens_used_locked(),
+                    limit=self.limits.max_total_tokens,
+                )
 
     def reserve_embedding_tokens(self, estimated_tokens: int) -> None:
         with self._lock:
@@ -288,6 +371,13 @@ class BudgetManager:
                 self._state.termination_reason = (
                     self._state.termination_reason
                     or TerminationReason.TOKEN_BUDGET_EXHAUSTED
+                )
+                self._notify_guardrail(
+                    "token_budget",
+                    operation="embedding",
+                    used=self._total_tokens_used_locked(),
+                    requested=estimated_tokens,
+                    limit=self.limits.max_total_tokens,
                 )
                 raise BudgetExhaustedError("token budget exhausted for embedding")
             self._state.reserved_tokens += estimated_tokens
@@ -309,6 +399,12 @@ class BudgetManager:
                     self._state.termination_reason = (
                         self._state.termination_reason
                         or TerminationReason.TOKEN_BUDGET_EXHAUSTED
+                    )
+                    self._notify_guardrail(
+                        "token_budget",
+                        operation="embedding_reconcile",
+                        used=self._total_tokens_used_locked(),
+                        limit=self.limits.max_total_tokens,
                     )
 
     def in_flight_llm_ledger(self) -> list[LLMReservationLedger]:

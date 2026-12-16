@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import defaultdict
+
+from openai import APIConnectionError, APITimeoutError, RateLimitError
+from pydantic import ValidationError
 
 from contract_analysis.core.ids import stable_id
 from contract_analysis.core.models import (
@@ -14,12 +18,82 @@ from contract_analysis.core.models import (
     ContractClassification,
     ContractType,
     RuleAssignment,
+    SpecialistRole,
 )
 from contract_analysis.core.state import AnalysisState
 from contract_analysis.planning.prompts import PLANNING_SYSTEM_PROMPT_APPENDIX
 from contract_analysis.planning.runtime import PlanningRuntime
 from contract_analysis.planning.schemas import PlanDraft, TaskDraft
 from contract_analysis.rules.loader import load_general_rules
+
+_SUBSTANTIVE_MIN_CHARS = 20
+_PLANNING_TRANSIENT_ERRORS = (
+    APIConnectionError,
+    APITimeoutError,
+    RateLimitError,
+    asyncio.TimeoutError,
+    TimeoutError,
+)
+
+
+def _planning_chunk_limit(runtime: PlanningRuntime) -> int:
+    limits = getattr(runtime, "limits", None)
+    if limits is not None:
+        return int(limits.planning_chunk_inventory_limit)
+    return 120
+
+
+def _planning_tag_prompt_limit(runtime: PlanningRuntime) -> int:
+    limits = getattr(runtime, "limits", None)
+    if limits is not None:
+        return int(limits.planning_chunk_tag_limit)
+    return 60
+
+
+def _llm_failure_detail(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        if not errors:
+            return str(exc)
+        first = errors[0]
+        loc = ".".join(str(part) for part in first.get("loc", ()))
+        msg = first.get("msg", "")
+        tail = f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""
+        return f"{loc}: {msg}{tail}" if loc else f"{msg}{tail}"
+    text = str(exc).strip()
+    return text[:500] if text else exc.__class__.__name__
+
+
+def _log_planning_failure(runtime: PlanningRuntime, *, operation: str, exc: Exception) -> None:
+    inner = getattr(runtime, "runtime", None)
+    if inner is None:
+        return
+    inner.logger.emit(
+        "planning_llm_failed",
+        component="planning",
+        error_category=exc.__class__.__name__,
+        metadata={"operation": operation, "detail": _llm_failure_detail(exc)},
+    )
+
+
+def _fallback_chunk_tags(state: AnalysisState) -> list[ChunkTag]:
+    """Minimal per-chunk tags so fallback plans pass coverage validation."""
+    tags: list[ChunkTag] = []
+    for chunk in state.get("clause_chunks") or []:
+        topics = ["non-substantive"]
+        tags.append(
+            ChunkTag(
+                chunk_id=chunk.chunk_id,
+                topics=topics,
+                rule_ids=[],
+                agent_roles=[],
+                rationale=(
+                    "Deterministic fallback plan: per-chunk LLM tags unavailable; "
+                    "specialists must use retrieval."
+                ),
+            )
+        )
+    return tags
 
 
 def _rules_catalog(rules: list) -> str:
@@ -33,16 +107,30 @@ def _rules_catalog(rules: list) -> str:
     return "\n".join(lines)
 
 
-def _chunk_inventory(state: AnalysisState) -> str:
+def _chunk_inventory(state: AnalysisState, *, limit: int) -> str:
+    chunks = list(state.get("clause_chunks", []))
+    if not chunks:
+        return "(no chunks)"
     parts: list[str] = []
-    for chunk in state.get("clause_chunks", []):
+    selected = (
+        chunks
+        if len(chunks) <= limit
+        else [*chunks[: limit // 2], *chunks[-(limit - limit // 2) :]]
+    )
+    truncated = len(chunks) > limit
+    for chunk in selected:
         preview = chunk.text.replace("\n", " ").strip()
-        if len(preview) > 240:
-            preview = preview[:237] + "..."
+        if len(preview) > 160:
+            preview = preview[:157] + "..."
         parts.append(
             f"- {chunk.chunk_id} section={chunk.section_id} heading={chunk.heading!r}: {preview}"
         )
-    return "\n".join(parts) if parts else "(no chunks)"
+    if truncated:
+        parts.append(
+            f"... ({len(chunks) - len(selected)} additional chunks omitted from inventory; "
+            "use retrieval tools for full document coverage.)"
+        )
+    return "\n".join(parts)
 
 
 def _validation_feedback(state: AnalysisState) -> str:
@@ -71,7 +159,13 @@ def _findings_summary(state: AnalysisState) -> str:
     return "\n".join(lines)
 
 
-def build_planning_user_prompt(state: AnalysisState, *, replan: bool = False) -> str:
+def build_planning_user_prompt(
+    state: AnalysisState,
+    *,
+    replan: bool = False,
+    chunk_inventory_limit: int = 120,
+    chunk_tag_limit: int = 60,
+) -> str:
     document = state["document"]
     rules = state.get("review_rules") or load_general_rules()
     sections = [
@@ -80,12 +174,13 @@ def build_planning_user_prompt(state: AnalysisState, *, replan: bool = False) ->
         f"page_count={document.page_count}",
         f"iteration={state.get('iteration', 0)}",
         f"mode={'replan' if replan else 'initial_plan'}",
+        f"chunk_tag_output_limit={chunk_tag_limit}",
         "",
         "GENERAL REVIEW RULEBOOK:",
         _rules_catalog(rules),
         "",
         "CLAUSE INVENTORY:",
-        _chunk_inventory(state),
+        _chunk_inventory(state, limit=chunk_inventory_limit),
     ]
     feedback = _validation_feedback(state)
     if feedback:
@@ -196,10 +291,18 @@ def _group_task_drafts(drafts: list[TaskDraft]) -> list[TaskDraft]:
     return merged
 
 
+def _cap_chunk_tags(tags: list[ChunkTag], limit: int) -> list[ChunkTag]:
+    if len(tags) <= limit:
+        return list(tags)
+    return list(tags[:limit])
+
+
 def _materialize_plan(
     draft: PlanDraft,
     state: AnalysisState,
     iteration: int,
+    *,
+    chunk_tag_limit: int = 60,
 ) -> AnalysisPlan:
     task_drafts = _group_task_drafts(draft.tasks)
     tasks = _assign_task_ids(
@@ -210,7 +313,7 @@ def _materialize_plan(
     return AnalysisPlan(
         classification=draft.classification,
         rule_assignments=list(draft.rule_assignments),
-        chunk_tags=list(draft.chunk_tags),
+        chunk_tags=_cap_chunk_tags(draft.chunk_tags, chunk_tag_limit),
         tasks=tasks,
         iteration=iteration,
     )
@@ -227,6 +330,64 @@ def _fallback_mandatory_assignments(rules: list) -> list[RuleAssignment]:
     ]
 
 
+def _substantive_chunk_ids(state: AnalysisState, *, max_ids: int = 8) -> list[str]:
+    chunks = state.get("clause_chunks") or []
+    substantive = [c for c in chunks if len(c.text.strip()) >= _SUBSTANTIVE_MIN_CHARS]
+    return [c.chunk_id for c in substantive[:max_ids]]
+
+
+def create_fallback_plan(
+    state: AnalysisState,
+    *,
+    iteration: int | None = None,
+    reason: str,
+) -> AnalysisPlan:
+    """Deterministic plan when the Planning Agent LLM path fails or is unavailable."""
+    iter_value = int(state.get("iteration", 0)) if iteration is None else iteration
+    rules = state.get("review_rules") or load_general_rules()
+    assignments = _fallback_mandatory_assignments(rules)
+    classification = _default_classification(state["document"].document_id).model_copy(
+        update={"explanation": reason}
+    )
+    seed_chunks = _substantive_chunk_ids(state)
+    by_role: dict[SpecialistRole, list[str]] = defaultdict(list)
+    for rule in rules:
+        by_role[rule.assigned_agent].append(rule.rule_id)
+
+    task_drafts: list[TaskDraft] = []
+    for role in SpecialistRole:
+        rule_ids = sorted(by_role.get(role, []))
+        if not rule_ids:
+            continue
+        if role in (SpecialistRole.OBLIGATIONS, SpecialistRole.LEGAL_RISK):
+            initial_chunk_ids: list[str] = []
+        else:
+            initial_chunk_ids = list(seed_chunks)
+        task_drafts.append(
+            TaskDraft(
+                agent_role=role,
+                rule_ids=rule_ids,
+                initial_chunk_ids=initial_chunk_ids,
+                objective=(
+                    f"Fallback {role.value}: evaluate assigned rules using retrieval "
+                    "and cite contract evidence."
+                ),
+            )
+        )
+    draft = PlanDraft(
+        classification=classification,
+        rule_assignments=assignments,
+        chunk_tags=_fallback_chunk_tags(state),
+        tasks=task_drafts,
+    )
+    return _materialize_plan(
+        draft,
+        state,
+        iter_value,
+        chunk_tag_limit=max(len(draft.chunk_tags), 1),
+    )
+
+
 async def create_plan(state: AnalysisState, runtime: PlanningRuntime) -> AnalysisPlan:
     """Run the Planning Agent to build the initial analysis plan."""
     iteration = int(state.get("iteration", 0))
@@ -241,13 +402,43 @@ async def create_plan(state: AnalysisState, runtime: PlanningRuntime) -> Analysi
             iteration=iteration,
         )
 
-    draft = await runtime.structured_llm(
-        operation="planning_create",
-        system_prompt=PLANNING_SYSTEM_PROMPT_APPENDIX,
-        user_prompt=build_planning_user_prompt(state, replan=False),
-        response_model=PlanDraft,
-    )
-    return _materialize_plan(draft, state, iteration)
+    chunk_limit = _planning_chunk_limit(runtime)
+    tag_limit = _planning_tag_prompt_limit(runtime)
+    try:
+        draft = await runtime.structured_llm(
+            operation="planning_create",
+            system_prompt=PLANNING_SYSTEM_PROMPT_APPENDIX,
+            user_prompt=build_planning_user_prompt(
+                state,
+                replan=False,
+                chunk_inventory_limit=chunk_limit,
+                chunk_tag_limit=tag_limit,
+            ),
+            response_model=PlanDraft,
+        )
+        return _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit)
+    except _PLANNING_TRANSIENT_ERRORS as exc:
+        _log_planning_failure(runtime, operation="planning_create", exc=exc)
+        detail = _llm_failure_detail(exc)
+        return create_fallback_plan(
+            state,
+            iteration=iteration,
+            reason=(
+                f"Planning LLM timed out or hit a transient error "
+                f"({exc.__class__.__name__}: {detail}); using deterministic fallback plan."
+            ),
+        )
+    except Exception as exc:
+        _log_planning_failure(runtime, operation="planning_create", exc=exc)
+        detail = _llm_failure_detail(exc)
+        return create_fallback_plan(
+            state,
+            iteration=iteration,
+            reason=(
+                f"Planning LLM failed ({exc.__class__.__name__}: {detail}); "
+                "using deterministic fallback plan."
+            ),
+        )
 
 
 def _finding_ids_for_rules(state: AnalysisState, rule_ids: list[str]) -> list[str]:
@@ -283,30 +474,71 @@ async def replan(state: AnalysisState, runtime: PlanningRuntime) -> AnalysisPlan
             iteration=iteration,
         )
 
-    draft = await runtime.structured_llm(
-        operation="planning_replan",
-        system_prompt=PLANNING_SYSTEM_PROMPT_APPENDIX,
-        user_prompt=build_planning_user_prompt(state, replan=True),
-        response_model=PlanDraft,
-    )
-
-    enriched_tasks: list[TaskDraft] = []
-    for task_draft in draft.tasks:
-        finding_ids = list(task_draft.previous_finding_ids)
-        for fid in _finding_ids_for_rules(state, task_draft.rule_ids):
-            if fid not in finding_ids:
-                finding_ids.append(fid)
-        if not task_draft.validation_feedback.strip():
-            feedback = _validation_feedback(state)
-        else:
-            feedback = task_draft.validation_feedback
-        enriched_tasks.append(
-            task_draft.model_copy(
-                update={
-                    "previous_finding_ids": finding_ids,
-                    "validation_feedback": feedback,
-                }
-            )
+    chunk_limit = _planning_chunk_limit(runtime)
+    tag_limit = _planning_tag_prompt_limit(runtime)
+    try:
+        draft = await runtime.structured_llm(
+            operation="planning_replan",
+            system_prompt=PLANNING_SYSTEM_PROMPT_APPENDIX,
+            user_prompt=build_planning_user_prompt(
+                state,
+                replan=True,
+                chunk_inventory_limit=chunk_limit,
+                chunk_tag_limit=tag_limit,
+            ),
+            response_model=PlanDraft,
         )
-    draft = draft.model_copy(update={"tasks": enriched_tasks})
-    return _materialize_plan(draft, state, iteration)
+        enriched_tasks: list[TaskDraft] = []
+        for task_draft in draft.tasks:
+            finding_ids = list(task_draft.previous_finding_ids)
+            for fid in _finding_ids_for_rules(state, task_draft.rule_ids):
+                if fid not in finding_ids:
+                    finding_ids.append(fid)
+            if not task_draft.validation_feedback.strip():
+                feedback = _validation_feedback(state)
+            else:
+                feedback = task_draft.validation_feedback
+            enriched_tasks.append(
+                task_draft.model_copy(
+                    update={
+                        "previous_finding_ids": finding_ids,
+                        "validation_feedback": feedback,
+                    }
+                )
+            )
+        draft = draft.model_copy(update={"tasks": enriched_tasks})
+        return _materialize_plan(draft, state, iteration, chunk_tag_limit=tag_limit)
+    except _PLANNING_TRANSIENT_ERRORS as exc:
+        _log_planning_failure(runtime, operation="planning_replan", exc=exc)
+        detail = _llm_failure_detail(exc)
+        reason = (
+            f"Replanning LLM timed out or hit a transient error "
+            f"({exc.__class__.__name__}: {detail}); using deterministic fallback tasks."
+        )
+        if prior is not None:
+            fallback = create_fallback_plan(state, iteration=iteration, reason=reason)
+            return AnalysisPlan(
+                classification=prior.classification,
+                rule_assignments=list(fallback.rule_assignments),
+                chunk_tags=list(prior.chunk_tags) or list(fallback.chunk_tags),
+                tasks=fallback.tasks,
+                iteration=iteration,
+            )
+        return create_fallback_plan(state, iteration=iteration, reason=reason)
+    except Exception as exc:
+        _log_planning_failure(runtime, operation="planning_replan", exc=exc)
+        detail = _llm_failure_detail(exc)
+        reason = (
+            f"Replanning LLM failed ({exc.__class__.__name__}: {detail}); "
+            "using deterministic fallback tasks."
+        )
+        if prior is not None:
+            fallback = create_fallback_plan(state, iteration=iteration, reason=reason)
+            return AnalysisPlan(
+                classification=prior.classification,
+                rule_assignments=list(fallback.rule_assignments),
+                chunk_tags=list(prior.chunk_tags) or list(fallback.chunk_tags),
+                tasks=fallback.tasks,
+                iteration=iteration,
+            )
+        return create_fallback_plan(state, iteration=iteration, reason=reason)

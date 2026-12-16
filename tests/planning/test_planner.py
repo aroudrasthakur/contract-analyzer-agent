@@ -5,8 +5,11 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from contract_analysis.core.models import FindingRecord, IssueType, SpecialistRole
+import asyncio
+
 from contract_analysis.planning import (
     PLANNING_SYSTEM_PROMPT_APPENDIX,
+    create_fallback_plan,
     create_plan,
     replan,
     validate_plan,
@@ -115,6 +118,84 @@ def test_plan_draft_rejects_unknown_fields(sample_chunks) -> None:
     except ValidationError:
         raised = True
     assert raised
+
+
+async def test_create_plan_timeout_uses_fallback_plan_with_tasks(
+    planning_state, sample_chunks
+) -> None:
+    runtime = MockPlanningRuntime(responses=[asyncio.TimeoutError("timed out")])
+    plan = await create_plan(planning_state, runtime)
+    assert runtime.calls == ["planning_create"]
+    assert plan.tasks
+    assert len(plan.rule_assignments) == len(planning_state["review_rules"])
+    assert "fallback" in plan.classification.explanation.lower()
+
+
+async def test_create_fallback_plan_materializes_all_specialists(
+    planning_state,
+) -> None:
+    plan = create_fallback_plan(
+        planning_state,
+        reason="unit test fallback",
+    )
+    roles = {t.agent_role for t in plan.tasks}
+    assert len(roles) == 5
+    assert all(t.rule_ids for t in plan.tasks)
+
+
+def test_log_planning_failure_emits_allowed_event_type(planning_state, tmp_path) -> None:
+    from contract_analysis.planning.planner import _log_planning_failure
+    from pydantic import ValidationError
+    from contract_analysis.core.config import Settings
+    from contract_analysis.runtime.context import Runtime
+    from contract_analysis.core.state import initial_execution_budget
+
+    settings = Settings.from_env(
+        {
+            "OPENAI_API_KEY": "sk-test",
+            "CONTRACT_ANALYSIS_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
+            "CONTRACT_ANALYSIS_LOG_PATH": str(tmp_path / "trace.jsonl"),
+        }
+    )
+    runtime = Runtime.from_settings(
+        settings,
+        analysis_id="log-test",
+        document_id="doc",
+        execution_budget=initial_execution_budget(),
+    )
+    adapter = __import__(
+        "contract_analysis.runtime.adapter", fromlist=["RuntimeAdapter"]
+    ).RuntimeAdapter(runtime)
+    exc = ValidationError.from_exception_data(
+        "PlanDraft",
+        [{"type": "missing", "loc": ("tasks",), "msg": "Field required", "input": {}}],
+    )
+    _log_planning_failure(adapter, operation="planning_create", exc=exc)
+
+
+def test_create_fallback_plan_passes_chunk_coverage_validation(
+    planning_state, sample_chunks
+) -> None:
+    from contract_analysis.planning.validation import validate_plan
+
+    plan = create_fallback_plan(planning_state, reason="unit test fallback")
+    assert len(plan.chunk_tags) == len(sample_chunks)
+    issues = validate_plan(plan, planning_state)
+    assert not any(i.issue_type.value == "MISSING_CHUNK_COVERAGE" for i in issues)
+
+
+async def test_replan_failure_uses_fallback_rule_assignments(
+    planning_state, sample_chunks
+) -> None:
+    prior = _materialize_plan(make_valid_plan_draft(sample_chunks), planning_state, 0)
+    prior = prior.model_copy(update={"rule_assignments": []})
+    planning_state["plan"] = prior
+    planning_state["iteration"] = 0
+
+    runtime = MockPlanningRuntime(responses=[ValueError("invalid structured plan")])
+    plan = await replan(planning_state, runtime)
+    assert len(plan.rule_assignments) == len(planning_state["review_rules"])
+    assert plan.tasks
 
 
 async def test_replan_without_budget_keeps_prior_assignments(

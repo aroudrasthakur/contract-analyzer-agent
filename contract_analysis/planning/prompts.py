@@ -24,7 +24,9 @@ Determine applicability for every rule in the supplied rulebook. Never silently 
 
 An absent provision may itself be a finding. Do not exclude a review rule merely because its corresponding provision has not been found.
 
-Tag every contractual chunk with its relevant topics, rule IDs and specialist agents.
+Tag high-signal contractual chunks with relevant topics, rule IDs and specialist agents.
+Do not emit a ChunkTag for every inventory row; tag at most 60 of the most substantive
+or rule-relevant chunks and rely on specialist retrieval for the remainder.
 
 A chunk may belong to multiple rules and multiple specialists.
 

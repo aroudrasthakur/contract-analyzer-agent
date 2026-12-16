@@ -81,7 +81,11 @@ async def test_scenario_successful_pipeline(tmp_path, monkeypatch):
     )
     pdf_path.write_bytes(_build_pdf_bytes(clause))
 
-    settings_env = {"OPENAI_API_KEY": "sk-test-key"}
+    settings_env = {
+        "OPENAI_API_KEY": "sk-test-key",
+        "CONTRACT_ANALYSIS_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
+        "CONTRACT_ANALYSIS_LOG_PATH": str(tmp_path / "trace.jsonl"),
+    }
     from contract_analysis.core.config import Settings
 
     settings = Settings.from_env(settings_env)
@@ -157,6 +161,117 @@ async def test_scenario_successful_pipeline(tmp_path, monkeypatch):
 
     assert final.get("final_report") is not None
     assert final["final_report"].document_id != "0" * 64
+
+
+@pytest.mark.asyncio
+async def test_fresh_run_clears_stale_errors_and_dispatches_specialists(
+    tmp_path, monkeypatch
+):
+    """Re-invoking analyze must not merge prior checkpoint errors or terminated budget."""
+    pdf_path = tmp_path / "contract.pdf"
+    clause = (
+        "1. Parties. Alpha Corp and Beta LLC enter this Services Agreement. "
+        "Payment shall be due within thirty (30) days of invoice."
+    )
+    pdf_path.write_bytes(_build_pdf_bytes(clause))
+
+    settings_env = {
+        "OPENAI_API_KEY": "sk-test-key",
+        "CONTRACT_ANALYSIS_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
+        "CONTRACT_ANALYSIS_LOG_PATH": str(tmp_path / "trace.jsonl"),
+    }
+    from contract_analysis.core.config import Settings
+
+    settings = Settings.from_env(settings_env)
+    settings.ensure_runtime_dirs()
+    thread_id = "integration_stale_rerun"
+
+    from contract_analysis.planning.planner import _materialize_plan
+
+    async def fake_create_plan(state, rt):
+        chunk_id = state["clause_chunks"][0].chunk_id
+        draft = _minimal_plan_draft(chunk_id)
+        return _materialize_plan(draft, state, iteration=0)
+
+    async def fake_analyze(task, state, rt):
+        return [
+            make_finding(
+                "finding_gen01_rerun",
+                status=FindingStatus.CLEAR,
+                severity=Severity.NONE,
+            ).model_copy(update={"rule_id": "GEN-01", "task_id": task.task_id})
+        ]
+
+    async def fake_verify(state, rt):
+        from contract_analysis.core.models import Verdict, VerificationResult
+
+        return [
+            VerificationResult(
+                finding_id="finding_gen01_rerun",
+                verdict=Verdict.SUPPORTED,
+                explanation="Supported.",
+            )
+        ]
+
+    async def fake_embed(texts, **kwargs):
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+    from contract_analysis.runtime.checkpoints import clear_analysis_thread
+
+    runtime = Runtime.from_settings(
+        settings,
+        analysis_id=thread_id,
+        document_id="pending",
+        execution_budget=initial_execution_budget(),
+    )
+    adapter = RuntimeAdapter(runtime)
+
+    with (
+        patch("contract_analysis.graph.builder.create_plan", side_effect=fake_create_plan),
+        patch("contract_analysis.graph.builder.replan", side_effect=fake_create_plan),
+        patch("contract_analysis.graph.builder.validate_plan", return_value=[]),
+        patch("contract_analysis.graph.builder.analyze_task", side_effect=fake_analyze),
+        patch("contract_analysis.graph.builder.verify_findings", side_effect=fake_verify),
+        patch.object(adapter.runtime.embeddings, "embed_texts", side_effect=fake_embed),
+    ):
+        async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
+            compiled = compile_analysis_graph(checkpointer=checkpointer)
+            config = {
+                "configurable": {
+                    "thread_id": thread_id,
+                    "runtime_adapter": adapter,
+                    "pdf_path": str(pdf_path),
+                    "interactive": False,
+                },
+                "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
+            }
+            initial = {
+                "analysis_id": thread_id,
+                "execution_budget": initial_execution_budget(),
+                "errors": ["planning failed: TimeoutError"],
+                "iteration": 3,
+            }
+            await compiled.ainvoke(initial, config)
+            await clear_analysis_thread(checkpointer, thread_id, settings)
+            runtime2 = Runtime.from_settings(
+                settings,
+                analysis_id=thread_id,
+                document_id="pending",
+                execution_budget=initial_execution_budget(),
+            )
+            adapter2 = RuntimeAdapter(runtime2)
+            config["configurable"]["runtime_adapter"] = adapter2
+            final = await compiled.ainvoke(
+                {
+                    "analysis_id": thread_id,
+                    "execution_budget": initial_execution_budget(),
+                },
+                config,
+            )
+
+    assert "planning failed: TimeoutError" not in (final.get("errors") or [])
+    assert final.get("findings")
+    assert final["final_report"] is not None
 
 
 @pytest.mark.asyncio

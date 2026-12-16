@@ -16,11 +16,20 @@ from contract_analysis.core.config import ConfigurationError, Settings
 from contract_analysis.core.models import CompanyPolicy, OverallStatus
 from contract_analysis.core.state import AnalysisState, initial_execution_budget
 from contract_analysis.graph.builder import compile_analysis_graph
+from contract_analysis.graph.tracing import final_status, root_metadata
 from contract_analysis.human_review import format_review_item_terminal, human_review_items_from_payloads
+from contract_analysis.observability import (
+    CONTINUATION_RUN_NAME,
+    ROOT_RUN_NAME,
+    AnalysisTracer,
+    ObservabilitySettings,
+    create_tracer,
+    tracing_notices,
+)
 from contract_analysis.reporting import build_report, format_report_json, format_report_terminal
 from contract_analysis.rules import ValidatedCompanyPolicy, load_company_policies
 from contract_analysis.runtime.adapter import RuntimeAdapter
-from contract_analysis.runtime.checkpoints import CheckpointSession
+from contract_analysis.runtime.checkpoints import CheckpointSession, clear_analysis_thread
 from contract_analysis.runtime.context import Runtime
 
 
@@ -94,6 +103,28 @@ def _collect_human_decisions(payloads: list[dict[str, Any]]) -> list[dict[str, A
     return decisions
 
 
+def _build_tracer() -> AnalysisTracer:
+    tracer = create_tracer(ObservabilitySettings.from_env())
+    for notice in tracing_notices(tracer):
+        print(notice, file=sys.stderr)
+    return tracer
+
+
+def _trace_location_notice(tracer: AnalysisTracer) -> None:
+    root = tracer.root
+    if tracer.enabled and root is not None and root.exported:
+        print(
+            f"LangSmith trace: project={tracer.settings.project} trace_id={root.trace_id}",
+            file=sys.stderr,
+        )
+    if tracer.stats.snapshot().get("export_errors"):
+        print(
+            "LangSmith export reported errors; analysis results are unaffected "
+            "(see observability_degraded events in the local trace log).",
+            file=sys.stderr,
+        )
+
+
 async def _invoke_with_interrupts(
     *,
     pdf_path: str,
@@ -102,13 +133,17 @@ async def _invoke_with_interrupts(
     company_policies: list[CompanyPolicy] | None,
     interactive: bool,
     checkpointer,
+    tracer: AnalysisTracer | None = None,
 ) -> AnalysisState:
     runtime = Runtime.from_settings(
         settings,
         analysis_id=thread_id,
         document_id="pending",
         execution_budget=initial_execution_budget(),
+        thread_id=thread_id,
+        tracer=tracer,
     )
+    tracer = runtime.tracer
     adapter = RuntimeAdapter(runtime)
     config = {
         "configurable": {
@@ -125,22 +160,35 @@ async def _invoke_with_interrupts(
         "company_policies": company_policies,
     }
     compiled = compile_analysis_graph(checkpointer=checkpointer)
-    result = await compiled.ainvoke(initial, config)
-
-    while isinstance(result, dict) and result.get("__interrupt__"):
-        interrupts = result["__interrupt__"]
-        if not interactive:
-            return result  # type: ignore[return-value]
-        payloads: list[dict[str, Any]] = []
-        for entry in interrupts:
-            value = entry.value if hasattr(entry, "value") else entry
-            if isinstance(value, dict) and "review_packages" in value:
-                payloads.extend(value["review_packages"])
-        decisions = _collect_human_decisions(payloads)
-        result = await compiled.ainvoke(
-            Command(resume={"decisions": decisions}),
-            config,
+    with tracer.analysis_root(
+        name=ROOT_RUN_NAME,
+        metadata=root_metadata(
+            runtime, thread_id=thread_id, run_kind="analysis", interactive=interactive
+        ),
+        inputs={"filename": Path(pdf_path).name},
+    ):
+        initial["observability_context"] = tracer.correlation_context(
+            analysis_id=thread_id, thread_id=thread_id
         )
+        result = await compiled.ainvoke(initial, config)
+
+        while isinstance(result, dict) and result.get("__interrupt__"):
+            interrupts = result["__interrupt__"]
+            if not interactive:
+                break
+            payloads: list[dict[str, Any]] = []
+            for entry in interrupts:
+                value = entry.value if hasattr(entry, "value") else entry
+                if isinstance(value, dict) and "review_packages" in value:
+                    payloads.extend(value["review_packages"])
+            decisions = _collect_human_decisions(payloads)
+            result = await compiled.ainvoke(
+                Command(resume={"decisions": decisions}),
+                config,
+            )
+        status = final_status(result)
+        tracer.finish(result, status=status, final=status != "interrupted_for_human_review")
+    tracer.flush()
     return result  # type: ignore[return-value]
 
 
@@ -159,8 +207,11 @@ async def _analyze(args: argparse.Namespace) -> int:
 
     thread_id = args.analysis_id or f"analysis_{Path(pdf_path).stem}"
     settings.ensure_runtime_dirs()
+    tracer = _build_tracer()
 
     async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
+        if args.fresh:
+            await clear_analysis_thread(checkpointer, thread_id, settings)
         final_state = await _invoke_with_interrupts(
             pdf_path=pdf_path,
             settings=settings,
@@ -168,7 +219,9 @@ async def _analyze(args: argparse.Namespace) -> int:
             company_policies=policies,
             interactive=not args.non_interactive,
             checkpointer=checkpointer,
+            tracer=tracer,
         )
+    _trace_location_notice(tracer)
 
     report = final_state.get("final_report")
     if report is None and final_state.get("document"):
@@ -199,25 +252,59 @@ async def _analyze(args: argparse.Namespace) -> int:
 async def _resume(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     thread_id = args.analysis_id
+    interactive = not args.non_interactive
+    tracer = _build_tracer()
     async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
         compiled = compile_analysis_graph(checkpointer=checkpointer)
-        config = {
-            "configurable": {"thread_id": thread_id, "interactive": not args.non_interactive},
-            "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
-        }
-        snapshot = await checkpointer.aget_tuple(config)
-        if snapshot is None:
+        lookup = {"configurable": {"thread_id": thread_id}}
+        if await checkpointer.aget_tuple(lookup) is None:
             print("No checkpoint found for analysis id.", file=sys.stderr)
             return 2
-        if args.non_interactive:
-            result = await compiled.ainvoke(Command(resume={}), config)
-        else:
-            decisions = _collect_human_decisions(
-                snapshot.interrupts[0].value.get("review_packages", [])  # type: ignore[index]
-                if snapshot.interrupts
-                else []
-            )
-            result = await compiled.ainvoke(Command(resume={"decisions": decisions}), config)
+        snapshot = await compiled.aget_state(lookup)
+        values = snapshot.values or {}
+        document = values.get("document")
+        runtime = Runtime.from_settings(
+            settings,
+            analysis_id=values.get("analysis_id") or thread_id,
+            document_id=document.document_id if document is not None else "pending",
+            execution_budget=values.get("execution_budget"),
+            thread_id=thread_id,
+            tracer=tracer,
+        )
+        adapter = RuntimeAdapter(runtime)
+        config = {
+            "configurable": {
+                "thread_id": thread_id,
+                "runtime_adapter": adapter,
+                "interactive": interactive,
+            },
+            "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
+        }
+        previous = dict(values.get("observability_context") or {})
+        with tracer.analysis_root(
+            name=CONTINUATION_RUN_NAME,
+            metadata=root_metadata(
+                runtime,
+                thread_id=thread_id,
+                run_kind="continuation",
+                interactive=interactive,
+                previous_context=previous,
+            ),
+        ):
+            if args.non_interactive:
+                result = await compiled.ainvoke(Command(resume={}), config)
+            else:
+                payloads: list[dict[str, Any]] = []
+                for pending in snapshot.interrupts:
+                    value = pending.value
+                    if isinstance(value, dict):
+                        payloads.extend(value.get("review_packages", []))
+                decisions = _collect_human_decisions(payloads)
+                result = await compiled.ainvoke(Command(resume={"decisions": decisions}), config)
+            status = final_status(result)
+            tracer.finish(result, status=status, final=status != "interrupted_for_human_review")
+        tracer.flush()
+    _trace_location_notice(tracer)
     report = result.get("final_report")
     if args.format == "json" and report:
         print(format_report_json(report))
@@ -230,16 +317,17 @@ async def _status(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
         config = {"configurable": {"thread_id": args.analysis_id}}
-        snapshot = await checkpointer.aget_tuple(config)
-        if snapshot is None:
+        if await checkpointer.aget_tuple(config) is None:
             print("not_found")
             return 2
+        snapshot = await compile_analysis_graph(checkpointer=checkpointer).aget_state(config)
         values = snapshot.values or {}
         print(json.dumps({
             "analysis_id": args.analysis_id,
             "awaiting_human_review": values.get("awaiting_human_review"),
             "has_report": values.get("final_report") is not None,
             "errors": values.get("errors", []),
+            "observability": values.get("observability_context") or {},
         }))
     return 0
 
@@ -248,9 +336,9 @@ async def _metrics(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
         config = {"configurable": {"thread_id": args.analysis_id}}
-        snapshot = await checkpointer.aget_tuple(config)
-        if snapshot is None:
+        if await checkpointer.aget_tuple(config) is None:
             return 2
+        snapshot = await compile_analysis_graph(checkpointer=checkpointer).aget_state(config)
         budget = (snapshot.values or {}).get("execution_budget")
         print(json.dumps(budget.model_dump(mode="json") if budget else {}))
     return 0
@@ -266,6 +354,12 @@ def main(argv: list[str] | None = None) -> int:
     analyze.add_argument("--format", choices=("text", "json"), default="text")
     analyze.add_argument("--non-interactive", action="store_true")
     analyze.add_argument("--analysis-id", default=None)
+    analyze.add_argument(
+        "--fresh",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Clear any existing checkpoint for this analysis id before running (default: true)",
+    )
     analyze.add_argument("--output", default=None)
 
     resume = sub.add_parser("resume", help="Resume interrupted analysis")

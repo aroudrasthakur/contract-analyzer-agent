@@ -16,6 +16,8 @@ from contract_analysis.agents.tools import (
     validate_tool_args,
 )
 from contract_analysis.core.models import SearchFilters
+from contract_analysis.observability.errors import categorize_error
+from contract_analysis.observability.tracer import record_tool_rejection
 
 
 def _append_tool_message(
@@ -134,6 +136,7 @@ async def run_tool_loop(
         for tool_call in response.tool_calls:
             name = tool_call.name
             if name not in allowed_tools:
+                record_tool_rejection(name, "not_permitted_for_role", task_id=task_id)
                 _append_tool_message(
                     messages,
                     tool_call_id=tool_call.id,
@@ -147,6 +150,7 @@ async def run_tool_loop(
             try:
                 validate_tool_args(name, tool_call.args)
             except ValueError as exc:
+                record_tool_rejection(name, "invalid_arguments", task_id=task_id)
                 _append_tool_message(
                     messages,
                     tool_call_id=tool_call.id,
@@ -154,6 +158,7 @@ async def run_tool_loop(
                 )
                 continue
             if name != TOOL_CALCULATOR and not runtime.can_retrieve(task_id):
+                record_tool_rejection(name, "retrieval_budget_exhausted", task_id=task_id)
                 _append_tool_message(
                     messages,
                     tool_call_id=tool_call.id,
@@ -170,6 +175,10 @@ async def run_tool_loop(
                     task_id=task_id,
                 )
             except Exception as exc:  # noqa: BLE001 — surface tool failures to the model
+                record_tool_rejection(
+                    name, "tool_execution_failed", task_id=task_id,
+                    error_category=categorize_error(exc),
+                )
                 result = {"error": str(exc)}
             _append_tool_message(
                 messages,

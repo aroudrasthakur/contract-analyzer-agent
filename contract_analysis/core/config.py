@@ -59,6 +59,11 @@ class ExecutionLimits(BaseModel):
     max_concurrent_llm_requests: int = 5
     max_consecutive_no_progress_rounds: int = 1
     max_active_processing_seconds: float = 300.0
+    llm_request_timeout_seconds: float = 120.0
+    operation_timeout_cap_seconds: float = 120.0
+    planning_chunk_inventory_limit: int = 120
+    planning_max_output_tokens: int = 16384
+    planning_chunk_tag_limit: int = 60
     langgraph_recursion_limit: int = 50
 
     @field_validator(
@@ -71,6 +76,9 @@ class ExecutionLimits(BaseModel):
         "max_total_tokens",
         "max_concurrent_llm_requests",
         "max_consecutive_no_progress_rounds",
+        "planning_chunk_inventory_limit",
+        "planning_max_output_tokens",
+        "planning_chunk_tag_limit",
         "langgraph_recursion_limit",
     )
     @classmethod
@@ -79,12 +87,44 @@ class ExecutionLimits(BaseModel):
             raise ValueError("limit must be a positive integer")
         return value
 
-    @field_validator("max_active_processing_seconds")
+    @field_validator(
+        "max_active_processing_seconds",
+        "llm_request_timeout_seconds",
+        "operation_timeout_cap_seconds",
+    )
     @classmethod
     def positive_seconds(cls, value: float) -> float:
         if value <= 0:
-            raise ValueError("max_active_processing_seconds must be positive")
+            raise ValueError("timeout/limit seconds must be positive")
         return value
+
+
+def execution_limits_from_env(env: Mapping[str, str]) -> ExecutionLimits:
+    """Build execution limits from optional CONTRACT_ANALYSIS_* environment variables."""
+    int_fields = {
+        "CONTRACT_ANALYSIS_MAX_LLM_CALLS": "max_llm_calls",
+        "CONTRACT_ANALYSIS_MAX_TOTAL_TOKENS": "max_total_tokens",
+        "CONTRACT_ANALYSIS_MAX_REPLANNING_ROUNDS": "max_replanning_rounds",
+        "CONTRACT_ANALYSIS_MAX_VERIFICATION_ROUNDS": "max_verification_rounds",
+        "CONTRACT_ANALYSIS_PLANNING_CHUNK_INVENTORY_LIMIT": "planning_chunk_inventory_limit",
+        "CONTRACT_ANALYSIS_PLANNING_MAX_OUTPUT_TOKENS": "planning_max_output_tokens",
+        "CONTRACT_ANALYSIS_LANGGRAPH_RECURSION_LIMIT": "langgraph_recursion_limit",
+    }
+    float_fields = {
+        "CONTRACT_ANALYSIS_MAX_ACTIVE_PROCESSING_SECONDS": "max_active_processing_seconds",
+        "CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS": "llm_request_timeout_seconds",
+        "CONTRACT_ANALYSIS_OPERATION_TIMEOUT_CAP_SECONDS": "operation_timeout_cap_seconds",
+    }
+    kwargs: dict[str, int | float] = {}
+    for env_key, field_name in int_fields.items():
+        raw = env.get(env_key, "").strip()
+        if raw:
+            kwargs[field_name] = int(raw)
+    for env_key, field_name in float_fields.items():
+        raw = env.get(env_key, "").strip()
+        if raw:
+            kwargs[field_name] = float(raw)
+    return ExecutionLimits(**kwargs) if kwargs else ExecutionLimits()
 
 
 class Settings(BaseModel):
@@ -135,7 +175,7 @@ class Settings(BaseModel):
             contract_analysis_embedding_model=embedding_model,
             contract_analysis_db_path=db_path,
             contract_analysis_log_path=log_path,
-            execution_limits=limits or ExecutionLimits(),
+            execution_limits=limits or execution_limits_from_env(env),
         )
 
     def ensure_runtime_dirs(self) -> None:

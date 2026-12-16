@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from contract_analysis.core.models import (
+    ContractType,
+    ExecutionBudget,
     FindingStatus,
     OverallStatus,
     Severity,
+    TaskOutcome,
     Verdict,
     VerificationResult,
 )
+from contract_analysis.runtime.termination import TerminationReason
 from contract_analysis.reporting import (
     aggregate_risks,
     aggregate_risks_detailed,
@@ -54,6 +58,26 @@ def test_unsupported_finding_not_listed_as_verified() -> None:
     report = build_report(state)
     assert all(vf.finding_id != "f_unv" for vf in report.verified_findings)
     assert any(uf.finding_id == "f_unv" for uf in report.unresolved_findings)
+
+
+def test_build_report_without_top_level_classification() -> None:
+    state = base_state(findings={})
+    del state["classification"]
+    report = build_report(state)
+    assert report.classification.primary_type == ContractType.UNKNOWN
+    assert "Classification unavailable" in report.classification.explanation
+
+
+def test_failed_status_when_terminated_without_findings() -> None:
+    state = base_state(findings={})
+    state["execution_budget"] = ExecutionBudget(
+        termination_reason=TerminationReason.NO_PROGRESS_THRESHOLD
+    )
+    state["task_outcomes"] = {
+        "task_a": TaskOutcome.FAILED.value,
+        "task_b": TaskOutcome.BUDGET_EXHAUSTED.value,
+    }
+    assert determine_overall_status(state) == OverallStatus.FAILED
 
 
 def test_partial_status_when_coverage_incomplete() -> None:

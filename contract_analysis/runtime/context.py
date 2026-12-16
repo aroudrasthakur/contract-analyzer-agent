@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from contract_analysis.core.config import Settings
 from contract_analysis.core.models import ExecutionBudget
+from contract_analysis.observability.tracer import AnalysisTracer
 from contract_analysis.runtime.active_time import ActiveTimeTracker
 from contract_analysis.runtime.budget import (
     PLANNING_TASK_ID,
@@ -39,6 +41,7 @@ class Runtime:
         document_id: str,
         thread_id: str | None = None,
         execution_budget: ExecutionBudget | None = None,
+        tracer: AnalysisTracer | None = None,
     ) -> None:
         self.settings = settings
         settings.ensure_runtime_dirs()
@@ -61,6 +64,9 @@ class Runtime:
             analysis_id=analysis_id,
             thread_id=self.thread_id,
         )
+        self.tracer = tracer or AnalysisTracer.disabled()
+        self.tracer.set_event_sink(self._trace_event_sink)
+        self.budget.set_guardrail_listener(self._on_guardrail)
         self.progress = ProgressTracker()
         self.calculator = Calculator()
         self.checkpoints = CheckpointFactory(settings)
@@ -97,13 +103,38 @@ class Runtime:
         analysis_id: str,
         document_id: str,
         execution_budget: ExecutionBudget | None = None,
+        thread_id: str | None = None,
+        tracer: AnalysisTracer | None = None,
     ) -> Runtime:
         return cls(
             settings,
             analysis_id=analysis_id,
             document_id=document_id,
+            thread_id=thread_id,
             execution_budget=execution_budget,
+            tracer=tracer,
         )
+
+    def _trace_event_sink(
+        self, event_type: str, name: str, metadata: dict[str, Any], severity: str
+    ) -> None:
+        """Mirror trace decision/guardrail events into the local JSONL log."""
+        task_id = metadata.get("task_id")
+        review_id = metadata.get("review_id")
+        finding_id = metadata.get("finding_id")
+        self.logger.emit(
+            event_type,
+            component="observability",
+            task_id=task_id if isinstance(task_id, str) else None,
+            review_id=review_id if isinstance(review_id, str) else None,
+            finding_id=finding_id if isinstance(finding_id, str) else None,
+            status="blocked" if event_type == "guardrail_blocked" else None,
+            severity=severity,
+            metadata={"event": name, **metadata},
+        )
+
+    def _on_guardrail(self, guardrail: str, details: dict[str, Any]) -> None:
+        self.tracer.guardrail_event(guardrail, details)
 
     def attach_retrieval_backend(self, backend: RetrievalBackend) -> None:
         self.retrieval.attach_backend(backend)
@@ -137,12 +168,20 @@ class Runtime:
         self.logger.emit("human_review_requested", component="runtime")
         return self.snapshot_budget()
 
+    def pause_active_time(self) -> None:
+        """Stop counting active time while an interactive reviewer is deciding."""
+        self._active_time.pause()
+
     def resume_after_human_review(self, budget: ExecutionBudget) -> None:
         self.restore_budget(budget)
         self._active_time.resume()
         self.logger.emit("human_review_resumed", component="runtime")
 
     def record_progress_signatures(self, signatures: list[str]) -> bool:
+        if not signatures:
+            # Empty signature batches (e.g. verification with no findings) are not
+            # meaningful progress rounds and must not consume the no-progress budget.
+            return True
         if self.progress.end_iteration(new_signatures=signatures):
             self.budget.record_progress()
             return True

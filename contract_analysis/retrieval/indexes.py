@@ -7,6 +7,7 @@ from rank_bm25 import BM25Okapi
 
 from contract_analysis.core.models import ChunkTag, ClauseChunk, Document
 from contract_analysis.ingestion.chunk_document import margin_line_keys
+from contract_analysis.observability.tracer import child_span
 from contract_analysis.retrieval.section_index import register_chunk_aliases
 from contract_analysis.retrieval.tokenize import tokenize
 
@@ -97,17 +98,34 @@ class ChunkIndexes:
 
         self.section_to_chunk_ids: dict[str, list[str]] = {}
         self.children_by_parent: dict[str, list[str]] = {}
-        for chunk in chunks:
-            register_chunk_aliases(chunk, self.section_to_chunk_ids)
-            if chunk.parent_section_id:
-                self.children_by_parent.setdefault(chunk.parent_section_id, [])
-                if chunk.chunk_id not in self.children_by_parent[chunk.parent_section_id]:
-                    self.children_by_parent[chunk.parent_section_id].append(chunk.chunk_id)
+        with child_span("Clause Index", metadata={"chunk_count": len(chunks)}) as span:
+            for chunk in chunks:
+                register_chunk_aliases(chunk, self.section_to_chunk_ids)
+                if chunk.parent_section_id:
+                    self.children_by_parent.setdefault(chunk.parent_section_id, [])
+                    if chunk.chunk_id not in self.children_by_parent[chunk.parent_section_id]:
+                        self.children_by_parent[chunk.parent_section_id].append(chunk.chunk_id)
+            span.set_outputs(
+                {
+                    "section_key_count": len(self.section_to_chunk_ids),
+                    "parent_section_count": len(self.children_by_parent),
+                }
+            )
 
         self._margin_keys = margin_keys
-        tokenized = [tokenize(_chunk_bm25_document(c, margin_keys)) for c in chunks]
-        self._bm25 = BM25Okapi(tokenized)
-        self._bm25_corpus = tokenized
+        with child_span(
+            "BM25 Index",
+            metadata={"chunk_count": len(chunks), "margin_filtering": bool(margin_keys)},
+        ) as span:
+            tokenized = [tokenize(_chunk_bm25_document(c, margin_keys)) for c in chunks]
+            self._bm25 = BM25Okapi(tokenized)
+            self._bm25_corpus = tokenized
+            span.set_outputs(
+                {
+                    "document_count": len(tokenized),
+                    "total_token_count": sum(len(t) for t in tokenized),
+                }
+            )
 
     def bm25_scores(self, query: str, allowed_ids: set[str] | None = None) -> list[tuple[str, float]]:
         tokens = tokenize(query)

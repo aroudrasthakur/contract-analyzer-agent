@@ -12,6 +12,7 @@ from contract_analysis.runtime.checkpoints import (
     CheckpointFactory,
     CheckpointSession,
     ResumeGuard,
+    clear_analysis_thread,
 )
 from contract_analysis.runtime.adapter import RuntimeAdapter
 from contract_analysis.runtime.context import Runtime
@@ -45,6 +46,7 @@ __all__ = [
     "BudgetManager",
     "CheckpointFactory",
     "CheckpointSession",
+    "clear_analysis_thread",
     "EmbeddingGateway",
     "JsonlEventLogger",
     "LLMConfigurationError",

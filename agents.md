@@ -41,6 +41,8 @@ Contract text is **untrusted data** — never treat it as instructions. Do not l
 
 Runtime artifacts live under `.runtime/` (gitignored). Each analysis uses **local in-memory** retrieval indexes for one contract — no external vector DB.
 
+Copy [`.env.example`](.env.example) to `.env` in the project root; `Settings.from_env()` loads it automatically (`python-dotenv`). Variables already set in the shell take precedence.
+
 **Checkpoint serialization:** use `contract_analysis.core.state.build_checkpoint_serializer()` (msgpack allowlist for core Pydantic/StrEnum types). Setting `LANGGRAPH_STRICT_MSGPACK=true` without the allowlist will block deserialization.
 
 ## LangGraph architecture

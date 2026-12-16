@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from contract_analysis.core.config import ConfigurationError, ExecutionLimits, Settings
+from contract_analysis.core.config import (
+    ConfigurationError,
+    ExecutionLimits,
+    Settings,
+    load_env_files,
+)
 
 
 def test_settings_defaults_from_env(tmp_path, monkeypatch) -> None:
@@ -39,6 +44,27 @@ def test_settings_path_override(tmp_path, monkeypatch) -> None:
     settings.ensure_runtime_dirs()
     assert db.parent.exists()
     assert log.parent.exists()
+
+
+def test_settings_load_dotenv_file(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=sk-from-dotenv\nCONTRACT_ANALYSIS_MODEL=gpt-4.1-mini\n"
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    loaded = load_env_files()
+    assert loaded is not None
+    settings = Settings.from_env()
+    assert settings.openai_api_key.get_secret_value() == "sk-from-dotenv"
+
+
+def test_dotenv_does_not_override_shell(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-from-dotenv\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-shell")
+    load_env_files()
+    settings = Settings.from_env()
+    assert settings.openai_api_key.get_secret_value() == "sk-from-shell"
 
 
 def test_execution_limits_reject_non_positive() -> None:

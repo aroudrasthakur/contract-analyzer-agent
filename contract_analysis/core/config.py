@@ -13,6 +13,37 @@ class ConfigurationError(RuntimeError):
     """Raised when required configuration is missing or invalid."""
 
 
+def load_env_files(*, dotenv_path: Path | str | None = None) -> Path | None:
+    """
+    Load variables from a ``.env`` file into ``os.environ``.
+
+    Existing process environment variables are kept (``override=False``).
+    Returns the path loaded, or ``None`` if no file was found.
+    """
+    try:
+        from dotenv import find_dotenv, load_dotenv
+    except ImportError as exc:
+        raise ConfigurationError(
+            "python-dotenv is required to load .env files; install the package."
+        ) from exc
+
+    path = find_dotenv(
+        filename=".env",
+        raise_error_if_not_found=False,
+        usecwd=True,
+    )
+    if dotenv_path is not None:
+        candidate = Path(dotenv_path)
+        if candidate.is_file():
+            path = str(candidate.resolve())
+
+    if not path:
+        return None
+
+    load_dotenv(path, override=False)
+    return Path(path)
+
+
 class ExecutionLimits(BaseModel):
     """Configurable guardrails enforced by runtime code."""
 
@@ -75,6 +106,8 @@ class Settings(BaseModel):
         *,
         limits: ExecutionLimits | None = None,
     ) -> Settings:
+        if environ is None:
+            load_env_files()
         env = dict(os.environ if environ is None else environ)
         api_key = env.get("OPENAI_API_KEY", "").strip()
         if not api_key:

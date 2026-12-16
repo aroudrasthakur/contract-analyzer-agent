@@ -4,6 +4,7 @@ from contract_analysis.core.config import (
     ConfigurationError,
     ExecutionLimits,
     Settings,
+    load_env_files,
 )
 from contract_analysis.core.ids import sha256_bytes, sha256_file, stable_id
 from contract_analysis.core.models import (
@@ -84,6 +85,7 @@ __all__ = [
     "Evidence",
     "ExecutionBudget",
     "ExecutionLimits",
+    "load_env_files",
     "ExtractionStatus",
     "FinancialAmount",
     "Finding",

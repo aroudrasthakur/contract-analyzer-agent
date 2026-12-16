@@ -1,0 +1,603 @@
+"""Shared Pydantic data models for contract analysis."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_DOCUMENT_ID_PATTERN = re.compile(r"^[a-f0-9]{64}$")
+
+_BASE = ConfigDict(extra="forbid")
+_FROZEN = ConfigDict(extra="forbid", frozen=True)
+
+
+class ExtractionStatus(StrEnum):
+    COMPLETE = "COMPLETE"
+    PARTIAL = "PARTIAL"
+    UNREADABLE = "UNREADABLE"
+
+
+class SpecialistRole(StrEnum):
+    FINANCIAL = "FINANCIAL"
+    OBLIGATIONS = "OBLIGATIONS"
+    LEGAL_RISK = "LEGAL_RISK"
+    LIFECYCLE = "LIFECYCLE"
+    COMPLETENESS = "COMPLETENESS"
+
+
+class AgentRole(StrEnum):
+    FINANCIAL = "FINANCIAL"
+    OBLIGATIONS = "OBLIGATIONS"
+    LEGAL_RISK = "LEGAL_RISK"
+    LIFECYCLE = "LIFECYCLE"
+    COMPLETENESS = "COMPLETENESS"
+    PLANNING = "PLANNING"
+    VERIFICATION = "VERIFICATION"
+
+
+class ContractType(StrEnum):
+    SERVICE_AGREEMENT = "SERVICE_AGREEMENT"
+    MASTER_SERVICE_AGREEMENT = "MASTER_SERVICE_AGREEMENT"
+    NON_DISCLOSURE_AGREEMENT = "NON_DISCLOSURE_AGREEMENT"
+    LEASE = "LEASE"
+    EMPLOYMENT_AGREEMENT = "EMPLOYMENT_AGREEMENT"
+    PURCHASE_AGREEMENT = "PURCHASE_AGREEMENT"
+    LICENSE_AGREEMENT = "LICENSE_AGREEMENT"
+    SOFTWARE_AS_A_SERVICE_AGREEMENT = "SOFTWARE_AS_A_SERVICE_AGREEMENT"
+    DISTRIBUTION_AGREEMENT = "DISTRIBUTION_AGREEMENT"
+    PARTNERSHIP_AGREEMENT = "PARTNERSHIP_AGREEMENT"
+    HYBRID = "HYBRID"
+    UNKNOWN = "UNKNOWN"
+
+
+class Confidence(StrEnum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class FindingStatus(StrEnum):
+    CLEAR = "CLEAR"
+    RISK_IDENTIFIED = "RISK_IDENTIFIED"
+    MISSING = "MISSING"
+    AMBIGUOUS = "AMBIGUOUS"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    UNVERIFIED = "UNVERIFIED"
+
+
+class Severity(StrEnum):
+    NONE = "NONE"
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
+
+
+class IssueType(StrEnum):
+    MISSING_RULE_EVALUATION = "MISSING_RULE_EVALUATION"
+    MISSING_CHUNK_COVERAGE = "MISSING_CHUNK_COVERAGE"
+    INVALID_CITATION = "INVALID_CITATION"
+    UNSUPPORTED_CONCLUSION = "UNSUPPORTED_CONCLUSION"
+    OVERLOOKED_EXCEPTION = "OVERLOOKED_EXCEPTION"
+    CONTRADICTION = "CONTRADICTION"
+    AMBIGUITY = "AMBIGUITY"
+    INVALID_APPLICABILITY = "INVALID_APPLICABILITY"
+    INCOMPLETE_ANALYSIS = "INCOMPLETE_ANALYSIS"
+    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
+    EXTRACTION_FAILURE = "EXTRACTION_FAILURE"
+
+
+class Verdict(StrEnum):
+    SUPPORTED = "SUPPORTED"
+    PARTIALLY_SUPPORTED = "PARTIALLY_SUPPORTED"
+    UNSUPPORTED = "UNSUPPORTED"
+    AMBIGUOUS = "AMBIGUOUS"
+
+
+class DecisionType(StrEnum):
+    ACCEPT_INTERPRETATION = "ACCEPT_INTERPRETATION"
+    PROVIDE_INTERPRETATION = "PROVIDE_INTERPRETATION"
+    LEAVE_UNRESOLVED = "LEAVE_UNRESOLVED"
+
+
+class OverallStatus(StrEnum):
+    COMPLETE = "COMPLETE"
+    COMPLETE_WITH_UNRESOLVED_ISSUES = "COMPLETE_WITH_UNRESOLVED_ISSUES"
+    PARTIAL = "PARTIAL"
+    FAILED = "FAILED"
+
+
+def _validate_document_id(value: str) -> str:
+    if not _DOCUMENT_ID_PATTERN.match(value):
+        raise ValueError("document_id must be a 64-character lowercase hex SHA-256 hash")
+    return value
+
+
+def _validate_span_offsets(start: int, end: int) -> None:
+    if start < 0 or end <= start:
+        raise ValueError("requires 0 <= start_offset < end_offset")
+
+
+class Page(BaseModel):
+    model_config = _FROZEN
+
+    page_number: int
+    text: str
+    extraction_status: ExtractionStatus
+
+    @field_validator("page_number")
+    @classmethod
+    def page_number_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("page_number must be one-based and >= 1")
+        return value
+
+
+class Document(BaseModel):
+    model_config = _BASE
+
+    document_id: str
+    filename: str
+    page_count: int
+    pages: list[Page]
+    extraction_warnings: list[str] = Field(default_factory=list)
+
+    @field_validator("document_id")
+    @classmethod
+    def validate_doc_id(cls, value: str) -> str:
+        return _validate_document_id(value)
+
+    @field_validator("filename")
+    @classmethod
+    def filename_non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("filename must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def validate_pages(self) -> Document:
+        if self.page_count < 1:
+            raise ValueError("page_count must be >= 1")
+        if len(self.pages) != self.page_count:
+            raise ValueError("pages length must equal page_count")
+        expected = list(range(1, self.page_count + 1))
+        actual = [p.page_number for p in self.pages]
+        if actual != expected:
+            raise ValueError("pages must be contiguous one-based from 1 to page_count")
+        return self
+
+
+class SourceSpan(BaseModel):
+    model_config = _FROZEN
+
+    page_number: int
+    start_offset: int
+    end_offset: int
+
+    @field_validator("page_number")
+    @classmethod
+    def page_number_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("page_number must be >= 1")
+        return value
+
+    @model_validator(mode="after")
+    def validate_offsets(self) -> SourceSpan:
+        _validate_span_offsets(self.start_offset, self.end_offset)
+        return self
+
+
+class ClauseChunk(BaseModel):
+    model_config = _BASE
+
+    chunk_id: str
+    document_id: str
+    section_id: str
+    heading: str
+    parent_section_id: str | None = None
+    text: str
+    page_numbers: list[int]
+    source_spans: list[SourceSpan]
+    cross_references: list[str] = Field(default_factory=list)
+
+    @field_validator("document_id")
+    @classmethod
+    def validate_doc_id(cls, value: str) -> str:
+        return _validate_document_id(value)
+
+    @field_validator("chunk_id", "section_id")
+    @classmethod
+    def ids_non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("identifier must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def validate_spans_and_pages(self) -> ClauseChunk:
+        if not self.page_numbers:
+            raise ValueError("page_numbers must not be empty")
+        if self.page_numbers != sorted(set(self.page_numbers)):
+            raise ValueError("page_numbers must be sorted and unique")
+        span_pages = {s.page_number for s in self.source_spans}
+        if not span_pages.issubset(set(self.page_numbers)):
+            raise ValueError("source_spans page numbers must appear in page_numbers")
+        if not self.source_spans:
+            raise ValueError("source_spans must not be empty")
+        return self
+
+
+class ChunkTag(BaseModel):
+    model_config = _BASE
+
+    chunk_id: str
+    topics: list[str] = Field(default_factory=list)
+    rule_ids: list[str] = Field(default_factory=list)
+    agent_roles: list[SpecialistRole] = Field(default_factory=list)
+    rationale: str
+
+
+class ReviewRule(BaseModel):
+    model_config = _BASE
+
+    rule_id: str
+    category: str
+    name: str
+    assigned_agent: SpecialistRole
+    criteria: list[str]
+    applicability_guidance: str
+    requires_evidence: bool
+
+
+class Evidence(BaseModel):
+    model_config = _FROZEN
+
+    document_id: str
+    chunk_id: str
+    section_id: str
+    page_number: int
+    exact_quote: str
+    start_offset: int
+    end_offset: int
+
+    @field_validator("document_id")
+    @classmethod
+    def validate_doc_id(cls, value: str) -> str:
+        return _validate_document_id(value)
+
+    @model_validator(mode="after")
+    def validate_quote_and_offsets(self) -> Evidence:
+        _validate_span_offsets(self.start_offset, self.end_offset)
+        if not self.exact_quote.strip():
+            raise ValueError("exact_quote must not be blank")
+        if len(self.exact_quote) != self.end_offset - self.start_offset:
+            raise ValueError("exact_quote length must match end_offset - start_offset")
+        if self.page_number < 1:
+            raise ValueError("page_number must be >= 1")
+        return self
+
+
+class RuleAssignment(BaseModel):
+    model_config = _BASE
+
+    rule_id: str
+    applicable: bool
+    applicability_reason: str
+    initial_chunk_ids: list[str] = Field(default_factory=list)
+    supporting_evidence: list[Evidence] = Field(default_factory=list)
+
+
+class ContractClassification(BaseModel):
+    model_config = _BASE
+
+    primary_type: ContractType
+    secondary_types: list[ContractType] = Field(default_factory=list)
+    confidence: Confidence
+    explanation: str
+    evidence: list[Evidence] = Field(default_factory=list)
+
+
+class AnalysisTask(BaseModel):
+    model_config = _BASE
+
+    task_id: str
+    agent_role: SpecialistRole
+    rule_ids: list[str]
+    initial_chunk_ids: list[str] = Field(default_factory=list)
+    objective: str
+    iteration: int = 0
+    previous_finding_ids: list[str] = Field(default_factory=list)
+    validation_feedback: str = ""
+
+
+class AnalysisPlan(BaseModel):
+    model_config = _BASE
+
+    classification: ContractClassification
+    rule_assignments: list[RuleAssignment]
+    chunk_tags: list[ChunkTag]
+    tasks: list[AnalysisTask]
+    iteration: int = 0
+
+
+class Finding(BaseModel):
+    model_config = _BASE
+
+    finding_id: str
+    task_id: str
+    agent_role: SpecialistRole
+    rule_id: str
+    title: str
+    observation: str
+    status: FindingStatus
+    severity: Severity
+    reasoning: str
+    evidence: list[Evidence] = Field(default_factory=list)
+    related_chunk_ids: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    alternative_interpretations: list[str] = Field(default_factory=list)
+    recommended_action: str = ""
+
+    @model_validator(mode="after")
+    def validate_status_severity_evidence(self) -> Finding:
+        if self.status == FindingStatus.RISK_IDENTIFIED:
+            if self.severity == Severity.NONE:
+                raise ValueError("RISK_IDENTIFIED requires severity above NONE")
+            if not self.evidence:
+                raise ValueError("RISK_IDENTIFIED requires at least one evidence item")
+        elif self.status in (
+            FindingStatus.CLEAR,
+            FindingStatus.NOT_APPLICABLE,
+            FindingStatus.MISSING,
+        ):
+            if self.severity not in (Severity.NONE, Severity.LOW):
+                raise ValueError(
+                    f"{self.status} allows severity NONE or LOW only"
+                )
+        doc_ids = {e.document_id for e in self.evidence}
+        if len(doc_ids) > 1:
+            raise ValueError("all evidence must belong to a single document")
+        return self
+
+
+class FindingRevision(BaseModel):
+    model_config = _BASE
+
+    revision: int
+    finding: Finding
+    recorded_at: datetime | None = None
+
+
+class FindingRecord(BaseModel):
+    model_config = _BASE
+
+    finding_id: str
+    current_revision: int
+    current: Finding
+    history: list[FindingRevision] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def ids_align(self) -> FindingRecord:
+        if self.finding_id != self.current.finding_id:
+            raise ValueError("finding_id must match current.finding_id")
+        if self.current_revision < 1:
+            raise ValueError("current_revision must be >= 1")
+        return self
+
+
+class ValidationIssue(BaseModel):
+    model_config = _BASE
+
+    issue_id: str
+    finding_id: str | None = None
+    rule_id: str | None = None
+    issue_type: IssueType
+    explanation: str
+    related_chunk_ids: list[str] = Field(default_factory=list)
+    suggested_followup: str = ""
+    requires_human_review: bool = False
+
+
+class VerificationResult(BaseModel):
+    model_config = _BASE
+
+    finding_id: str
+    verdict: Verdict
+    explanation: str
+    additional_evidence: list[Evidence] = Field(default_factory=list)
+    validation_issues: list[ValidationIssue] = Field(default_factory=list)
+
+
+class HumanReviewItem(BaseModel):
+    model_config = _BASE
+
+    review_id: str
+    related_finding_ids: list[str] = Field(default_factory=list)
+    related_rule_ids: list[str] = Field(default_factory=list)
+    issue_type: IssueType
+    title: str
+    explanation: str
+    evidence: list[Evidence] = Field(default_factory=list)
+    related_sections: list[str] = Field(default_factory=list)
+    investigations_performed: list[str] = Field(default_factory=list)
+    alternative_interpretations: list[str] = Field(default_factory=list)
+    implications: str = ""
+    recommended_action: str = ""
+
+
+class HumanDecision(BaseModel):
+    model_config = _BASE
+
+    review_id: str
+    decision_type: DecisionType
+    selected_interpretation: str | None = None
+    justification: str
+    reviewer: str
+    timestamp: datetime
+
+    @field_validator("justification", "reviewer")
+    @classmethod
+    def non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("timestamp")
+    @classmethod
+    def timezone_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+            raise ValueError("timestamp must be timezone-aware")
+        return value
+
+    @model_validator(mode="after")
+    def decision_interpretation_rules(self) -> HumanDecision:
+        if self.decision_type == DecisionType.PROVIDE_INTERPRETATION:
+            if not self.selected_interpretation or not self.selected_interpretation.strip():
+                raise ValueError(
+                    "PROVIDE_INTERPRETATION requires selected_interpretation"
+                )
+        if self.decision_type == DecisionType.LEAVE_UNRESOLVED:
+            if self.selected_interpretation is not None:
+                raise ValueError("LEAVE_UNRESOLVED must not set selected_interpretation")
+        return self
+
+
+class ExecutionBudget(BaseModel):
+    model_config = _BASE
+
+    planning_rounds: int = 0
+    replanning_rounds: int = 0
+    verification_rounds: int = 0
+    total_retrieval_calls: int = 0
+    retrieval_calls_by_task: dict[str, int] = Field(default_factory=dict)
+    llm_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reserved_tokens: int = 0
+    active_processing_seconds: float = 0.0
+    consecutive_no_progress_rounds: int = 0
+    termination_reason: str | None = None
+
+    @field_validator(
+        "planning_rounds",
+        "replanning_rounds",
+        "verification_rounds",
+        "total_retrieval_calls",
+        "llm_calls",
+        "input_tokens",
+        "output_tokens",
+        "reserved_tokens",
+        "consecutive_no_progress_rounds",
+    )
+    @classmethod
+    def non_negative_int(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("counter must be >= 0")
+        return value
+
+    @field_validator("active_processing_seconds")
+    @classmethod
+    def non_negative_seconds(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("active_processing_seconds must be >= 0")
+        return value
+
+
+class RuleCoverageEntry(BaseModel):
+    model_config = _BASE
+
+    rule_id: str
+    evaluated: bool
+    finding_ids: list[str] = Field(default_factory=list)
+    status_summary: str = ""
+
+
+class ContractReport(BaseModel):
+    model_config = _BASE
+
+    analysis_id: str
+    document_id: str
+    filename: str
+    classification: ContractClassification
+    executive_summary: str
+    financial_findings: list[Finding] = Field(default_factory=list)
+    obligations_findings: list[Finding] = Field(default_factory=list)
+    legal_risk_findings: list[Finding] = Field(default_factory=list)
+    lifecycle_findings: list[Finding] = Field(default_factory=list)
+    completeness_findings: list[Finding] = Field(default_factory=list)
+    rule_coverage: list[RuleCoverageEntry] = Field(default_factory=list)
+    verified_findings: list[Finding] = Field(default_factory=list)
+    unresolved_findings: list[Finding] = Field(default_factory=list)
+    human_decisions: list[HumanDecision] = Field(default_factory=list)
+    extraction_warnings: list[str] = Field(default_factory=list)
+    execution_metrics: ExecutionBudget
+    overall_analysis_status: OverallStatus
+
+    @field_validator("document_id")
+    @classmethod
+    def validate_doc_id(cls, value: str) -> str:
+        return _validate_document_id(value)
+
+
+class CompanyPolicy(BaseModel):
+    model_config = _BASE
+
+    policy_id: str
+    name: str
+    category: str
+    assigned_agent: SpecialistRole
+    requirements: list[str]
+    applicability_guidance: str
+    severity_if_unmet: Severity
+
+
+class RankedChunk(BaseModel):
+    model_config = _BASE
+
+    chunk: ClauseChunk
+    score: float
+    keyword_score: float = 0.0
+    vector_score: float = 0.0
+    rank: int
+
+
+class SearchFilters(BaseModel):
+    model_config = _BASE
+
+    section_ids: list[str] = Field(default_factory=list)
+    page_numbers: list[int] = Field(default_factory=list)
+    rule_ids: list[str] = Field(default_factory=list)
+    agent_roles: list[SpecialistRole] = Field(default_factory=list)
+
+
+class RiskAggregation(BaseModel):
+    model_config = _BASE
+
+    overall_level: Severity
+    counts_by_severity: dict[str, int] = Field(default_factory=dict)
+    counts_by_role: dict[str, int] = Field(default_factory=dict)
+    top_finding_ids: list[str] = Field(default_factory=list)
+
+
+class FinancialAmount(BaseModel):
+    """Structured monetary value for deterministic calculations."""
+
+    model_config = _FROZEN
+
+    value: Decimal
+    currency: str = "USD"
+
+    @field_validator("currency")
+    @classmethod
+    def currency_code(cls, value: str) -> str:
+        if len(value) != 3 or not value.isalpha():
+            raise ValueError("currency must be a 3-letter code")
+        return value.upper()
+
+
+def finding_payload_equal(left: Finding, right: Finding) -> bool:
+    """Return True when two findings represent the same revision payload."""
+    return left.model_dump(mode="json") == right.model_dump(mode="json")
+

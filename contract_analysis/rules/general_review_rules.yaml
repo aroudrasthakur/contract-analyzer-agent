@@ -1,0 +1,402 @@
+rules:
+- rule_id: GEN-01
+  name: Contracting parties
+  category: Contract identification
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify the legal names of all parties.
+  - Identify each party's defined contractual role.
+  - Identify representatives when stated.
+  - Identify inconsistencies in party names.
+  - Identify unidentified or ambiguously defined parties.
+  applicability_guidance: Always applicable for every contract. GEN-01 through GEN-03
+    must never be marked NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: GEN-02
+  name: Contract purpose and scope
+  category: Contract identification
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify the purpose of the agreement.
+  - Identify the principal goods, services, rights or subject matter.
+  - Identify exclusions from the scope.
+  - Identify referenced statements of work or schedules.
+  - Identify conflicting or unclear scope descriptions.
+  applicability_guidance: Always applicable for every contract. GEN-01 through GEN-03
+    must never be marked NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: GEN-03
+  name: Execution and signatures
+  category: Contract identification
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify signature blocks and signatory names when visible in extracted text.
+  - Identify execution dates.
+  - Identify stated conditions for effectiveness.
+  - Identify apparent missing signature fields.
+  - Distinguish a visible signature field from a verified signature.
+  - Do not assert that a contract has been legally executed based solely on extracted
+    text.
+  applicability_guidance: Always applicable for every contract. GEN-01 through GEN-03
+    must never be marked NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: FIN-01
+  name: Payment obligations
+  category: Financial terms
+  assigned_agent: FINANCIAL
+  criteria:
+  - Identify payable amounts.
+  - Identify currencies.
+  - Identify paying and receiving parties.
+  - Identify fixed, variable and recurring payments.
+  - Identify deposits, retainers and minimum commitments.
+  - Identify contingent financial obligations.
+  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
+    justification is documented. Absence of payment language is not grounds for exclusion
+    when monetary terms may apply.
+  requires_evidence: true
+- rule_id: FIN-02
+  name: Payment schedules
+  category: Financial terms
+  assigned_agent: FINANCIAL
+  criteria:
+  - Identify payment deadlines.
+  - Identify billing frequency.
+  - Identify invoicing requirements.
+  - Identify payment prerequisites.
+  - Identify acceptance-dependent payments.
+  - Identify conflicting payment schedules.
+  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
+    justification is documented. Absence of payment language is not grounds for exclusion
+    when monetary terms may apply.
+  requires_evidence: true
+- rule_id: FIN-03
+  name: Additional financial costs
+  category: Financial terms
+  assigned_agent: FINANCIAL
+  criteria:
+  - Identify late fees and interest.
+  - Identify penalties.
+  - Identify price escalation provisions.
+  - Identify taxes and reimbursable expenses.
+  - Identify refunds and credits.
+  - Identify early termination charges.
+  - Identify other additional financial exposure.
+  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
+    justification is documented. Absence of payment language is not grounds for exclusion
+    when monetary terms may apply.
+  requires_evidence: true
+- rule_id: FIN-04
+  name: Financial consistency
+  category: Financial terms
+  assigned_agent: FINANCIAL
+  criteria:
+  - Recalculate explicit financial commitments using the deterministic calculator.
+  - Identify conflicting amounts.
+  - Identify inconsistencies between unit prices and stated totals.
+  - Identify conflicting currencies.
+  - Identify contradictory financial formulas.
+  - Distinguish guaranteed amounts from contingent amounts.
+  - Do not assume unknown variables.
+  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
+    justification is documented. Absence of payment language is not grounds for exclusion
+    when monetary terms may apply.
+  requires_evidence: true
+- rule_id: LIF-01
+  name: Effective date and duration
+  category: Contract lifecycle
+  assigned_agent: LIFECYCLE
+  criteria:
+  - Identify effective dates.
+  - Identify commencement dates.
+  - Identify expiration dates.
+  - Identify initial contract terms.
+  - Identify conditional commencement.
+  - Identify inconsistent or missing dates.
+  - Distinguish execution dates from effective dates.
+  applicability_guidance: Evaluate even when dates or termination language are missing;
+    missing provisions may themselves be findings.
+  requires_evidence: true
+- rule_id: LIF-02
+  name: Renewal
+  category: Contract lifecycle
+  assigned_agent: LIFECYCLE
+  criteria:
+  - Identify automatic and optional renewal.
+  - Identify renewal durations.
+  - Identify renewal notice deadlines.
+  - Identify renewal conditions.
+  - Identify changes in renewal pricing.
+  - Identify conflicting renewal provisions.
+  applicability_guidance: Evaluate even when dates or termination language are missing;
+    missing provisions may themselves be findings.
+  requires_evidence: true
+- rule_id: LIF-03
+  name: Termination
+  category: Contract lifecycle
+  assigned_agent: LIFECYCLE
+  criteria:
+  - Identify termination for convenience.
+  - Identify termination for cause.
+  - Identify the termination rights of each party.
+  - Identify required notice periods.
+  - Identify termination prerequisites.
+  - Identify cure periods related to termination.
+  - Identify termination fees and consequences.
+  - Identify conflicting termination provisions.
+  applicability_guidance: Evaluate even when dates or termination language are missing;
+    missing provisions may themselves be findings.
+  requires_evidence: true
+- rule_id: LIF-04
+  name: Survival
+  category: Contract lifecycle
+  assigned_agent: LIFECYCLE
+  criteria:
+  - Identify obligations surviving expiration or termination.
+  - Identify surviving confidentiality obligations.
+  - Identify surviving payment obligations.
+  - Identify surviving intellectual property and indemnification provisions.
+  - Identify return or destruction requirements.
+  - Identify survival periods.
+  - Identify conflicts between termination and survival clauses.
+  applicability_guidance: Evaluate even when dates or termination language are missing;
+    missing provisions may themselves be findings.
+  requires_evidence: true
+- rule_id: OBL-01
+  name: Party responsibilities
+  category: Rights and obligations
+  assigned_agent: OBLIGATIONS
+  criteria:
+  - Identify obligations assigned to each party.
+  - Identify corresponding beneficiaries.
+  - Identify mandatory versus discretionary obligations.
+  - Identify conditions and dependencies.
+  - Identify unclear responsibility assignments.
+  - Identify obligations without an identified responsible party.
+  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
+    contract subject matter clearly excludes performance obligations.
+  requires_evidence: true
+- rule_id: OBL-02
+  name: Deliverables and performance
+  category: Rights and obligations
+  assigned_agent: OBLIGATIONS
+  criteria:
+  - Identify deliverables.
+  - Identify delivery deadlines.
+  - Identify milestones.
+  - Identify service levels and performance requirements.
+  - Identify acceptance criteria.
+  - Identify reporting obligations.
+  - Identify unclear or contradictory performance requirements.
+  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
+    contract subject matter clearly excludes performance obligations.
+  requires_evidence: true
+- rule_id: OBL-03
+  name: Restrictions and rights
+  category: Rights and obligations
+  assigned_agent: OBLIGATIONS
+  criteria:
+  - Identify prohibited activities.
+  - Identify usage restrictions.
+  - Identify exclusivity provisions.
+  - Identify assignment and subcontracting restrictions.
+  - Identify consent and approval requirements.
+  - Identify audit and inspection rights.
+  - Identify asymmetric restrictions.
+  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
+    contract subject matter clearly excludes performance obligations.
+  requires_evidence: true
+- rule_id: OBL-04
+  name: Breach and remedies
+  category: Rights and obligations
+  assigned_agent: OBLIGATIONS
+  criteria:
+  - Identify events of default.
+  - Identify material breach conditions.
+  - Identify notice and cure requirements.
+  - Identify available remedies.
+  - Identify suspension rights.
+  - Identify remedies that are exclusive or cumulative.
+  - Identify conflicting breach procedures.
+  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
+    contract subject matter clearly excludes performance obligations.
+  requires_evidence: true
+- rule_id: RSK-01
+  name: Liability
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify liability caps.
+  - Identify whether caps are aggregate, per claim or otherwise defined.
+  - Identify exclusions from liability.
+  - Identify exceptions to liability caps.
+  - Identify potentially uncapped exposure.
+  - Identify excluded damages.
+  - Identify asymmetric liability treatment.
+  - Identify contradictory liability provisions.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: RSK-02
+  name: Indemnification
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify indemnifying parties.
+  - Identify indemnified parties.
+  - Identify covered claims and losses.
+  - Identify defense obligations.
+  - Identify indemnification exclusions.
+  - Identify procedural requirements.
+  - Identify relationships between indemnification and liability caps.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: RSK-03
+  name: Intellectual property
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify ownership of pre-existing intellectual property.
+  - Identify ownership of newly created intellectual property.
+  - Identify licensing rights.
+  - Identify license duration and scope.
+  - Identify transfer and sublicensing restrictions.
+  - Identify post-termination usage rights.
+  - Identify unclear ownership assignments.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: RSK-04
+  name: Confidentiality
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify protected information.
+  - Identify permitted disclosures.
+  - Identify exclusions from confidentiality.
+  - Identify confidentiality duration.
+  - Identify protection requirements.
+  - Identify return or destruction obligations.
+  - Identify remedies when stated.
+  - Identify conflicting disclosure permissions.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: RSK-05
+  name: Dispute resolution
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify governing law.
+  - Identify jurisdiction.
+  - Identify venue.
+  - Identify arbitration or litigation provisions.
+  - Identify dispute escalation requirements.
+  - Identify dispute-related deadlines.
+  - Identify conflicting dispute resolution provisions.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: RSK-06
+  name: Force majeure
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify covered events.
+  - Identify excluded events.
+  - Identify notice requirements.
+  - Identify mitigation requirements.
+  - Identify obligations excused or suspended.
+  - Identify prolonged-event termination rights.
+  - Identify ambiguity in the scope of relief.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: RSK-07
+  name: Data protection and security
+  category: Legal and commercial risk
+  assigned_agent: LEGAL_RISK
+  criteria:
+  - Identify personal data handling responsibilities.
+  - Identify security obligations.
+  - Identify permitted data processing.
+  - Identify data transfer restrictions.
+  - Identify breach notification requirements.
+  - Identify retention and deletion obligations.
+  - Identify applicable standards expressly referenced by the contract.
+  - Do not infer regulatory compliance solely from contractual language.
+  applicability_guidance: Default to applicable. Confidentiality-only or short-form
+    agreements may still contain liability, IP, or dispute terms.
+  requires_evidence: true
+- rule_id: CMP-01
+  name: Missing provisions
+  category: Completeness and consistency
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify provisions relevant to the contract type that are absent.
+  - Identify missing referenced schedules and exhibits.
+  - Identify missing information needed to understand obligations.
+  - Distinguish an absent provision from an unreadable or unavailable provision.
+  - Explain why a missing provision is relevant.
+  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
+    NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: CMP-02
+  name: Contradictions
+  category: Completeness and consistency
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify conflicting obligations.
+  - Identify conflicting financial terms.
+  - Identify conflicting dates.
+  - Identify conflicting definitions.
+  - Identify conflicting rights and restrictions.
+  - Investigate precedence clauses, exceptions and amendments before declaring a contradiction
+    unresolved.
+  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
+    NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: CMP-03
+  name: Ambiguity
+  category: Completeness and consistency
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify language supporting multiple reasonable interpretations.
+  - Identify unclear responsibilities.
+  - Identify ambiguous deadlines.
+  - Identify undefined standards such as reasonable or material when their application
+    is consequential and unclear.
+  - Describe plausible interpretations.
+  - Describe the practical implications of each interpretation.
+  - Escalate unresolved ambiguity.
+  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
+    NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: CMP-04
+  name: Cross-references
+  category: Completeness and consistency
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Identify explicit internal section references.
+  - Verify that referenced sections exist.
+  - Identify incorrect or circular references.
+  - Identify referenced external documents that were not supplied.
+  - Preserve context when section numbering repeats across exhibits.
+  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
+    NOT_APPLICABLE.
+  requires_evidence: true
+- rule_id: CMP-05
+  name: Definitions
+  category: Completeness and consistency
+  assigned_agent: COMPLETENESS
+  criteria:
+  - Extract defined terms.
+  - Identify consequential capitalized terms used without definitions.
+  - Identify inconsistent definitions.
+  - Identify circular definitions.
+  - Identify contradictory uses of defined terms.
+  - Identify definitions that alter obligations, exceptions or financial exposure.
+  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
+    NOT_APPLICABLE.
+  requires_evidence: true

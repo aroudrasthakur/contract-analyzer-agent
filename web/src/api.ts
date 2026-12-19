@@ -1,6 +1,7 @@
 import type {
   ActivityEvent,
   AnalysisState,
+  DecisionType,
   HistoryRow,
   MetricsPayload,
   ReportView,
@@ -67,15 +68,17 @@ export async function createAnalysis(
   return request("/api/analyses", { method: "POST", body });
 }
 
+export interface ResumeDecision {
+  review_id: string;
+  decision_type: DecisionType;
+  selected_interpretation: string | null;
+  justification: string;
+  reviewer: string;
+}
+
 export async function resumeAnalysis(
   analysisId: string,
-  decision: {
-    review_id: string;
-    decision_type: string;
-    selected_interpretation?: string | null;
-    justification: string;
-    reviewer: string;
-  },
+  decision: ResumeDecision,
 ): Promise<{ analysis_id: string; run_status: string }> {
   return request(`/api/analyses/${encodeURIComponent(analysisId)}/resume`, {
     method: "POST",

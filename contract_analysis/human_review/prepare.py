@@ -475,7 +475,6 @@ def _cluster_packages(packages: list[ReviewPackage]) -> list[ReviewPackage]:
     finding_index: dict[str, int] = {}
     evidence_index: dict[tuple[int, int, int], int] = {}
     section_issue_index: dict[tuple[str, str], int] = {}
-    missing_index: dict[str, int] = {}
 
     for i, package in enumerate(packages):
         for fid in package.related_finding_ids:
@@ -496,17 +495,9 @@ def _cluster_packages(packages: list[ReviewPackage]) -> list[ReviewPackage]:
                     union(i, section_issue_index[skey])
                 else:
                     section_issue_index[skey] = i
-        for info in package.additional_information:
-            token = info.strip().lower()
-            if token and package.issue_type in (
-                IssueType.AMBIGUITY,
-                IssueType.CONTRADICTION,
-                IssueType.EXTRACTION_FAILURE,
-            ):
-                if token in missing_index:
-                    union(i, missing_index[token])
-                else:
-                    missing_index[token] = i
+        # Generic missing-information or follow-up text is not evidence of a
+        # shared ambiguity. Two unrelated clauses may get identical guidance.
+        # Group only by a shared finding, cited span, or relevant section.
 
     groups: dict[int, list[ReviewPackage]] = defaultdict(list)
     for i, package in enumerate(packages):

@@ -146,7 +146,8 @@ async def test_upload_runs_graph_and_serves_document_report_metrics(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_human_review_resume_is_serialized(tmp_path: Path) -> None:
+@pytest.mark.parametrize("decision_type", ["LEAVE_UNRESOLVED", "ACCEPT_INTERPRETATION", "PROVIDE_INTERPRETATION"])
+async def test_human_review_resume_is_serialized(tmp_path: Path, decision_type: str) -> None:
     pdf_path = tmp_path / "source.pdf"
     write_contract_pdf(pdf_path)
     payload = complete_review_payload(
@@ -199,38 +200,44 @@ async def test_human_review_resume_is_serialized(tmp_path: Path) -> None:
         analysis_id = created.json()["analysis_id"]
         paused = await _wait_for_status(client, analysis_id, {"AWAITING_HUMAN", "FAILED"})
         assert paused["run_status"] == "AWAITING_HUMAN"
+        assert paused["interrupted"] is True
         review = await client.get(f"/api/analyses/{analysis_id}/review")
         assert review.status_code == 200
+        assert review.json()["interrupted"] is True
         pending = review.json()["pending_review_items"]
         assert pending
         review_id = pending[0]["review_item"]["review_id"]
+        choices = pending[0]["review_item"]["alternative_interpretations"]
+        selected = choices[0] if decision_type == "ACCEPT_INTERPRETATION" else (
+            "The cap includes the onboarding charge." if decision_type == "PROVIDE_INTERPRETATION" else None
+        )
+        decision = {
+            "review_id": review_id,
+            "decision_type": decision_type,
+            "selected_interpretation": selected,
+            "justification": "Reviewer confirmed the appropriate treatment.",
+            "reviewer": "reviewer-api",
+        }
+
+        duplicate_batch = await client.post(
+            f"/api/analyses/{analysis_id}/resume", json={"decisions": [decision, decision]}
+        )
+        assert duplicate_batch.status_code == 400
+        invalid = await client.post(
+            f"/api/analyses/{analysis_id}/resume",
+            json={"decisions": [{**decision, "reviewer": " "}]},
+        )
+        assert invalid.status_code == 400
+        assert (await client.get(f"/api/analyses/{analysis_id}")).json()["interrupted"] is True
 
         first = await client.post(
             f"/api/analyses/{analysis_id}/resume",
-            json={
-                "decisions": [
-                    {
-                        "review_id": review_id,
-                        "decision_type": "LEAVE_UNRESOLVED",
-                        "justification": "Leave open for clarification.",
-                        "reviewer": "reviewer-api",
-                    }
-                ]
-            },
+            json={"decisions": [decision]},
         )
         assert first.status_code == 200
         second = await client.post(
             f"/api/analyses/{analysis_id}/resume",
-            json={
-                "decisions": [
-                    {
-                        "review_id": review_id,
-                        "decision_type": "LEAVE_UNRESOLVED",
-                        "justification": "Duplicate resume.",
-                        "reviewer": "reviewer-api",
-                    }
-                ]
-            },
+            json={"decisions": [decision]},
         )
         assert second.status_code in {409, 400}
 
@@ -240,6 +247,24 @@ async def test_human_review_resume_is_serialized(tmp_path: Path) -> None:
             {"COMPLETE", "INCOMPLETE", "AWAITING_HUMAN", "FAILED"},
         )
         assert finished["run_status"] in {"COMPLETE", "INCOMPLETE"}
-        assert finished["human_decisions"]
+        assert finished["interrupted"] is False
+        assert len(finished["human_decisions"]) == 1
+        recorded = finished["human_decisions"][0]
+        assert recorded["review_id"] == review_id
+        assert recorded["decision_type"] == decision_type
+        assert recorded["selected_interpretation"] == selected
+        assert recorded["reviewer"] == "reviewer-api"
+        assert not finished["pending_review_items"]
         report = await client.get(f"/api/analyses/{analysis_id}/report")
         assert report.status_code == 200
+
+
+def test_prepared_status_alone_is_not_a_graph_interrupt() -> None:
+    from types import SimpleNamespace
+
+    from contract_analysis.graph.execution import _interrupted
+
+    prepared = SimpleNamespace(values={"run_status": "AWAITING_HUMAN"}, tasks=())
+    paused = SimpleNamespace(tasks=(SimpleNamespace(interrupts=("review",)),))
+    assert not _interrupted(prepared)
+    assert _interrupted(paused)

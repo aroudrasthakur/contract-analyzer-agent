@@ -180,16 +180,6 @@ def resolve_shared_evidence(
             end_offset=end,
             citation_match=CitationMatchStatus.EXACT,
         )
-    # #region agent log
-    try:
-        import json as _json_dbg, time as _time_dbg
-        _pages = {page.page_number: len(page.text) for page in document.pages}
-        _quotes = [{"ref": getattr(entry, "local_evidence_ref", None), "page": getattr(entry, "page_number", None), "quote_len": len(getattr(entry, "exact_quote", "") or ""), "page_len": _pages.get(getattr(entry, "page_number", None))} for entry in entries]
-        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "B", "location": "review_parse.py:resolve_shared_evidence", "message": "evidence grounding result", "data": {"entry_count": len(entries), "grounded": sorted(grounded), "error_count": len(errors), "errors": errors[:12], "quotes": _quotes}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     return verified, grounded, errors
 
 
@@ -323,6 +313,7 @@ def materialize_finding(
         title=draft.title,
         observation=draft.description,
         missing_information=list(draft.missing_information),
+        evidence=[*evidence, *related, *conflicting],
     )
     rule_id = draft.related_rule_ids[0] if draft.related_rule_ids else "OPEN"
     try:
@@ -351,13 +342,12 @@ def materialize_finding(
             local_finding_reference=draft.local_finding_reference,
             confidence=Confidence.MEDIUM,
             verification_status=None,
+            semantic_support_verdict=draft.semantic_support_verdict,
+            semantic_support_reason=draft.semantic_support_reason if not errors else "",
         )
     except Exception as exc:  # noqa: BLE001
         return None, [str(exc)]
     return finding, errors
-
-
-_TOKEN = re.compile(r"[a-z0-9]{4,}")
 
 
 def canonical_finding_id(
@@ -369,77 +359,89 @@ def canonical_finding_id(
     title: str,
     observation: str,
     missing_information: list[str] | None = None,
+    evidence: list[Evidence] | None = None,
 ) -> str:
-    blob = " ".join([title, observation, *(missing_information or [])]).lower()
-    exhibit = ""
-    match = re.search(r"exhibit\s+[a-z0-9]+", blob)
-    if match:
-        exhibit = match.group(0)
-    if exhibit:
-        subject = exhibit
-    elif criterion_ids:
-        subject = ",".join(sorted(criterion_ids))
-    else:
-        subject = " ".join(sorted(set(_TOKEN.findall(title.lower())))[:8])
-    return stable_id(
-        "finding",
-        document_id,
-        ",".join(sorted(rule_ids or ["OPEN"])),
-        subject,
-    )
+    artifact = _artifact_name(" ".join([title, *(missing_information or [])]))
+    # A named missing artifact is one issue even if multiple rules noticed it.
+    if artifact and status == FindingStatus.MISSING.value:
+        return stable_id("finding", document_id, "missing-artifact", artifact)
+    spans = sorted({(ev.page_number, ev.start_offset, ev.end_offset) for ev in evidence or []})
+    # A criterion may identify many distinct issues. Include subject and source
+    # location rather than conflating every issue under the same criterion.
+    subject = " ".join(re.findall(r"[a-z0-9]+", title.lower()))
+    return stable_id("finding", document_id, ",".join(sorted(rule_ids or ["OPEN"])),
+                     ",".join(sorted(criterion_ids)), status, subject, str(spans))
 
 
-def _quote_blob(finding: Finding) -> str:
-    parts = [item.exact_quote for item in [*finding.evidence, *finding.related_evidence, *finding.conflicting_evidence]]
-    return " ".join(parts).lower()
+_ARTIFACT = re.compile(r"\b(exhibit|schedule|appendix|annex|attachment)\s+([a-z]\b|[0-9]+[a-z]?\b|[ivxlcdm]+\b)", re.I)
 
 
-def _claim_tokens(finding: Finding) -> set[str]:
-    blob = " ".join(
-        [finding.title, finding.observation, *finding.missing_information]
-    ).lower()
-    return set(_TOKEN.findall(blob))
+def _artifact_name(text: str) -> str:
+    match = _ARTIFACT.search(text)
+    return " ".join(match.groups()).lower() if match else ""
 
 
-def semantic_verdict(finding: Finding) -> tuple[Verdict, str]:
-    """Citation existence is not semantic support."""
-    if not finding.evidence and not finding.conflicting_evidence:
-        if finding.status == FindingStatus.AMBIGUOUS:
-            return Verdict.AMBIGUOUS, "The finding remains ambiguous and has no grounded quotation."
-        return Verdict.UNSUPPORTED, "No verified quotation was attached to the finding."
-    quotes = _quote_blob(finding)
-    claim = _claim_tokens(finding)
-    overlap = {token for token in claim if token in quotes}
+def semantic_verdict(finding: Finding, document: Document | None = None) -> tuple[Verdict, str]:
+    """Require an explicit model assessment; grounding alone is not entailment.
+
+    The same review model reasons about support. Python enforces necessary
+    source checks and never promotes a keyword/count heuristic into support.
+    This is a model assessment, not an independent guarantee of correctness.
+    """
+    evidence = [*finding.evidence, *finding.related_evidence, *finding.conflicting_evidence]
+    if not evidence:
+        return Verdict.UNSUPPORTED, "No grounded quotation was attached to the finding."
     if finding.status == FindingStatus.MISSING:
-        needed = [item.lower() for item in finding.missing_information if item.strip()]
-        referenced = any(token in quotes for token in ("exhibit", "schedule", "appendix", "annex"))
-        named = any(any(part in quotes for part in _TOKEN.findall(item)) for item in needed) if needed else referenced
-        if not (referenced or named or overlap):
-            return (
-                Verdict.UNSUPPORTED,
-                "Cited quotations do not establish that the contract references the missing information.",
-            )
-        return Verdict.SUPPORTED, "Grounded quotations establish the missing reference."
-    if finding.status == FindingStatus.AMBIGUOUS or finding.conflicting_evidence:
-        distinct = {(item.page_number, item.start_offset, item.end_offset) for item in [*finding.evidence, *finding.conflicting_evidence]}
-        if len(distinct) < 2:
-            return (
-                Verdict.PARTIALLY_SUPPORTED,
-                "A contradiction or ambiguity requires grounded evidence from both provisions.",
-            )
-        return Verdict.SUPPORTED, "Grounded quotations cover both sides of the disputed provisions."
-    if claim and len(overlap) < max(1, min(3, len(claim) // 4)):
-        return (
-            Verdict.UNSUPPORTED,
-            "Cited quotations exist but do not semantically support the finding.",
-        )
-    return Verdict.SUPPORTED, "Grounded quotations support the finding claim."
+        artifact = _artifact_name(" ".join([finding.title, *finding.missing_information]))
+        if artifact:
+            matches = {" ".join(match.groups()).lower() for item in evidence
+                       for match in _ARTIFACT.finditer(item.exact_quote)}
+            if artifact not in matches:
+                return Verdict.UNSUPPORTED, f"Evidence does not identify the specific missing {artifact}."
+            if document is not None:
+                # A labelled attachment heading defeats an unqualified absence
+                # finding. Absence of a heading alone does NOT prove absence.
+                heading = re.compile(r"(?im)^\s*" + re.escape(artifact).replace(r"\ ", r"\s+") + r"\s*(?:[:–-]|$)")
+                if any(heading.search(page.text) for page in document.pages):
+                    return Verdict.PARTIALLY_SUPPORTED, "A possible attachment heading is present. Establish whether its contents were supplied."
+    if finding.conflicting_evidence:
+        # Require two separate, non-overlapping source spans. A single clause
+        # can still be genuinely ambiguous without contradicting another clause.
+        if not any(
+            left.page_number != right.page_number or left.end_offset <= right.start_offset or right.end_offset <= left.start_offset
+            for left in finding.evidence for right in finding.conflicting_evidence
+        ):
+            return Verdict.UNSUPPORTED, "Contradiction lacks separate grounded passages."
+    if finding.status == FindingStatus.UNVERIFIED:
+        return Verdict.UNSUPPORTED, "The reviewer explicitly reports the finding as unverified."
+    if not finding.semantic_support_reason.strip() or finding.semantic_support_verdict is None:
+        return Verdict.UNSUPPORTED, "Grounded quotations are present, but semantic support was not assessed."
+    verdict = finding.semantic_support_verdict
+    return verdict, "Model evidence assessment: " + finding.semantic_support_reason
 
 
-def _verification_for(findings: list[Finding]) -> list[VerificationResult]:
+def _coalesce_findings(findings: list[Finding]) -> list[Finding]:
+    """Preserve the best grounded version of a duplicate; merge its references."""
+    result: dict[str, Finding] = {}
+    rank = {Verdict.SUPPORTED: 3, Verdict.AMBIGUOUS: 2, Verdict.PARTIALLY_SUPPORTED: 1, Verdict.UNSUPPORTED: 0}
+    for item in findings:
+        old = result.get(item.finding_id)
+        if old is None:
+            result[item.finding_id] = item
+            continue
+        best, other = (item, old) if rank.get(item.verification_status, 0) > rank.get(old.verification_status, 0) else (old, item)
+        result[item.finding_id] = best.model_copy(update={
+            "rule_ids": sorted(set(best.rule_ids + other.rule_ids)),
+            "related_criterion_ids": sorted(set(best.related_criterion_ids + other.related_criterion_ids)),
+            "missing_information": list(dict.fromkeys(best.missing_information + other.missing_information)),
+        })
+    return list(result.values())
+
+
+def _verification_for(findings: list[Finding], document: Document | None = None) -> list[VerificationResult]:
     results: list[VerificationResult] = []
     for finding in findings:
-        verdict, explanation = semantic_verdict(finding)
+        verdict, explanation = semantic_verdict(finding, document)
         results.append(
             VerificationResult(
                 finding_id=finding.finding_id,
@@ -450,10 +452,10 @@ def _verification_for(findings: list[Finding]) -> list[VerificationResult]:
     return results
 
 
-def apply_verification(findings: list[Finding]) -> list[Finding]:
+def apply_verification(findings: list[Finding], document: Document | None = None) -> list[Finding]:
     updated: list[Finding] = []
     for finding in findings:
-        verdict, _explanation = semantic_verdict(finding)
+        verdict, _explanation = semantic_verdict(finding, document)
         updated.append(finding.model_copy(update={"verification_status": verdict}))
     return updated
 
@@ -524,7 +526,7 @@ def materialize_review(
         errors.extend(item_errors)
         if finding is not None:
             findings.append(finding)
-    findings = apply_verification(findings)
+    findings = _coalesce_findings(apply_verification(findings, document))
 
     applicability: list[RuleAssignment] = []
     outcomes: list[RuleOutcome] = []
@@ -575,20 +577,12 @@ def materialize_review(
         ),
         evidence=[],
     )
-    # #region agent log
-    try:
-        import json as _json_dbg, time as _time_dbg
-        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "C", "location": "review_parse.py:materialize_review", "message": "classification and coverage after initial parse", "data": {"raw_contract_type": draft.contract_type, "mapped_contract_type": classification.primary_type.value, "party_count": len(draft.contracting_parties), "assessment_count": len(assessments), "finding_count": len(findings), "error_count": len(errors), "missing_preview": missing[:12], "missing_count": len(missing)}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     return {
         "findings": findings,
         "classification": classification,
         "rule_applicability": applicability,
         "rule_outcomes": outcomes,
-        "verification_results": _verification_for(findings),
+        "verification_results": _verification_for(findings, document),
         "criterion_assessments": assessments,
         "verified_evidence": {item.evidence_id: item for item in verified.values()},
         "extracted_facts": list(draft.extracted_facts),
@@ -619,12 +613,12 @@ def materialize_targeted(
         errors.extend(item_errors)
         if finding is not None:
             findings.append(finding)
-    findings = apply_verification(findings)
+    findings = _coalesce_findings(apply_verification(findings, document))
     return {
         "findings": findings,
         "criterion_assessments": assessments,
         "verified_evidence": {item.evidence_id: item for item in verified.values()},
-        "verification_results": _verification_for(findings),
+        "verification_results": _verification_for(findings, document),
         "retractions": [item.finding_id for item in draft.finding_retractions],
         "validation_errors": errors,
         "remaining_unresolved_deficiencies": list(draft.remaining_unresolved_deficiencies),
@@ -651,12 +645,12 @@ def materialize_investigation(
         errors.extend(item_errors)
         if finding is not None:
             findings.append(finding)
-    findings = apply_verification(findings)
+    findings = _coalesce_findings(apply_verification(findings, document))
     return {
         "findings": findings,
         "criterion_assessments": assessments,
         "verified_evidence": {item.evidence_id: item for item in verified.values()},
-        "verification_results": _verification_for(findings),
+        "verification_results": _verification_for(findings, document),
         "validation_errors": errors,
         "remaining_uncertainty": draft.remaining_uncertainty,
         "missing_external_information": draft.missing_external_information,

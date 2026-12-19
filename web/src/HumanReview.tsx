@@ -78,6 +78,7 @@ function ReviewCard({
   submitting: boolean;
 }) {
   const interpretations = item.review_item.alternative_interpretations || [];
+  const missingInformation = item.review_item.issue_type === "MISSING_INFORMATION";
   const [mode, setMode] = useState<DecisionType | null>(null);
   const [selected, setSelected] = useState("");
   const [provided, setProvided] = useState("");
@@ -156,7 +157,7 @@ function ReviewCard({
           </blockquote>
         ))}
       </div>
-      {item.interpretations.length ? (
+      {!missingInformation && item.interpretations.length ? (
         <div>
           <p>
             <strong>Competing interpretations</strong>
@@ -185,11 +186,11 @@ function ReviewCard({
       <fieldset className="review-decision-fields" disabled={!canSubmit || submitting}>
         <legend className="meta">Your decision</legend>
         <div className="row">
-          <button type="button" aria-pressed={mode === "ACCEPT_INTERPRETATION"} className={mode === "ACCEPT_INTERPRETATION" ? "btn primary" : "btn"} onClick={() => setMode("ACCEPT_INTERPRETATION")} disabled={!interpretations.length}>
+          {!missingInformation && <button type="button" aria-pressed={mode === "ACCEPT_INTERPRETATION"} className={mode === "ACCEPT_INTERPRETATION" ? "btn primary" : "btn"} onClick={() => setMode("ACCEPT_INTERPRETATION")} disabled={!interpretations.length}>
             Accept an interpretation
-          </button>
+          </button>}
           <button type="button" aria-pressed={mode === "PROVIDE_INTERPRETATION"} className={mode === "PROVIDE_INTERPRETATION" ? "btn primary" : "btn"} onClick={() => setMode("PROVIDE_INTERPRETATION")}>
-            Provide an interpretation
+            {missingInformation ? "Provide missing information" : "Provide an interpretation"}
           </button>
           <button type="button" aria-pressed={mode === "LEAVE_UNRESOLVED"} className={mode === "LEAVE_UNRESOLVED" ? "btn primary" : "btn"} onClick={() => setMode("LEAVE_UNRESOLVED")}>
             Leave unresolved
@@ -210,7 +211,7 @@ function ReviewCard({
         ) : null}
         {mode === "PROVIDE_INTERPRETATION" ? (
           <label className="field">
-            Interpretation
+            {missingInformation ? "Missing information" : "Interpretation"}
             <textarea required value={provided} onChange={(event) => setProvided(event.target.value)} rows={3} />
           </label>
         ) : null}

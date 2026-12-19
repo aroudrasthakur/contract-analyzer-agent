@@ -138,8 +138,20 @@ def restrict_targeted_review(state: ReviewState, materialized: dict[str, Any]) -
         else:
             result["criterion_assessments"].append(assessment)
     accepted = []
+    remapped_ids: dict[str, str] = {}
     for finding in materialized.get("findings") or []:
         fid = finding.finding_id
+        ref = finding.local_finding_reference
+        matches = [key for key in allowed_findings if key in existing
+                   and (ref == key or (ref and ref == existing[key].current.local_finding_reference))]
+        if len(matches) == 1 and matches[0] != fid:
+            remapped_ids[fid] = matches[0]
+            fid = matches[0]
+            finding = finding.model_copy(update={"finding_id": fid})
+        # Deterministic arithmetic cannot be retracted or replaced by a model.
+        if fid in existing and existing[fid].current.local_finding_reference == "deterministic-recurring-total":
+            errors.append(f"Model attempted to modify deterministic calculation {fid}")
+            continue
         related = bool(criteria.intersection(finding.related_criterion_ids))
         if fid in existing:
             allowed = fid in allowed_findings
@@ -156,11 +168,16 @@ def restrict_targeted_review(state: ReviewState, materialized: dict[str, Any]) -
         else:
             errors.append(f"Out-of-scope finding modification rejected: {fid}")
     result["findings"] = accepted
-    result["retractions"] = [fid for fid in materialized.get("retractions") or [] if fid in allowed_findings]
+    result["retractions"] = [fid for fid in materialized.get("retractions") or []
+                             if fid in allowed_findings and
+                             not (fid in existing and existing[fid].current.local_finding_reference == "deterministic-recurring-total")]
     for fid in materialized.get("retractions") or []:
         if fid not in allowed_findings:
             errors.append(f"Out-of-scope finding retraction rejected: {fid}")
     accepted_ids = {finding.finding_id for finding in accepted}
-    result["verification_results"] = [item for item in materialized.get("verification_results") or []
-                                      if item.finding_id in accepted_ids]
+    result["verification_results"] = [
+        item.model_copy(update={"finding_id": remapped_ids.get(item.finding_id, item.finding_id)})
+        for item in materialized.get("verification_results") or []
+        if remapped_ids.get(item.finding_id, item.finding_id) in accepted_ids
+    ]
     return result, errors

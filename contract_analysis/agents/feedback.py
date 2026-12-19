@@ -48,10 +48,15 @@ class StructuredReviewFeedback:
             return "\n".join([
                 "STRUCTURED OUTPUT PARSING FAILURE",
                 str(ctx.get("parse_error") or "The preceding response could not be accepted."),
-                "Return a ReviewResponse with all rulebook criteria, grounded evidence, and completed open-ended review.",
+                "Return a ReviewResponse with the requested initial criterion batch, grounded evidence, and completed open-ended review.",
                 "Return a complete replacement response, not a targeted correction.",
             ])
-        lines = [self.feedback_for_issues(issues)] if issues else []
+        # Coverage IDs are listed once below; thousands of repeated explanatory
+        # sentences are not useful repair instructions.
+        detailed = [issue for issue in issues if issue.issue_type.value != "MISSING_RULE_EVALUATION"]
+        target_ids = set(getattr(decision, "targeted_finding_ids", []) or [])
+        detailed = [issue for issue in detailed if not issue.finding_id or issue.finding_id in target_ids]
+        lines = [self.feedback_for_issues(detailed[:20])] if detailed else []
         if action == RoutingAction.REPAIR_RESPONSE:
             if ctx.get("parse_error"):
                 lines.extend(["STRUCTURED OUTPUT PARSING FAILURE", str(ctx["parse_error"])])
@@ -66,7 +71,8 @@ class StructuredReviewFeedback:
                     f"affected_criterion_ids={criteria}",
                     f"affected_finding_ids={findings}",
                     "Preserve previously validated unrelated assessments.",
-                    *[f"Validation error: {error}" for error in (state.get("observability_context") or {}).get("validation_errors", [])],
+                    *[f"Validation error: {str(error)[:400]}" for error in ctx.get("validation_errors", [])[:20]
+                      if not str(error).startswith("missing criterion assessments:")],
                     *(["Complete open-ended review and return open_ended_review_status."]
                       if schema_name == "TargetedReviewResponse" and state.get("open_ended_review_status") != "ASSESSED" else []),
                 ]

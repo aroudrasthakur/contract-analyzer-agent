@@ -136,14 +136,6 @@ def build_report(state: ReviewState) -> ContractReport:
             finding.status == FindingStatus.UNVERIFIED for finding in all_findings
         ),
     )
-    # #region agent log
-    try:
-        import json as _json_dbg, time as _time_dbg
-        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "D", "location": "report.py:build_report", "message": "report metadata and findings", "data": {"classification": classification.primary_type.value, "classification_explanation": classification.explanation, "report_parties": report.contracting_parties, "state_has_parties_field": "contracting_parties" in state, "finding_count": len(all_findings), "finding_titles": [item.title for item in all_findings], "verified_count": len(verified), "unresolved_count": len(unresolved), "overall_status": report.overall_analysis_status.value, "coverage_pct": getattr(metrics, "pct_applicable_evaluated", None)}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     _observe_report(report)
     return report
 

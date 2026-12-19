@@ -20,6 +20,11 @@ from contract_analysis.core.models import (
     ARCHITECTURE_VERSION,
     AnalysisPhase,
     AnalysisRunStatus,
+    Applicability,
+    AssessmentStatus,
+    CoverageState,
+    CriterionEvaluationStatus,
+    FindingStatus,
     Confidence,
     ContractClassification,
     ContractReport,
@@ -44,7 +49,7 @@ from contract_analysis.graph.routing import choose_route, schema_for_action
 from contract_analysis.graph.tracing import instrumentation_from_config
 from contract_analysis.rules.loader import load_operational_rulebook, operational_rules_for_reviewer
 from contract_analysis.tools.review import review_tool_schemas
-from contract_analysis.validation.criterion_coverage import initialize_criterion_coverage
+from contract_analysis.validation.criterion_coverage import initialize_criterion_coverage, apply_assessments
 from contract_analysis.validation.financial import detect_recurring_fee_discrepancy
 from contract_analysis.validation.escalation import evaluate_escalation
 from contract_analysis.human_review.decisions import (
@@ -274,6 +279,8 @@ def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
                 )
             )
             continue
+        if findings[finding_id].current.retracted:
+            continue
         if result.verdict in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
             issues.append(
                 ValidationIssue(
@@ -283,8 +290,7 @@ def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
                     issue_type=IssueType.UNSUPPORTED_CONCLUSION,
                     explanation=result.explanation or f"Finding {finding_id} is {result.verdict.value}.",
                     suggested_followup="Investigate additional source text or revise the finding.",
-                    requires_human_review=result.verdict == Verdict.UNSUPPORTED
-                    and findings[finding_id].current.severity.value in {"HIGH", "CRITICAL"},
+                    requires_human_review=False,
                 )
             )
         elif result.verdict == Verdict.AMBIGUOUS:
@@ -548,6 +554,8 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
                     "coverage_gaps": list(result.coverage_gaps),
                     "validation_errors": validation_errors,
                     "parse_error": result.parse_error if result.kind == ReviewTurnKind.PARSE_ERROR else None,
+                    "consecutive_parse_errors": (int((state.get("observability_context") or {}).get("consecutive_parse_errors") or 0) + 1
+                                                 if result.kind == ReviewTurnKind.PARSE_ERROR else 0),
                 },
             ),
         }
@@ -588,16 +596,6 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
         merged = merge_materialized_review(state, materialized, initial=initial)
         if merged.get("findings"):
             merged["findings"] = _preserve_human_resolution(state, list(merged["findings"]))
-        # #region agent log
-        try:
-            import json as _json_dbg, time as _time_dbg
-            _findings = list(materialized.get("findings") or [])
-            _assessments = list(materialized.get("criterion_assessments") or [])
-            with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-                _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "F", "location": "nodes.py:review_agent_node", "message": "materialized review merge inputs", "data": {"schema": result.response_schema, "initial": initial, "assessment_count": len(_assessments), "failed_assessments": sum(1 for item in _assessments if getattr(getattr(item, "coverage_state", None), "value", None) == "VALIDATION_FAILED"), "finding_ids": [getattr(item, "finding_id", None) for item in _findings], "local_refs": [getattr(item, "local_finding_reference", None) for item in _findings], "finding_evidence_counts": [len(getattr(item, "evidence", []) or []) for item in _findings], "validation_error_count": len(validation_errors), "validation_errors": validation_errors[:12], "tool_calls": len(result.pending_tool_calls or result.tool_calls or [])}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-        except Exception:
-            pass
-        # #endregion
         updates.update(merged)
         if result.classification is not None and initial:
             updates["classification"] = result.classification
@@ -648,6 +646,8 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         state = {**state, **aggregated}
         extra_findings: list[Finding] = []
         extra_verification: dict[str, VerificationResult] = {}
+        corrected_assessments = {}
+        corrected_coverage = {}
         document = state.get("document")
         discrepancy = None
         if isinstance(document, Document):
@@ -669,16 +669,31 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
                             **extra_verification,
                         },
                     }
-                    aggregated = aggregate_rule_results(state)
-                    state = {**state, **aggregated}
-        # #region agent log
-        try:
-            import json as _json_dbg, time as _time_dbg
-            with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-                _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "E", "location": "nodes.py:validate_review_node", "message": "deterministic fee discrepancy", "data": {"detected": discrepancy is not None, "added": bool(extra_findings), "finding_id": getattr(discrepancy, "finding_id", None), "evidence_count": len(getattr(discrepancy, "evidence", []) or []), "calc_result": (discrepancy.calculation_records[0].result if discrepancy is not None and discrepancy.calculation_records else None), "finding_count": len(state.get("findings") or {})}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-        except Exception:
-            pass
-        # #endregion
+                # Never let a previously excluded or clear criterion contradict
+                # an independently established calculation. Unexamined rows
+                # remain outstanding; this does not fill the rest of FIN-04.
+                for cid in discrepancy.related_criterion_ids:
+                    prior = (state.get("criterion_assessments") or {}).get(cid)
+                    if prior is None or prior.assessment_status != AssessmentStatus.ASSESSED:
+                        continue
+                    if prior.proposed_outcome == FindingStatus.RISK_IDENTIFIED and prior.applicability == Applicability.APPLICABLE:
+                        continue
+                    corrected_assessments[cid] = prior.model_copy(update={
+                        "applicability": Applicability.APPLICABLE,
+                        "proposed_outcome": FindingStatus.RISK_IDENTIFIED,
+                        "evaluation_status": CriterionEvaluationStatus.NOT_SATISFIED,
+                        "reasoning": discrepancy.reasoning,
+                        "explanation": discrepancy.observation,
+                        "supporting_evidence": list(discrepancy.evidence),
+                        "coverage_state": CoverageState.ASSESSED,
+                    })
+                if corrected_assessments:
+                    corrected_coverage = apply_assessments(state.get("criterion_coverage") or {}, corrected_assessments)
+                    state = {**state,
+                             "criterion_assessments": {**(state.get("criterion_assessments") or {}), **corrected_assessments},
+                             "criterion_coverage": corrected_coverage}
+                aggregated = aggregate_rule_results(state)
+                state = {**state, **aggregated}
         citation_issues: list[ValidationIssue] = []
         coverage_issues: list[ValidationIssue] = []
         if instrument is not None:
@@ -799,6 +814,8 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
                         {issue.finding_id for issue in issues if issue.finding_id}
                     ),
                     "targeted_criterion_ids": list(decision.targeted_criterion_ids),
+                    "criterion_batch_mode": bool((state.get("observability_context") or {}).get("criterion_batch_mode")
+                                                 or "CRITERION_BATCH" in decision.reason_codes),
                     "cache_status": working.get("cache_status") or "fresh",
                 },
             ),
@@ -807,6 +824,9 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             updates.update(cache_updates)
             updates["validation_issues"] = working.get("validation_issues") or merged
             updates["escalation_decision"] = evaluate_escalation(working)
+        if corrected_assessments:
+            updates["criterion_assessments"] = corrected_assessments
+            updates["criterion_coverage"] = corrected_coverage
         if extra_findings:
             updates["findings"] = extra_findings
         if extra_verification:

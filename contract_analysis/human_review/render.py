@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from contract_analysis.core.models import HumanReviewItem
+from contract_analysis.core.models import HumanReviewItem, IssueType
 from contract_analysis.human_review.package import package_from_review_item
 from contract_analysis.human_review.serialize import review_item_to_payload
 
@@ -108,13 +108,13 @@ def format_review_item_terminal(
         lines.append(f"Question: {question}")
     if item.recommended_action and item.recommended_action != question:
         lines.append(f"Recommended action: {item.recommended_action}")
-    lines.extend(
-        [
-            "",
-            "Options:",
+    lines.extend(["", "Options:"])
+    if item.issue_type == IssueType.MISSING_INFORMATION:
+        lines.append("  2. Provide the missing information with justification")
+    else:
+        lines.extend([
             "  1. Accept one of the listed interpretations (justification required)",
             "  2. Provide a different interpretation with justification",
-            "  3. Leave the issue unresolved for further clarification",
-        ]
-    )
+        ])
+    lines.append("  3. Leave the issue unresolved for further clarification")
     return "\n".join(lines)

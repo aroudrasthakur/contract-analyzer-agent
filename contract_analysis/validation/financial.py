@@ -21,19 +21,22 @@ from contract_analysis.ingestion.lookup import locate_quote_offsets
 from contract_analysis.tools.calculator import Calculator
 from contract_analysis.validation.objective import parse_money
 
-_MONTHLY_FEE = re.compile(
-    r"(?P<currency>USD|EUR|GBP|\$|€|£)?\s*(?P<amount>\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"\s*(?:per month|/month|a month|monthly)",
-    re.IGNORECASE,
-)
-_TERM_MONTHS = re.compile(
-    r"(?P<months>\d+)\s*-?\s*month(?:s)?(?:\s+initial)?\s+term",
-    re.IGNORECASE,
-)
+_CURRENCY = r"(?:USD|EUR|GBP|\$|€|£)"
+_AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_MONEY_CAPTURE = rf"(?P<currency>{_CURRENCY})\s*(?P<amount>{_AMOUNT})(?![\d,]|\.\d)"
+_MONTHLY_FEE = re.compile(rf"{_MONEY_CAPTURE}\s*(?:per\s+month|/month|a\s+month|monthly)\b", re.I)
+_TERM_MONTHS = re.compile(r"(?P<months>\d+)\s*-?\s*months?(?:\s+initial)?\s+term\b", re.I)
 _TOTAL_RECURRING = re.compile(
-    r"total(?:\s+recurring)?(?:\s+service)?\s+fees?.{0,80}?"
-    r"(?P<currency>USD|EUR|GBP|\$|€|£)?\s*(?P<amount>\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)",
-    re.IGNORECASE | re.DOTALL,
+    rf"total\s+recurring(?:\s+service)?\s+fees?\b[^.;]{{0,80}}?{_MONEY_CAPTURE}",
+    re.I,
+)
+# A local arithmetic checker is deliberately conservative. The LLM still reviews
+# variable rates, discounts, multiple plans, and other nontrivial fee structures.
+_MODIFIER = re.compile(
+    r"\b(?:discount\w*|prorat\w*|prepay\w*|prepaid|credit\w*|rebate\w*|"
+    r"tier\w*|escalat\w*|increas\w*|decreas\w*|adjust\w*|variable|"
+    r"conditional|unless|provided that|subject to|up to|ranging|excluding|excluding tax)\b",
+    re.I,
 )
 
 
@@ -56,13 +59,29 @@ def _page_for_quote(document: Document, quote: str) -> Evidence | None:
 def detect_recurring_fee_discrepancy(document: Document) -> Finding | None:
     """Compare monthly rate × term length against a stated recurring total."""
     text = "\n".join(page.text for page in document.pages)
-    fee_match = _MONTHLY_FEE.search(text)
-    term_match = _TERM_MONTHS.search(text)
-    total_match = _TOTAL_RECURRING.search(text)
-    if fee_match is None or term_match is None or total_match is None:
+    fees, terms, totals = [list(pattern.finditer(text))
+                           for pattern in (_MONTHLY_FEE, _TERM_MONTHS, _TOTAL_RECURRING)]
+    # Do not join unrelated first matches from different sections.
+    if not (len(fees) == len(terms) == len(totals) == 1):
         return None
-    fee = parse_money(fee_match.group(0))
-    total = parse_money(total_match.group(0))
+    fee_match, term_match, total_match = fees[0], terms[0], totals[0]
+    if not (fee_match.end() <= term_match.start() <= term_match.end() <= total_match.start()):
+        return None
+    connector = text[fee_match.end():term_match.start()]
+    if not re.fullmatch(r"\s*(?:for|over|during)\s+(?:(?:the|a|an)\s+)?", connector, re.I):
+        return None
+    if total_match.start() - term_match.end() > 120 or total_match.end() - fee_match.start() > 450:
+        return None
+    # All inputs must be within the same clearly connected fee clause.
+    following = text[term_match.end():total_match.start()]
+    if not re.fullmatch(r"[.\s]*(?:the\s+)?", following, re.I):
+        return None
+    if _MODIFIER.search(text[max(0, fee_match.start()-160):min(len(text), total_match.end()+160)]):
+        return None
+    if total_match.start() < term_match.end():
+        return None
+    fee = parse_money(fee_match.group("currency") + fee_match.group("amount"))
+    total = parse_money(total_match.group("currency") + total_match.group("amount"))
     if fee is None or total is None or fee[1] != total[1]:
         return None
     months = Decimal(term_match.group("months"))
@@ -78,7 +97,7 @@ def detect_recurring_fee_discrepancy(document: Document) -> Finding | None:
         item = _page_for_quote(document, quote)
         if item is not None:
             evidence.append(item)
-    if len(evidence) < 2:
+    if len(evidence) != 3 or len({item.page_number for item in evidence}) != 1:
         return None
     difference = abs(expected - total[0])
     finding_id = stable_id("finding", document.document_id, "FIN-04", "recurring-total")
@@ -92,13 +111,13 @@ def detect_recurring_fee_discrepancy(document: Document) -> Finding | None:
             f"{fee[0]} × {months} = {expected}."
         ),
         status=FindingStatus.RISK_IDENTIFIED,
-        severity=Severity.HIGH,
+        severity=Severity.MEDIUM,
         reasoning=(
             f"Deterministic multiplication of the recurring rate and term length "
             f"differs from the stated total by {difference} {total[1]}."
         ),
         evidence=evidence,
-        related_criterion_ids=["FIN-04-C02", "FIN-04-C05"],
+        related_criterion_ids=["FIN-04-C02"],
         calculation_records=[
             CalculationRecord(
                 operation="recurring_total",
@@ -109,8 +128,9 @@ def detect_recurring_fee_discrepancy(document: Document) -> Finding | None:
             )
         ],
         finding_source=FindingSource.RULEBOOK,
-        materiality=Materiality.MATERIAL,
-        materiality_justification="A stated total that disagrees with rate times duration is a material pricing discrepancy.",
+        local_finding_reference="deterministic-recurring-total",
+        materiality=Materiality.UNKNOWN,
+        materiality_justification="The arithmetic discrepancy is objective; contractual materiality depends on the commercial context.",
         verification_status=Verdict.SUPPORTED,
         recommended_action="Confirm the intended recurring total or correct the stated amount.",
     )

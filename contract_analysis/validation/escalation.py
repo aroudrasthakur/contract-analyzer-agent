@@ -61,14 +61,18 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
         stored = (state.get("verification_results") or {}).get(finding.finding_id)
         if stored is not None:
             verdict = stored.verdict
-        repair_exhausted = int(state.get("targeted_rounds") or 0) >= 2
-        if verdict is not None and verdict.value == "UNSUPPORTED" and not repair_exhausted:
+        # Never ask a human to authorize an unsupported model assertion.
+        # Grounded UNVERIFIED findings may ask for genuinely external material
+        # information, but cannot be promoted to established conclusions.
+        if verdict is not None and verdict.value == "UNSUPPORTED" and not (
+            finding.status == FindingStatus.UNVERIFIED and finding.evidence and finding.missing_information
+        ):
             continue
         material = finding.materiality == Materiality.MATERIAL
         unknown_materiality = finding.materiality == Materiality.UNKNOWN
         minor = finding.severity.value in {"NONE", "LOW"} and finding.materiality == Materiality.NON_MATERIAL
         if finding.status == FindingStatus.AMBIGUOUS and (material or unknown_materiality) and not minor:
-            if finding.alternative_interpretations or finding.missing_information or finding.observation:
+            if len(finding.alternative_interpretations) >= 2 or finding.missing_information or finding.conflicting_evidence:
                 reasons.append("MATERIAL_UNRESOLVED_AMBIGUITY")
                 finding_ids.append(finding.finding_id)
                 criterion_ids.extend(finding.related_criterion_ids)
@@ -115,6 +119,8 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
             finding
             for finding in findings
             if finding.materiality in {Materiality.MATERIAL, Materiality.UNKNOWN}
+            and (finding.verification_status is None or finding.verification_status.value != "UNSUPPORTED")
+            and bool(finding.evidence or finding.conflicting_evidence)
             and finding.human_resolution not in {HumanResolutionStatus.ACCEPTED, HumanResolutionStatus.PROVIDED, HumanResolutionStatus.UNRESOLVED}
             and (finding.missing_information or finding.alternative_interpretations)
         ]

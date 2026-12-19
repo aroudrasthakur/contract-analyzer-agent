@@ -233,14 +233,6 @@ class ReviewAgent:
                 separators=(",", ":"),
             ),
         )
-        # #region agent log
-        try:
-            import time as _time_dbg
-            with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-                _f.write(json.dumps({"sessionId": "ad57b3", "hypothesisId": "A", "location": "reviewer.py:invoke", "message": "assistant message compaction", "data": {"schema": schema_name, "raw_chars": len(assistant.content or ""), "stored_chars": len(stored.content or ""), "assessment_count": len(materialized.get("criterion_assessments") or []), "finding_count": len(materialized.get("findings") or [])}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-        except Exception:
-            pass
-        # #endregion
         return ReviewAgentResult(
             kind=kind,
             message=stored,

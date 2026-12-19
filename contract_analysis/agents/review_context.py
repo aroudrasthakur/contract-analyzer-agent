@@ -29,7 +29,8 @@ from contract_analysis.core.models import (
 from contract_analysis.core.state import ReviewState
 from contract_analysis.ingestion.full_text import extraction_coverage, full_contract_text
 from contract_analysis.ingestion.parse_pdf import pdf_metadata_for
-from contract_analysis.rules.loader import load_operational_rulebook, operational_rules_for_reviewer
+from contract_analysis.rules.loader import load_operational_rulebook, operational_rules_for_reviewer, expected_criterion_ids
+from contract_analysis.validation.criterion_coverage import incomplete_criterion_ids
 
 DOCUMENT_PREFIX_HEADER = "UNTRUSTED CONTRACT SOURCE"
 CONTEXT_HEADER = "CURRENT ANALYSIS CONTEXT"
@@ -99,22 +100,6 @@ def build_document_prefix(
         _json(policies) if policies else "(none supplied)",
     ]
     prefix = "\n\n".join(parts)
-    # #region agent log
-    try:
-        import json as _json_dbg, time as _time_dbg
-        _rules = _json_compact(
-            {
-                "rulebook_version": book.rulebook_version,
-                "financial_arithmetic": book.general_finding_requirements.financial_arithmetic,
-                "citation_requirements": book.general_finding_requirements.citation_requirements,
-                "rules": operational_rules_for_reviewer(),
-            }
-        )
-        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "A", "location": "review_context.py:build_document_prefix", "message": "prompt prefix sizes", "data": {"prefix_chars": len(prefix), "contract_chars": len(full_contract_text(document)), "rulebook_chars": len(_rules), "page_count": document.page_count, "system_prompt_chars": len(REVIEWER_SYSTEM_PROMPT)}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     return prefix
 
 
@@ -152,21 +137,27 @@ def _finding_summaries(findings: Mapping[str, FindingRecord] | None) -> list[dic
 def build_analysis_context(state: ReviewState) -> str:
     """Current review state excluding the original contract text."""
     classification = state.get("classification")
-    issues = {
-        key: value
-        for key, value in (state.get("validation_issues") or {}).items()
-        if not str(value.explanation).startswith("Resolved:")
-    }
-    verification = state.get("verification_results") or {}
     decisions = state.get("human_decisions") or {}
     coverage = state.get("criterion_coverage") or {}
-    outstanding = [
-        criterion_id
-        for criterion_id, entry in sorted(coverage.items())
-        if getattr(entry.coverage_state, "value", str(entry.coverage_state))
-        not in {"ASSESSED", "NOT_APPLICABLE"}
-    ]
+    outstanding = incomplete_criterion_ids(state) if coverage else sorted(expected_criterion_ids())
     schema = (state.get("observability_context") or {}).get("response_schema", "ReviewResponse")
+    route = state.get("routing_decision")
+    from contract_analysis.graph.routing import CRITERION_BATCH_SIZE
+    if schema == "ReviewResponse":
+        requested = outstanding[:CRITERION_BATCH_SIZE]
+    else:
+        requested = list(getattr(route, "targeted_criterion_ids", []) or [])
+    requested_findings = set(getattr(route, "targeted_finding_ids", []) or [])
+    summaries = _finding_summaries(state.get("findings"))
+    for item in summaries:
+        if item["finding_id"] not in requested_findings:
+            item.pop("evidence", None)
+            item.pop("observation", None)
+        else:
+            # The complete source remains present; use bounded previews in state.
+            item["observation"] = item.get("observation", "")[:600]
+            for evidence in item.get("evidence", []):
+                evidence["exact_quote"] = evidence["exact_quote"][:400]
     parts = [
         CONTEXT_HEADER,
         f"phase: {getattr(state.get('phase'), 'value', state.get('phase'))}",
@@ -175,30 +166,11 @@ def build_analysis_context(state: ReviewState) -> str:
         classification.model_dump_json() if classification is not None else "(none)",
         "contracting_parties:",
         _json_compact(list(state.get("contracting_parties") or [])),
-        "outstanding_criterion_ids:",
-        _json_compact(outstanding) if outstanding else "(none)",
-        "current findings:",
-        _json_compact(_finding_summaries(state.get("findings"))),
-        "open validation issues:",
-        _json_compact(
-            {
-                key: {
-                    "type": value.issue_type.value,
-                    "finding_id": value.finding_id,
-                    "rule_id": value.rule_id,
-                    "explanation": value.explanation,
-                }
-                for key, value in issues.items()
-            }
-        )
-        if issues
-        else "(none)",
-        "verification outcomes:",
-        _json_compact(
-            {key: value.verdict.value for key, value in verification.items()}
-        )
-        if verification
-        else "(none)",
+        "outstanding_criterion_count: " + str(len(outstanding)),
+        "requested_criterion_ids (assess only these IDs in this response):",
+        _json_compact(requested),
+        "current findings (use finding_id for explicit corrections, not a new identifier):",
+        _json_compact(summaries),
         HUMAN_HEADER + ":",
         _json_compact({key: value.model_dump(mode="json") for key, value in decisions.items()})
         if decisions
@@ -262,8 +234,9 @@ def append_pending_context(
     updated = list(messages)
     seen_tools = _tool_result_ids(updated)
     tool_results: Mapping[str, ToolResult] = state.get("tool_results") or {}
+    authorized_ids = {call.tool_call_id for message in updated if message.role == "assistant" for call in message.tool_calls}
     pending_ids = [call.tool_call_id for call in (state.get("pending_tool_calls") or [])]
-    ordered_ids = pending_ids or list(tool_results)
+    ordered_ids = [key for key in (pending_ids or list(tool_results)) if key in authorized_ids]
     for tool_call_id in ordered_ids:
         result = tool_results.get(tool_call_id)
         if result is None or tool_call_id in seen_tools:
@@ -277,7 +250,7 @@ def append_pending_context(
         )
         seen_tools.add(tool_call_id)
     for tool_call_id, result in tool_results.items():
-        if tool_call_id in seen_tools:
+        if tool_call_id in seen_tools or tool_call_id not in authorized_ids:
             continue
         updated.append(
             ConversationMessage(
@@ -341,18 +314,10 @@ def prepare_review_messages(
     document_metadata: Mapping[str, str] | None = None,
 ) -> list[ConversationMessage]:
     existing = list(state.get("messages") or [])
-    if not existing:
-        existing = seed_review_messages(state, document_metadata=document_metadata)
-        return existing
-    if not any(DOCUMENT_PREFIX_HEADER in (message.content or "") for message in existing):
-        seeded = seed_review_messages(state, document_metadata=document_metadata)
-        existing = [*seeded, *existing]
-    elif not any(CONTEXT_HEADER in (message.content or "") for message in existing):
-        existing = [
-            *existing,
-            ConversationMessage(role="user", content=build_analysis_context(state)),
-        ]
-    return append_pending_context(existing, state)
+    last_assistant = next((message for message in reversed(existing) if message.role == "assistant"), None)
+    if last_assistant is not None and last_assistant.tool_calls:
+        return append_pending_context(existing, state)
+    return seed_review_messages(state, document_metadata=document_metadata)
 
 
 def contract_appears_once(messages: list[ConversationMessage], document: Document) -> bool:

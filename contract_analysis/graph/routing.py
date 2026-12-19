@@ -24,6 +24,8 @@ from contract_analysis.validation.criterion_coverage import (
 from contract_analysis.validation.escalation import evaluate_escalation, investigation_is_authorized
 
 MAX_TARGETED_ROUNDS = 2
+MAX_BATCH_TARGETED_ROUNDS = 5
+CRITERION_BATCH_SIZE = 32
 MAX_AUTONOMOUS_MODEL_CALLS = 6
 
 
@@ -39,7 +41,12 @@ def _failed(state: ReviewState) -> bool:
 def budget_exhausted(state: ReviewState) -> bool:
     calls = int(state.get("autonomous_model_calls") or 0)
     rounds = int(state.get("targeted_rounds") or 0)
-    return calls >= MAX_AUTONOMOUS_MODEL_CALLS or rounds >= MAX_TARGETED_ROUNDS
+    batched = bool(state.get("classification") or state.get("criterion_assessments")) and (
+        _ctx(state).get("criterion_batch_mode") or len(incomplete_criterion_ids(state)) > CRITERION_BATCH_SIZE
+    )
+    limit = MAX_BATCH_TARGETED_ROUNDS if batched else MAX_TARGETED_ROUNDS
+    return (calls >= MAX_AUTONOMOUS_MODEL_CALLS or rounds >= limit
+            or (batched and int(_ctx(state).get("consecutive_parse_errors") or 0) >= 2))
 
 
 def deficiency_signature(state: ReviewState) -> str:
@@ -121,14 +128,6 @@ def choose_route(state: ReviewState) -> RoutingDecision:
 
     coverage = state.get("criterion_coverage") or {}
     missing = incomplete_criterion_ids(state)
-    # #region agent log
-    try:
-        import json as _json_dbg, time as _time_dbg
-        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
-            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "A", "location": "routing.py:choose_route", "message": "routing coverage snapshot", "data": {"missing_count": len(missing), "missing_preview": missing[:15], "calls": int(state.get("autonomous_model_calls") or 0), "rounds": int(state.get("targeted_rounds") or 0), "pending_tools": len(state.get("pending_tool_calls") or []), "finding_count": len(state.get("findings") or {}), "last_review_kind": _ctx(state).get("last_review_kind")}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
-    except Exception:
-        pass
-    # #endregion
     # External business context cannot be recovered by repeating document review.
     escalation = evaluate_escalation(state)
     external_ids = set(escalation.related_criterion_ids) if "UNRESOLVED_MATERIAL_APPLICABILITY" in escalation.reason_codes else set()
@@ -157,26 +156,41 @@ def choose_route(state: ReviewState) -> RoutingDecision:
     ]
     signature = deficiency_signature(state)
     repeated = signature in history
-    correctable = bool(repair_ids or parse_error or evidence_failures or validation_errors or open_gap)
+    verification_failures = [
+        issue for issue in invalid if issue.issue_type.value == "UNSUPPORTED_CONCLUSION"
+        and issue.finding_id and (state.get("findings") or {}).get(issue.finding_id)
+        and state["findings"][issue.finding_id].current.status.value not in {"UNVERIFIED", "CLEAR"}
+    ]
+    correctable = bool(repair_ids or parse_error or evidence_failures or verification_failures or validation_errors or open_gap)
     # A malformed response did not actually perform the requested correction.
     # Give it the remaining bounded retry budget, even if the same schema error
     # occurs twice. Non-progressing valid responses still stop early.
     if correctable and not budget_exhausted(state) and (parse_error or not repeated):
         previous = state.get("routing_decision") if parse_error else None
-        if previous:
-            repair_ids = sorted(set(repair_ids) | set(previous.targeted_criterion_ids))
-        target_findings = {issue.finding_id for issue in invalid if issue.finding_id}
+        # Repeat the same bounded batch after malformed output; never replace
+        # it with every outstanding criterion.
+        if previous and previous.targeted_criterion_ids:
+            repair_ids = sorted(set(previous.targeted_criterion_ids) & set(repair_ids))
+        batched = len(repair_ids) > CRITERION_BATCH_SIZE or bool(_ctx(state).get("criterion_batch_mode"))
+        repair_ids = repair_ids[:CRITERION_BATCH_SIZE]
+        selected = set(repair_ids)
+        target_findings = {issue.finding_id for issue in invalid if issue.finding_id and (
+            not selected or issue.finding_id not in (state.get("findings") or {})
+            or not state["findings"][issue.finding_id].current.related_criterion_ids
+            or selected.intersection(state["findings"][issue.finding_id].current.related_criterion_ids)
+        )}
         if previous:
             target_findings.update(previous.targeted_finding_ids)
         return RoutingDecision(
             action=RoutingAction.REPAIR_RESPONSE,
             reason_codes=["CORRECTABLE_DEFICIENCY"]
                 + (["STRUCTURED_OUTPUT_PARSE_ERROR"] if parse_error else [])
-                + (["MANDATORY_RULE_EXCLUSION"] if blocked_rules else []),
+                + (["MANDATORY_RULE_EXCLUSION"] if blocked_rules else [])
+                + (["CRITERION_BATCH"] if batched and not (parse_error and not state.get("classification")) else []),
             targeted_criterion_ids=repair_ids,
             targeted_finding_ids=sorted(target_findings),
             repair_history=[*history, signature],
-            remaining_unresolved_issues=[issue.explanation for issue in invalid] + (["Open-ended review incomplete"] if open_gap else []),
+            remaining_unresolved_issues=[issue.explanation for issue in invalid if issue.finding_id in target_findings][:20] + (["Open-ended review incomplete"] if open_gap else []),
         )
 
     authorized_questions = []

@@ -114,12 +114,9 @@ async def test_invalid_citation_correction(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     bad = complete_review_payload()
     bad["evidence"][0]["exact_quote"] = "this quotation is not in the contract"
-    model = FakeReviewModel(
-        [
-            assistant_json(bad),
-            assistant_json(citation_repair_payload()),
-        ]
-    )
+    from tests.integration.review_helpers import batch_repair_payloads
+    batches = batch_repair_payloads(citation_repair_payload())
+    model = FakeReviewModel([assistant_json(bad), *[assistant_json(batch) for batch in batches]])
     result = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -127,7 +124,8 @@ async def test_invalid_citation_correction(tmp_path: Path) -> None:
         interactive=False,
         review_model=model,
     )
-    assert len(model.calls) == 2
+    assert len(model.calls) == 1 + len(batches)
+    assert result["run_status"].value == "COMPLETE"
     finding = finding_titled(result, "Contracting parties identified")
     assert "Northbridge Analytics LLC" in finding.evidence[0].exact_quote
     assert result.get("final_report") is not None

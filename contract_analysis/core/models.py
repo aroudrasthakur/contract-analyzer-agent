@@ -72,6 +72,7 @@ class IssueType(StrEnum):
     MISSING_CHUNK_COVERAGE = "MISSING_CHUNK_COVERAGE"
     INVALID_CITATION = "INVALID_CITATION"
     UNSUPPORTED_CONCLUSION = "UNSUPPORTED_CONCLUSION"
+    MISSING_INFORMATION = "MISSING_INFORMATION"
     OVERLOOKED_EXCEPTION = "OVERLOOKED_EXCEPTION"
     CONTRADICTION = "CONTRADICTION"
     AMBIGUITY = "AMBIGUITY"
@@ -444,6 +445,8 @@ class Finding(BaseModel):
     related_evidence: list[Evidence] = Field(default_factory=list)
     conflicting_evidence: list[Evidence] = Field(default_factory=list)
     verification_status: Verdict | None = None
+    semantic_support_verdict: Verdict | None = None
+    semantic_support_reason: str = ""
     human_resolution: HumanResolutionStatus = HumanResolutionStatus.NOT_REQUIRED
     finding_source: FindingSource = FindingSource.RULEBOOK
     materiality: Materiality = Materiality.UNKNOWN

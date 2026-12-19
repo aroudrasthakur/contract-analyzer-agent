@@ -179,15 +179,18 @@ def _collect_one_decision(item: HumanReviewItem, state: dict[str, Any]) -> dict[
     while True:
         _display_review_item(item, state)
         print("Options:", file=sys.stderr)
-        print("  1. ACCEPT_INTERPRETATION", file=sys.stderr)
-        print("  2. PROVIDE_INTERPRETATION", file=sys.stderr)
+        missing_information = item.issue_type.value == "MISSING_INFORMATION"
+        if not missing_information:
+            print("  1. ACCEPT_INTERPRETATION", file=sys.stderr)
+        print("  2. PROVIDE_MISSING_INFORMATION" if missing_information else "  2. PROVIDE_INTERPRETATION", file=sys.stderr)
         print("  3. LEAVE_UNRESOLVED", file=sys.stderr)
         choice = ""
-        while choice not in {"1", "2", "3"}:
-            choice = _prompt("Select option (1/2/3): ")
-            if choice not in {"1", "2", "3"}:
+        allowed = {"2", "3"} if missing_information else {"1", "2", "3"}
+        while choice not in allowed:
+            choice = _prompt("Select option (2/3): " if missing_information else "Select option (1/2/3): ")
+            if choice not in allowed:
                 print(
-                    "Enter 1, 2, or 3. A decision is not recorded until you choose.",
+                    "Choose a listed option. A decision is not recorded until you choose.",
                     file=sys.stderr,
                 )
         reviewer = ""
@@ -219,7 +222,7 @@ def _collect_one_decision(item: HumanReviewItem, state: dict[str, Any]) -> dict[
                         print("Select a listed interpretation number.", file=sys.stderr)
         elif choice == "2":
             decision_type = "PROVIDE_INTERPRETATION"
-            selected = _prompt("Your interpretation: ")
+            selected = _prompt("Missing information or clarification: " if missing_information else "Your interpretation: ")
         raw = {
             "review_id": item.review_id,
             "decision_type": decision_type,

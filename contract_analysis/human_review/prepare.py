@@ -285,6 +285,8 @@ def _extraction_uncertainty(state: Mapping[str, Any]) -> ReviewPackage | None:
 
 def _interpretations_for_finding(finding: Finding) -> list[InterpretationOption]:
     options: list[InterpretationOption] = []
+    if finding.status == FindingStatus.MISSING and finding.missing_information:
+        return options
     supporting = list(finding.evidence) + list(finding.related_evidence)
     conflicting = list(finding.conflicting_evidence)
     texts = list(finding.alternative_interpretations)
@@ -317,6 +319,8 @@ def _interpretations_for_finding(finding: Finding) -> list[InterpretationOption]
 
 
 def _question_for_finding(finding: Finding) -> str:
+    if finding.status == FindingStatus.MISSING and finding.missing_information:
+        return "Can you supply or clarify the missing information: " + "; ".join(finding.missing_information) + "?"
     if finding.recommended_action.strip():
         action = finding.recommended_action.strip()
         if "?" in action:
@@ -346,7 +350,9 @@ def _package_from_finding(state: Mapping[str, Any], finding: Finding) -> ReviewP
             "An amendment, order-of-precedence clause, or written confirmation of which passage controls."
         )
     issue_type = (
-        IssueType.CONTRADICTION
+        IssueType.MISSING_INFORMATION
+        if finding.status == FindingStatus.MISSING and finding.missing_information
+        else IssueType.CONTRADICTION
         if finding.conflicting_evidence
         else IssueType.AMBIGUITY
         if finding.status == FindingStatus.AMBIGUOUS
@@ -386,7 +392,7 @@ def _package_from_finding(state: Mapping[str, Any], finding: Finding) -> ReviewP
         confidence=finding.confidence,
         resolution_status=HumanResolutionStatus.PENDING,
         investigations_performed=[
-            f"Reviewed finding {finding.finding_id} against original page citations."
+            f"Checked {len(evidence)} source citation(s) for finding {finding.finding_id}." if evidence else "No grounded source citation was available."
         ],
         implications=finding.consequences or finding.observation,
         recommended_action=_question_for_finding(finding),

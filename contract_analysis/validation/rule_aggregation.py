@@ -31,8 +31,8 @@ def aggregate_rule_results(state: ReviewState) -> dict:
         rows = [assessments[entry.criterion_id] for entry in entries if entry.criterion_id in assessments]
         gaps = [entry.criterion_id for entry in entries if entry.criterion_id in incomplete]
         all_excluded = all(entry.coverage_state == CoverageState.NOT_APPLICABLE for entry in entries)
-        applicable = not all_excluded or rule_id in MANDATORY_RULE_IDS
         related = [finding for finding in active if rule_id in {finding.rule_id, *finding.rule_ids}]
+        applicable = not all_excluded or rule_id in MANDATORY_RULE_IDS or any(f.status in {FindingStatus.RISK_IDENTIFIED, FindingStatus.MISSING, FindingStatus.AMBIGUOUS} for f in related)
         reason = next(
             (row.reasoning or row.explanation for row in rows if row.reasoning or row.explanation),
             "Criterion assessments are pending.",

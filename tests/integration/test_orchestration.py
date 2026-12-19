@@ -156,7 +156,7 @@ async def test_valid_initial_response_completes_with_one_llm_call(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_compatible_deficiencies_are_consolidated_into_one_followup(tmp_path: Path) -> None:
+async def test_large_deficiencies_are_consolidated_into_bounded_followups(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
     write_contract_pdf(pdf_path)
     incomplete = complete_review_payload(omit_rules=["CMP-04", "CMP-05"])
@@ -167,7 +167,9 @@ async def test_compatible_deficiencies_are_consolidated_into_one_followup(tmp_pa
         row for group in incomplete["rulebook_assessments"]
         for row in group["criterion_assessments"] if "E1" in row["evidence_refs"]
     ]
-    model = FakeReviewModel([assistant_json(incomplete), assistant_json(repair)])
+    from tests.integration.review_helpers import batch_repair_payloads
+    batches = batch_repair_payloads(repair)
+    model = FakeReviewModel([assistant_json(incomplete), *[assistant_json(batch) for batch in batches]])
     result = await start_review(
         pdf_path=pdf_path,
         settings=_settings(tmp_path),
@@ -175,7 +177,8 @@ async def test_compatible_deficiencies_are_consolidated_into_one_followup(tmp_pa
         interactive=False,
         review_model=model,
     )
-    assert len(model.calls) == 2
+    assert len(model.calls) == 1 + len(batches)
+    assert result["run_status"].value == "COMPLETE"
     assert result.get("final_report") is not None
 
 

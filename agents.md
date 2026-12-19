@@ -40,7 +40,7 @@ User-supplied PDF
 4. Use deterministic Python for ingestion, validation, coverage, routing, human-review preparation, aggregation, and report generation.
 5. Provide the complete contract when it fits the configured model's usable context. If it does not fit, return an explicit unsupported-input condition. Do not truncate. Do not add retrieval.
 6. Keep the model configurable through `CONTRACT_ANALYSIS_MODEL`. Invoke the model with the direct OpenAI SDK. Use temperature 0 when supported.
-7. One initial analysis call is the default. Additional calls occur only for authorized tools, targeted repair, authorized investigation, or human information that needs semantic interpretation. An autonomous stage allows at most two targeted rounds and six model calls including tool continuations.
+7. One initial analysis call is the default. Additional calls occur only for authorized tools, targeted repair, authorized investigation, or human information that needs semantic interpretation. An autonomous stage allows at most six model calls including tool continuations. Targeted repairs are limited to two rounds normally, or five rounds for batched criterion coverage. Each requested batch contains at most 32 criteria. Two consecutive malformed batch responses stop recovery.
 8. Preserve provider context limits, provider errors, cancellation, input validation, and evidence validation.
 
 ## Graph topology
@@ -112,11 +112,11 @@ All 27 general review rule identifiers remain in `contract_analysis/rules/genera
 
 Mandatory rules: GEN-01 through GEN-03 and CMP-01 through CMP-05.
 
-Every configured rule and criterion needs an explicit assessment. The rulebook is minimum coverage, not a ceiling. The same initial call also performs open-ended review.
+Every configured rule and criterion needs an explicit assessment. The rulebook is minimum coverage, not a ceiling. The initial call performs open-ended review and the first bounded criterion batch. Python tracks remaining coverage across targeted calls. The reviewer must explicitly assess semantic evidence support; Python verifies quotations, locations, scope and other necessary conditions, not semantic entailment.
 
 ## Structured responses
 
-- `ReviewResponse`: initial complete review, including every criterion and open-ended status.
+- `ReviewResponse`: initial review, including the requested criterion batch and open-ended status.
 - `TargetedReviewResponse`: scoped corrections; unrelated criteria are not required.
 - `InvestigationResponse`: one semantic question or human-information interpretation.
 

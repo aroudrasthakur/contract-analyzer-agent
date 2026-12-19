@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 _MONEY = re.compile(
-    r"(?P<currency>USD|EUR|GBP|\$|€|£)?\s*(?P<amount>\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)",
+    r"(?<![\d,.])(?P<currency>USD|EUR|GBP|\$|€|£)?\s*(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d,]|\.\d)",
     re.IGNORECASE,
 )
 _AMBIGUOUS_DATE = re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")
@@ -19,9 +19,7 @@ def parse_money(value: str) -> tuple[Decimal, str] | None:
     text = (value or "").strip()
     if not text:
         return None
-    match = _MONEY.search(text.replace(" ", ""))
-    if not match:
-        match = _MONEY.search(text)
+    match = _MONEY.search(text)
     if not match:
         return None
     raw = match.group("amount").replace(",", "")

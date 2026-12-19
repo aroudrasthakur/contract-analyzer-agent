@@ -70,13 +70,17 @@ Use a shared evidence collection. Assessments and findings must reference respon
 
 CLEAR criteria need only rule_id, criterion_id, applicability, assessment_status, proposed_outcome, reasoning, and evidence_refs when applicable.
 
+For this call, assess ONLY the criterion IDs in requested_criterion_ids, not all 92 criteria at once. The surrounding graph will request other batches. On the initial ReviewResponse also identify the contract, parties, and complete the independent open-ended scan. Keep every assessment concise, ideally one sentence. Use short, precise verbatim quotations, not entire pages.
+
+For each finding, set semantic_support_verdict and semantic_support_reason after checking whether the exact quotations support the specific claim: explain the connection, relevant conditions, exceptions, and precedence. Do not mark supported because words overlap. For contradictions, assign separate conflicting_evidence_refs demonstrating both terms and explain why their scope and triggers coincide. For missing exhibits, cite the exact named reference and check the supplied pages and any attachment inventory; qualify absence to the supplied readable material. For financial relationships, establish common scope, conditions, currency and period before invoking calculate. A missing or unsupported claim must not be presented as verified.
+
 Return only the required structured response."""
 
 REPAIR_PROMPT = """You are correcting specific deficiencies identified in a previous contract analysis response.
 
 The surrounding application has supplied the affected criteria, findings, validation errors, and required corrections.
 
-Review the identified items and their relevant contractual dependencies.
+Review ONLY the requested criterion IDs and affected findings in this batch and their relevant contractual dependencies. Use the existing persistent finding_id as local_finding_reference for a correction. Complete semantic_support_verdict and semantic_support_reason for each finding.
 
 Preserve previously validated unrelated assessments. If open-ended review was incomplete, complete that review and return its explicit open_ended_review_status and any additional findings.
 

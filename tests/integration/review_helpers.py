@@ -135,6 +135,8 @@ def complete_review_payload(**overrides: Any) -> dict[str, Any]:
                 "finding_type": "CLEAR",
                 "title": "Contracting parties identified",
                 "description": "Provider and Customer are named.",
+                "semantic_support_verdict": "SUPPORTED",
+                "semantic_support_reason": "The quoted agreement language expressly names both parties.",
                 "proposed_severity": "NONE",
                 "severity_justification": "Identification of parties is not itself a risk.",
                 "materiality": "NON_MATERIAL",
@@ -186,6 +188,8 @@ def finding_draft(
         "related_criterion_ids": criterion_ids,
         "category": "legal and commercial risks",
         "finding_type": finding_type,
+        "semantic_support_verdict": "UNSUPPORTED" if not evidence_refs or finding_type == "UNVERIFIED" else "SUPPORTED",
+        "semantic_support_reason": description,
         "title": title,
         "description": description,
         "proposed_severity": severity,
@@ -381,3 +385,21 @@ class FakeReviewModel:
         if not self.turns:
             raise RuntimeError("no scripted review turn")
         return self.turns.pop(0)
+
+
+def batch_repair_payloads(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Prepare provider responses exercising the bounded repair contract."""
+    from contract_analysis.graph.routing import CRITERION_BATCH_SIZE
+    from copy import deepcopy
+    rows = sorted([*payload.get("missing_criterion_assessments", []),
+                   *payload.get("corrected_criterion_assessments", [])], key=lambda row: row["criterion_id"])
+    result = []
+    for start in range(0, len(rows), CRITERION_BATCH_SIZE):
+        subset = rows[start:start + CRITERION_BATCH_SIZE]
+        ids = {row["criterion_id"] for row in subset}
+        batch = deepcopy(payload)
+        batch["missing_criterion_assessments"] = [row for row in payload.get("missing_criterion_assessments", []) if row["criterion_id"] in ids]
+        batch["corrected_criterion_assessments"] = [row for row in payload.get("corrected_criterion_assessments", []) if row["criterion_id"] in ids]
+        batch["corrected_findings"] = [finding for finding in payload.get("corrected_findings", []) if ids.intersection(finding["related_criterion_ids"])]
+        result.append(batch)
+    return result

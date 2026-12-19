@@ -32,6 +32,7 @@ from contract_analysis.core.models import (
     SharedEvidenceEntry,
     ToolCall,
     VerificationResult,
+    Verdict,
 )
 
 _FORBID = ConfigDict(extra="forbid")
@@ -175,6 +176,8 @@ class FindingDraft(BaseModel):
     missing_information: list[str] = Field(default_factory=list)
     suggested_resolution: str = ""
     why_additional: str = ""
+    semantic_support_verdict: Verdict | None = None
+    semantic_support_reason: str = ""
 
     @model_validator(mode="after")
     def required_justifications(self) -> FindingDraft:

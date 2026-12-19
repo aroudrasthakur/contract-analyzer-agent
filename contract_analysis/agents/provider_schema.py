@@ -19,7 +19,7 @@ RESPONSE_MODELS = {
     for model in (ReviewResponse, TargetedReviewResponse, InvestigationResponse)
 }
 
-WIRE_SCHEMA_VERSION = "strict-review-wire-1"
+WIRE_SCHEMA_VERSION = "strict-review-wire-2"
 
 
 def _nullable(schema: dict[str, Any]) -> dict[str, Any]:

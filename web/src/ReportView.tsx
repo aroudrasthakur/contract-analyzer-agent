@@ -22,7 +22,7 @@ export default function ReportView({
         <button type="button" className="btn" onClick={onDownloadJson}>
           Download JSON report
         </button>
-        <button type="button" className="btn" onClick={onDownloadText}>
+        <button type="button" className="btn" onClick={onDownloadText} disabled={!text}>
           Download readable report
         </button>
       </div>

@@ -88,7 +88,7 @@ function RuleRows({
     <>
       <tr>
         <td className="tabular">
-          <button type="button" className="linkish" onClick={onToggle}>
+          <button type="button" className="linkish" aria-expanded={open} onClick={onToggle}>
             {ruleId}
           </button>
         </td>

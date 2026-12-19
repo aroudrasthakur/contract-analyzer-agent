@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { categoryLabel } from "./format";
 import type { Finding } from "./types";
 
@@ -15,18 +15,23 @@ const CATEGORIES = [
 interface Props {
   findings: Finding[];
   onOpenPage: (page: number) => void;
+  initialOpenId?: string | null;
+  running?: boolean;
 }
 
-export default function FindingsPanel({ findings, onOpenPage }: Props) {
+export default function FindingsPanel({ findings, onOpenPage, initialOpenId = null, running = false }: Props) {
   const [category, setCategory] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [verification, setVerification] = useState("all");
   const [unresolvedOnly, setUnresolvedOnly] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(initialOpenId);
+  useEffect(() => {
+    if (initialOpenId) document.getElementById(`finding-${initialOpenId}`)?.scrollIntoView({ block: "nearest" });
+  }, [initialOpenId]);
 
   const visible = useMemo(() => {
     return findings.filter((finding) => {
-      if (category !== "all" && finding.category !== category) return false;
+      if (category !== "all" && finding.category?.toLowerCase() !== category) return false;
       if (severity !== "all" && finding.severity !== severity) return false;
       if (verification !== "all" && (finding.verification_status || "UNCHECKED") !== verification) {
         return false;
@@ -45,19 +50,13 @@ export default function FindingsPanel({ findings, onOpenPage }: Props) {
 
   return (
     <>
-      <div className="filters" role="toolbar" aria-label="Finding filters">
-        {CATEGORIES.map(([id, label]) => (
-          <button
-            key={id}
-            className={category === id ? "active" : ""}
-            onClick={() => setCategory(id)}
-            type="button"
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="filters">
+      <div className="filters" aria-label="Finding filters">
+        <label className="meta">
+          Category
+          <select aria-label="Category" value={category} onChange={(event) => setCategory(event.target.value)}>
+            {CATEGORIES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
         <label className="meta">
           Severity{" "}
           <select value={severity} onChange={(event) => setSeverity(event.target.value)}>
@@ -90,7 +89,7 @@ export default function FindingsPanel({ findings, onOpenPage }: Props) {
       </div>
       {visible.length === 0 ? (
         <p className="muted" style={{ padding: "16px" }}>
-          No findings match the selected filter.
+          {findings.length ? "No findings match the selected filters." : running ? "Findings will appear as the review progresses." : "No findings recorded."}
         </p>
       ) : (
         <ul className="finding-list">
@@ -99,14 +98,14 @@ export default function FindingsPanel({ findings, onOpenPage }: Props) {
             const section = finding.evidence[0]?.section_id;
             const open = openId === finding.finding_id;
             return (
-              <li key={finding.finding_id}>
+              <li key={finding.finding_id} id={`finding-${finding.finding_id}`}>
                 <button
                   type="button"
                   className="finding-row"
                   onClick={() => setOpenId(open ? null : finding.finding_id)}
                   aria-expanded={open}
                 >
-                  <p className="finding-title">{finding.title}</p>
+                  <p className="finding-title">{finding.title}<span className="finding-chevron" aria-hidden="true">{open ? "−" : "+"}</span></p>
                   <div className="finding-meta">
                     <span>{categoryLabel(finding.category)}</span>
                     <span className={`status-${finding.status}`}>{finding.status.replaceAll("_", " ")}</span>

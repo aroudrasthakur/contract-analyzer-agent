@@ -10,7 +10,8 @@ import {
 } from "./api";
 import CoverageView from "./CoverageView";
 import FindingsPanel from "./FindingsPanel";
-import { phaseLabel, statusLabel } from "./format";
+import { displayStatus, phaseLabel } from "./format";
+import StatusLabel from "./StatusLabel";
 import HumanReview from "./HumanReview";
 import MetricsDrawer from "./MetricsDrawer";
 import PdfViewer from "./PdfViewer";
@@ -40,6 +41,8 @@ export default function AnalysisPage() {
   const [metrics, setMetrics] = useState<MetricsPayload | null>(null);
   const [metricsOpen, setMetricsOpen] = useState(false);
   const drag = useRef(false);
+  const shell = useRef<HTMLDivElement>(null);
+  const [requestedFinding, setRequestedFinding] = useState<string | null>(null);
   const [wide, setWide] = useState(() => window.innerWidth > 980);
 
   useEffect(() => {
@@ -52,6 +55,7 @@ export default function AnalysisPage() {
     const next = await getAnalysis(analysisId);
     setState(next);
     setOffline(false);
+    setError(null);
     if (next.final_report) {
       try {
         const payload = await getReport(analysisId);
@@ -62,10 +66,6 @@ export default function AnalysisPage() {
       } catch {
         /* report may still be assembling */
       }
-    }
-    if (next.run_status === "AWAITING_HUMAN") {
-      setView("review");
-      setMobile("review");
     }
   }, [analysisId]);
 
@@ -81,14 +81,14 @@ export default function AnalysisPage() {
         setState((current) => ({
           ...(current || snapshot),
           ...snapshot,
-          findings: snapshot.findings?.length ? snapshot.findings : current?.findings || [],
+          findings: snapshot.findings ?? current?.findings ?? [],
           document_available: snapshot.document_available ?? current?.document_available,
           upload: snapshot.upload ?? current?.upload,
         }));
         setOffline(false);
       },
       () => {
-        void refresh();
+        void refresh().catch(() => setOffline(true));
       },
       () => setOffline(true),
     );
@@ -105,7 +105,9 @@ export default function AnalysisPage() {
   useEffect(() => {
     const move = (event: PointerEvent) => {
       if (!drag.current) return;
-      const ratio = (event.clientX / window.innerWidth) * 100;
+      const bounds = shell.current?.getBoundingClientRect();
+      if (!bounds) return;
+      const ratio = ((event.clientX - bounds.left) / bounds.width) * 100;
       setSplit(Math.min(72, Math.max(38, ratio)));
     };
     const up = () => {
@@ -119,6 +121,13 @@ export default function AnalysisPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (state?.run_status === "AWAITING_HUMAN") {
+      setView("review");
+      setMobile("findings");
+    }
+  }, [state?.run_status]);
+
   const concerns = useMemo(
     () =>
       (state?.findings || []).filter((finding) =>
@@ -129,6 +138,7 @@ export default function AnalysisPage() {
   const unresolved = (state?.pending_review_items || []).length;
   const running = state?.run_status === "IN_PROGRESS" || !state?.run_status;
   const filename = state?.upload?.filename || state?.document?.filename || "Contract";
+  const status = displayStatus(state?.run_status, (state?.final_report as { overall_analysis_status?: string } | null)?.overall_analysis_status);
   const warnings = state?.document?.pages.filter((item) => item.extraction_status !== "COMPLETE") || [];
 
   const openPage = (next: number) => {
@@ -168,9 +178,10 @@ export default function AnalysisPage() {
   return (
     <div
       className="review-shell"
+      ref={shell}
       style={
         wide
-          ? { gridTemplateColumns: `minmax(0, ${split}%) 6px minmax(280px, ${100 - split}%)` }
+          ? { gridTemplateColumns: `minmax(0, ${split}fr) 6px minmax(0, ${100 - split}fr)` }
           : undefined
       }
     >
@@ -178,10 +189,10 @@ export default function AnalysisPage() {
         <button type="button" className={mobile === "document" ? "active" : ""} onClick={() => setMobile("document")}>
           Document
         </button>
-        <button type="button" className={mobile === "findings" ? "active" : ""} onClick={() => setMobile("findings")}>
+        <button type="button" className={mobile !== "document" && view !== "review" ? "active" : ""} onClick={() => { setMobile("findings"); setView("findings"); }}>
           Findings
         </button>
-        <button type="button" className={mobile === "review" ? "active" : ""} onClick={() => { setMobile("review"); setView("review"); }}>
+        <button type="button" className={mobile !== "document" && view === "review" ? "active" : ""} onClick={() => { setMobile("review"); setView("review"); }}>
           Human review
         </button>
       </div>
@@ -252,7 +263,16 @@ export default function AnalysisPage() {
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize review panels"
+        aria-valuemin={38}
+        aria-valuemax={72}
+        aria-valuenow={Math.round(split)}
         tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            setSplit((value) => Math.min(72, Math.max(38, value + (event.key === "ArrowLeft" ? -2 : 2))));
+          }
+        }}
         onPointerDown={() => {
           drag.current = true;
         }}
@@ -260,13 +280,11 @@ export default function AnalysisPage() {
       <section className={`findings-pane ${mobile === "document" ? "hidden-mobile" : ""}`}>
         <div className="review-header">
           <h1 className="contract-title">{filename}</h1>
-          <p className="meta">
-            {statusLabel(state.final_report ? String((state.final_report as { overall_analysis_status?: string }).overall_analysis_status || state.run_status) : state.run_status)}
-            {" · "}
-            <span className="tabular">{concerns}</span> concerns
-            {" · "}
-            <span className="tabular">{unresolved}</span> unresolved
-          </p>
+          <div className="review-summary">
+            <StatusLabel status={status} />
+            <span><strong className="tabular">{concerns}</strong> concerns</span>
+            <span><strong className="tabular">{unresolved}</strong> awaiting review</span>
+          </div>
           <div className="row">
             {report ? (
               <button type="button" className="btn" onClick={() => setView("report")}>
@@ -291,13 +309,13 @@ export default function AnalysisPage() {
         {offline ? <p className="warning" style={{ padding: "8px 16px" }}>Connection interrupted. Retrying from persisted state.</p> : null}
         {state.errors?.length ? <p className="error" style={{ padding: "8px 16px" }}>{state.errors.join(" ")}</p> : null}
         {running ? (
-          <div style={{ padding: "12px 16px" }}>
+          <div className="activity-panel" role="status">
             <div className="row">
               <span className="spinner" aria-hidden="true" />
               <strong>{phaseLabel(state.phase)}</strong>
             </div>
-            <ol className="activity">
-              {activity.map((item, index) => (
+            <ol className="activity" aria-label="Recent activity">
+              {activity.slice(-8).map((item, index) => (
                 <li key={`${item.timestamp}-${index}`}>{item.message}</li>
               ))}
             </ol>
@@ -305,17 +323,17 @@ export default function AnalysisPage() {
         ) : null}
         <div className="tabs">
           {(["findings", "coverage", "review", "report"] as View[]).map((item) => (
-            <button key={item} type="button" className={view === item ? "active" : ""} onClick={() => setView(item)}>
+            <button key={item} type="button" className={view === item ? "active" : ""} aria-pressed={view === item} onClick={() => { setView(item); setRequestedFinding(null); }}>
               {item === "review" ? "Human review" : item === "coverage" ? "Rule coverage" : item[0].toUpperCase() + item.slice(1)}
             </button>
           ))}
         </div>
         <div className="pane-scroll">
-          {view === "findings" ? <FindingsPanel findings={state.findings || []} onOpenPage={openPage} /> : null}
+          {view === "findings" ? <FindingsPanel key={requestedFinding || "all"} findings={state.findings || []} initialOpenId={requestedFinding} running={running} onOpenPage={openPage} /> : null}
           {view === "coverage" ? (
             <CoverageView
               state={state}
-              onOpenFinding={() => setView("findings")}
+              onOpenFinding={(id) => { setRequestedFinding(id); setView("findings"); }}
             />
           ) : null}
           {view === "review" ? (
@@ -325,7 +343,7 @@ export default function AnalysisPage() {
               decisions={state.human_decisions || []}
               onOpenPage={openPage}
               onSubmitted={() => {
-                void refresh();
+                void refresh().catch(() => setOffline(true));
               }}
             />
           ) : null}
@@ -336,7 +354,7 @@ export default function AnalysisPage() {
                 text={reportText}
                 onOpenPage={openPage}
                 onDownloadJson={() => download(`${analysisId}.json`, JSON.stringify(reportJson, null, 2), "application/json")}
-                onDownloadText={() => download(`${analysisId}.txt`, reportText || "", "text/plain")}
+                onDownloadText={() => { if (reportText) download(`${analysisId}.txt`, reportText, "text/plain"); }}
               />
             ) : (
               <p className="muted" style={{ padding: 16 }}>

@@ -58,6 +58,9 @@ export interface Finding {
   human_resolution?: string;
   confidence?: string;
   category?: string;
+  finding_source?: "RULEBOOK" | "OPEN_ENDED" | "BOTH" | string;
+  materiality?: string;
+  related_criterion_ids?: string[];
   revision?: number;
   calculation_records?: Array<{
     operation: string;
@@ -87,6 +90,15 @@ export interface RuleOutcome {
   classification: FindingStatus;
   finding_ids: string[];
   notes?: string;
+}
+
+export interface CriterionCoverageEntry {
+  rule_id: string;
+  criterion_id: string;
+  coverage_state: string;
+  proposed_outcome?: string | null;
+  applicability?: string | null;
+  assessment_status?: string | null;
 }
 
 export interface DocumentPage {
@@ -159,6 +171,9 @@ export interface AnalysisState {
   rule_applicability?: Record<string, RuleAssignment> | RuleAssignment[];
   rule_outcomes?: Record<string, RuleOutcome> | RuleOutcome[];
   review_rules?: ReviewRule[];
+  criterion_coverage?: Record<string, CriterionCoverageEntry> | CriterionCoverageEntry[];
+  open_ended_review_status?: string;
+  cache_status?: string;
   findings: Finding[];
   pending_review_items?: HumanReviewPackage[];
   human_review_items?: HumanReviewPackage[];
@@ -212,6 +227,13 @@ export interface ReportView {
     lifecycle_findings: Finding[];
     completeness_findings: Finding[];
     unresolved_findings: Finding[];
+    open_ended_findings?: Finding[];
+    criterion_coverage?: CriterionCoverageEntry[];
+    identified_risk_count?: number;
+    unresolved_ambiguity?: boolean;
+    incomplete_coverage?: boolean;
+    unverified_evidence?: boolean;
+    cache_status?: string;
     human_decisions: HumanDecision[];
     extraction_warnings: string[];
     execution_metrics: Record<string, unknown>;

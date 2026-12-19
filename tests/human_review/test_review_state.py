@@ -8,6 +8,7 @@ from contract_analysis.core.models import (
     DecisionType,
     FindingStatus,
     HumanResolutionStatus,
+    Materiality,
     Severity,
 )
 from contract_analysis.human_review import (
@@ -98,6 +99,7 @@ def test_minor_ambiguity_is_not_escalated() -> None:
         reasoning="The wording is general but consequences are minor.",
         alternatives=["Read as a market standard."],
         consequences="",
+        materiality=Materiality.NON_MATERIAL,
     )
     state["findings"] = {"f_minor": record_for(minor)}
     assert prepare_review_items(state) == []

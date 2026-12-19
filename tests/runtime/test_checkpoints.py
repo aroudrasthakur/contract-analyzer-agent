@@ -67,6 +67,18 @@ def test_checkpoint_serializer_allowlist_covers_document(sample_document) -> Non
     allowed = serializer._allowed_msgpack_modules
     assert allowed is not None
     assert ("contract_analysis.core.models", "Document") in allowed
+    for name in (
+        "CoverageState",
+        "Applicability",
+        "AssessmentStatus",
+        "CriterionCoverageEntry",
+        "RoutingAction",
+        "RoutingDecision",
+        "EscalationDecision",
+        "OverallStatus",
+        "FindingStatus",
+    ):
+        assert ("contract_analysis.core.models", name) in allowed
     payload = serializer.dumps_typed(initial_review_state(sample_document))
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
@@ -77,7 +89,7 @@ def test_review_checkpoint_path_uses_v2_sqlite(settings) -> None:
     v2 = review_checkpoint_path(settings.contract_analysis_db_path)
     assert v2 != settings.contract_analysis_db_path
     assert v2.name.endswith(".v2.sqlite")
-    assert REVIEW_CHECKPOINT_NAMESPACE == "architecture_v2"
+    assert REVIEW_CHECKPOINT_NAMESPACE == "architecture_v3"
 
 
 @pytest.mark.asyncio
@@ -95,4 +107,4 @@ def test_checkpoint_serializer_round_trips_review_state(sample_document) -> None
     payload = serializer.dumps_typed(state)
     restored = serializer.loads_typed(payload)
     assert restored["analysis_id"] == "review-checkpoint"
-    assert restored["architecture_version"] == "2"
+    assert restored["architecture_version"] == "3"

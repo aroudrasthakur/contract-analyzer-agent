@@ -12,6 +12,7 @@ from langgraph.types import interrupt
 from contract_analysis.agents.feedback import StructuredReviewFeedback
 from contract_analysis.agents.review_context import seed_review_messages
 from contract_analysis.agents.review_schemas import ReviewTurnKind
+from contract_analysis.core.fingerprint import build_analysis_fingerprint
 from contract_analysis.core.ids import stable_id
 from contract_analysis.core.interfaces import UnsupportedContractError
 from contract_analysis.core.models import (
@@ -30,12 +31,18 @@ from contract_analysis.core.models import (
     IssueType,
     OverallStatus,
     Page,
+    RoutingAction,
     ValidationIssue,
     Verdict,
 )
 from contract_analysis.core.state import ReviewState, initial_review_state, new_analysis_id
-from contract_analysis.graph.routing import CORRECTABLE_ISSUE_TYPES, HUMAN_ISSUE_TYPES
+from contract_analysis.graph.merge import merge_materialized_review
+from contract_analysis.graph.routing import choose_route, schema_for_action
 from contract_analysis.graph.tracing import instrumentation_from_config
+from contract_analysis.rules.loader import load_operational_rulebook, operational_rules_for_reviewer
+from contract_analysis.tools.review import review_tool_schemas
+from contract_analysis.validation.criterion_coverage import initialize_criterion_coverage
+from contract_analysis.validation.escalation import evaluate_escalation
 from contract_analysis.human_review.decisions import (
     HumanDecisionValidationError,
     apply_human_decisions,
@@ -52,7 +59,13 @@ from contract_analysis.ingestion.parse_pdf import (
 from contract_analysis.observability.errors import is_graph_interrupt
 from contract_analysis.reporting.report import build_report
 from contract_analysis.reporting.risks import aggregate_risks
-from contract_analysis.rules.loader import load_operational_rulebook
+from contract_analysis.runtime.analysis_cache import (
+    ValidatedAnalysisCache,
+    cache_eligible,
+    deserialize_autonomous_state,
+    revalidate_cached_state,
+    serialize_autonomous_state,
+)
 from contract_analysis.rules.source import BundledRulebookSource
 from contract_analysis.tools.calculator import Calculator, CalculatorError
 from contract_analysis.validation.citations import validate_review_citations
@@ -169,7 +182,13 @@ def _rule_id_issues(state: ReviewState, findings: list[Finding]) -> list[Validat
     issues: list[ValidationIssue] = []
     for finding in findings:
         ids = [finding.rule_id, *finding.rule_ids]
-        unknown = [rid for rid in ids if rid and rid not in known]
+        unknown = [
+            rid
+            for rid in ids
+            if rid and rid not in known and not (
+                finding.finding_source.value in {"OPEN_ENDED", "BOTH"} and rid == "OPEN"
+            )
+        ]
         if unknown:
             issues.append(
                 ValidationIssue(
@@ -278,20 +297,26 @@ def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
     return issues
 
 
-def _choose_validate_route(state: ReviewState, issues: list[ValidationIssue]) -> str:
-    if any(issue.issue_type in CORRECTABLE_ISSUE_TYPES and not issue.requires_human_review for issue in issues):
+def _route_name(action: RoutingAction) -> str:
+    if action in {RoutingAction.REPAIR_RESPONSE, RoutingAction.INVESTIGATE_TARGETED}:
         return "review_agent"
-    ctx = state.get("observability_context") or {}
-    if ctx.get("needs_additional_investigation") or ctx.get("coverage_gaps"):
-        return "review_agent"
-    pending = pending_review_items(state)
-    if pending or ctx.get("needs_human_judgment") or any(
-        issue.requires_human_review or issue.issue_type in HUMAN_ISSUE_TYPES for issue in issues
-    ):
+    if action == RoutingAction.REQUEST_HUMAN_REVIEW:
         return "prepare_human_review"
-    if ctx.get("review_complete") or not issues:
+    if action == RoutingAction.FAIL_ANALYSIS:
         return "generate_report"
-    return "review_agent"
+    return "generate_report"
+
+
+def _ctx_schema(state: ReviewState) -> str:
+    return str((state.get("observability_context") or {}).get("response_schema") or "ReviewResponse")
+
+
+def _record_routing(instrument: Any, decision: Any) -> None:
+    if instrument is None:
+        return
+    recorder = getattr(instrument, "record_routing_decision", None)
+    if callable(recorder):
+        recorder(decision)
 
 
 async def parse_document_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:
@@ -342,6 +367,8 @@ async def parse_document_node(state: ReviewState, config: RunnableConfig) -> dic
         _cfg(config)["document_metadata"] = metadata
         return {
             **seeded,
+            "force_fresh": bool(state.get("force_fresh")),
+            "cache_status": "fresh",
             "phase": AnalysisPhase.PARSE_DOCUMENT,
             "run_status": AnalysisRunStatus.IN_PROGRESS,
             "observability_context": _persist_obs(
@@ -425,6 +452,18 @@ async def initialize_review_node(state: ReviewState, config: RunnableConfig) -> 
             }
 
         metadata = _cfg(config).get("document_metadata") or pdf_metadata_for(document.document_id)
+        coverage = initialize_criterion_coverage()
+        fingerprint = build_analysis_fingerprint(
+            document=document,
+            rulebook_payload=operational_rules_for_reviewer(),
+            policies=policies,
+            model_id=str(model_name),
+            model_parameters={"temperature": 0},
+            prompt_text="reviewer-system-v3",
+            tool_definitions=review_tool_schemas(),
+        )
+        working["criterion_coverage"] = coverage
+        working["analysis_fingerprint"] = fingerprint.fingerprint
         messages = list(state.get("messages") or [])
         if not messages:
             messages = seed_review_messages(working, document_metadata=metadata)
@@ -449,7 +488,15 @@ async def initialize_review_node(state: ReviewState, config: RunnableConfig) -> 
             "run_status": AnalysisRunStatus.IN_PROGRESS,
             "recursion_limit": recursion_limit,
             "execution_metrics": _metrics(working, config),
-            "observability_context": _persist_obs(working, config),
+            "criterion_coverage": coverage,
+            "analysis_fingerprint": fingerprint.fingerprint,
+            "autonomous_model_calls": int(state.get("autonomous_model_calls") or 0),
+            "targeted_rounds": int(state.get("targeted_rounds") or 0),
+            "observability_context": _persist_obs(
+                working,
+                config,
+                extra={"response_schema": "ReviewResponse", "request_purpose": "initial_review"},
+            ),
         }
 
 
@@ -475,24 +522,25 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
             agent = ReviewAgent(model, model_name=model_name, instrumentation=instrument)
         metadata = _cfg(config).get("document_metadata")
         result = await agent.invoke(state, document_metadata=metadata, iteration=iteration)
+        calls = int(state.get("autonomous_model_calls") or 0) + 1
+        materialized = dict((result.extra or {}).get("materialized") or {})
+        validation_errors = list((result.extra or {}).get("validation_errors") or [])
 
         updates: dict[str, Any] = {
             "messages": result.messages,
             "phase": AnalysisPhase.REVIEW_AGENT,
             "pending_tool_calls": list(result.pending_tool_calls or result.tool_calls),
             "execution_metrics": result.execution_metrics or _metrics(state, config),
+            "autonomous_model_calls": calls,
             "observability_context": _persist_obs(
                 state,
                 config,
                 extra={
                     "last_review_kind": result.kind.value,
-                    "needs_additional_investigation": result.needs_additional_investigation,
-                    "needs_human_judgment": result.needs_human_judgment,
-                    "review_complete": result.review_complete,
+                    "request_purpose": result.request_purpose,
+                    "response_schema": result.response_schema,
                     "coverage_gaps": list(result.coverage_gaps),
-                    "human_review_questions": list(result.human_review_questions),
-                    "investigation_finding_ids": list(result.investigation_finding_ids),
-                    "human_review_finding_ids": list(result.human_review_finding_ids),
+                    "validation_errors": validation_errors,
                 },
             ),
         }
@@ -515,18 +563,22 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
             updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
             return updates
 
-        findings = _preserve_human_resolution(state, list(result.findings))
-        updates["findings"] = findings
+        initial = result.response_schema == "ReviewResponse"
+        materialized["findings"] = list(result.findings)
         if result.classification is not None:
-            updates["classification"] = result.classification
+            materialized["classification"] = result.classification
         if result.rule_applicability:
-            updates["rule_applicability"] = {item.rule_id: item for item in result.rule_applicability}
+            materialized["rule_applicability"] = list(result.rule_applicability)
         if result.rule_outcomes:
-            updates["rule_outcomes"] = {item.rule_id: item for item in result.rule_outcomes}
+            materialized["rule_outcomes"] = list(result.rule_outcomes)
         if result.verification_results:
-            updates["verification_results"] = {
-                item.finding_id: item for item in result.verification_results
-            }
+            materialized["verification_results"] = list(result.verification_results)
+        merged = merge_materialized_review(state, materialized, initial=initial)
+        if merged.get("findings"):
+            merged["findings"] = _preserve_human_resolution(state, list(merged["findings"]))
+        updates.update(merged)
+        if result.classification is not None and initial:
+            updates["classification"] = result.classification
         updates["validation_feedback"] = ""
         updates["pending_tool_calls"] = []
         updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
@@ -541,7 +593,9 @@ async def execute_tools_node(state: ReviewState, config: RunnableConfig) -> dict
         from contract_analysis.tools.executor import ReviewToolExecutor
 
         executor = ReviewToolExecutor(instrumentation=instrument)
-    pending = list(state.get("pending_tool_calls") or [])
+    from contract_analysis.graph.routing import authorized_tool_calls
+
+    pending = authorized_tool_calls(state)
     existing = dict(state.get("tool_results") or {})
     span_cm = (
         instrument.node(operation="execute_tools") if instrument is not None else _null_cm()
@@ -553,13 +607,13 @@ async def execute_tools_node(state: ReviewState, config: RunnableConfig) -> dict
                 continue
             result = await executor.execute(call, state)
             results[result.tool_call_id] = result
-        return {
-            "tool_results": results,
-            "pending_tool_calls": [],
-            "phase": AnalysisPhase.EXECUTE_TOOLS,
-            "execution_metrics": _metrics(state, config),
-            "observability_context": _persist_obs(state, config),
-        }
+    return {
+        "tool_results": results,
+        "pending_tool_calls": [],
+        "phase": AnalysisPhase.EXECUTE_TOOLS,
+        "execution_metrics": _metrics(state, config),
+        "observability_context": _persist_obs(state, config),
+    }
 
 
 async def validate_review_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:
@@ -583,7 +637,11 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             citation_issues = validate_review_citations(state)
             coverage_issues = validate_rule_coverage(state)
 
-        findings = [record.current for record in (state.get("findings") or {}).values()]
+        findings = [
+            record.current
+            for record in (state.get("findings") or {}).values()
+            if not record.current.retracted
+        ]
         extra = [
             *_rule_id_issues(state, findings),
             *_calculation_issues(findings),
@@ -614,13 +672,35 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         )
         working: ReviewState = dict(state)  # type: ignore[assignment]
         working["validation_issues"] = {issue.issue_id: issue for issue in issues}
-        route = _choose_validate_route(working, issues)
-        feedback = _FEEDBACK.feedback_for_issues(issues) if route == "review_agent" else ""
+        decision = choose_route(working)
+        _record_routing(instrument, decision)
+        route = _route_name(decision.action)
+        targeted_rounds = int(state.get("targeted_rounds") or 0)
+        if decision.action in {RoutingAction.REPAIR_RESPONSE, RoutingAction.INVESTIGATE_TARGETED}:
+            targeted_rounds += 1
+        schema = schema_for_action(decision.action)
+        if decision.action == RoutingAction.REPAIR_RESPONSE and not (
+            state.get("criterion_assessments") or state.get("classification")
+        ):
+            schema = "ReviewResponse"
+        working["routing_decision"] = decision
+        working["targeted_rounds"] = targeted_rounds
+        cache_updates = _commit_validated_cache(working, config, route)
+        if cache_updates:
+            working.update(cache_updates)
+        feedback = (
+            _FEEDBACK.feedback_for_route(working, issues) if route == "review_agent" else ""
+        )
         run_status = AnalysisRunStatus.IN_PROGRESS
         if route == "prepare_human_review":
             run_status = AnalysisRunStatus.AWAITING_HUMAN
         elif route == "generate_report":
-            run_status = AnalysisRunStatus.COMPLETE
+            if decision.action == RoutingAction.FAIL_ANALYSIS:
+                run_status = AnalysisRunStatus.FAILED
+            elif "INCOMPLETE_RECORDED" in decision.reason_codes:
+                run_status = AnalysisRunStatus.INCOMPLETE
+            else:
+                run_status = AnalysisRunStatus.COMPLETE
         metrics = _metrics(state, config)
         if instrument is not None:
             metrics = instrument.core_metrics().model_copy(
@@ -629,23 +709,39 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         else:
             metrics = metrics.model_copy(update={"validation_passes": metrics.validation_passes + 1})
         _ = compute_coverage_metrics(working)
-        return {
+        escalation = evaluate_escalation(working)
+        updates = {
             "validation_issues": merged,
             "validation_feedback": feedback,
             "phase": AnalysisPhase.VALIDATE_REVIEW,
             "run_status": run_status,
             "execution_metrics": metrics,
+            "routing_decision": decision,
+            "escalation_decision": escalation,
+            "targeted_rounds": targeted_rounds,
+            "repair_history": list(decision.repair_history),
+            "cache_status": working.get("cache_status") or state.get("cache_status") or "fresh",
             "observability_context": _persist_obs(
                 working,
                 config,
                 extra={
                     "validate_route": route,
+                    "routing_action": decision.action.value,
+                    "routing_reason_codes": list(decision.reason_codes),
+                    "response_schema": schema if route == "review_agent" else _ctx_schema(state),
                     "affected_finding_ids": sorted(
                         {issue.finding_id for issue in issues if issue.finding_id}
                     ),
+                    "targeted_criterion_ids": list(decision.targeted_criterion_ids),
+                    "cache_status": working.get("cache_status") or "fresh",
                 },
             ),
         }
+        if cache_updates:
+            updates.update(cache_updates)
+            updates["validation_issues"] = working.get("validation_issues") or merged
+            updates["escalation_decision"] = evaluate_escalation(working)
+        return updates
 
 
 async def prepare_human_review_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:
@@ -824,8 +920,7 @@ async def record_human_decisions_node(state: ReviewState, config: RunnableConfig
 
         applied_decisions = list(applied.get("applied") or [])
         requires_reassessment = any(
-            decision.decision_type
-            in {DecisionType.ACCEPT_INTERPRETATION, DecisionType.PROVIDE_INTERPRETATION}
+            decision.decision_type == DecisionType.PROVIDE_INTERPRETATION
             for decision in applied_decisions
         )
         working: ReviewState = dict(state)  # type: ignore[assignment]
@@ -839,7 +934,7 @@ async def record_human_decisions_node(state: ReviewState, config: RunnableConfig
             human_route = "prepare_human_review"
             run_status = AnalysisRunStatus.AWAITING_HUMAN
         else:
-            human_route = "generate_report"
+            human_route = "validate_review"
             run_status = AnalysisRunStatus.IN_PROGRESS
         if instrument is not None:
             instrument.record_human_wait_from_context(ctx)
@@ -857,6 +952,9 @@ async def record_human_decisions_node(state: ReviewState, config: RunnableConfig
                     "invalid_human_decision": False,
                     "human_requires_reassessment": requires_reassessment,
                     "human_route": human_route,
+                    "response_schema": (
+                        "InvestigationResponse" if requires_reassessment else _ctx_schema(working)
+                    ),
                     "pending_human_resume": None,
                     "pending_review_ids": [item.review_id for item in still_pending],
                 },
@@ -916,19 +1014,17 @@ async def generate_report_node(state: ReviewState, config: RunnableConfig) -> di
                     )
                 elif working.get("run_status") == AnalysisRunStatus.INCOMPLETE:
                     report = report.model_copy(
-                        update={"overall_analysis_status": OverallStatus.PARTIAL}
+                        update={"overall_analysis_status": OverallStatus.INCOMPLETE}
                     )
         except Exception:
             report = _failed_report(working, config)
         final_status = working.get("run_status") or AnalysisRunStatus.COMPLETE
         if report.overall_analysis_status == OverallStatus.FAILED:
             final_status = AnalysisRunStatus.FAILED
+        elif report.overall_analysis_status == OverallStatus.INCOMPLETE:
+            final_status = AnalysisRunStatus.INCOMPLETE
         elif report.overall_analysis_status == OverallStatus.PARTIAL:
-            final_status = (
-                AnalysisRunStatus.INCOMPLETE
-                if working.get("run_status") == AnalysisRunStatus.INCOMPLETE
-                else AnalysisRunStatus.COMPLETE
-            )
+            final_status = AnalysisRunStatus.INCOMPLETE
         elif final_status == AnalysisRunStatus.IN_PROGRESS:
             final_status = AnalysisRunStatus.COMPLETE
         metrics = _metrics(working, config)
@@ -951,6 +1047,148 @@ async def generate_report_node(state: ReviewState, config: RunnableConfig) -> di
             "observability_context": obs,
             "recursion_limit": _recursion_limit(working, config),
         }
+
+
+def _cache_settings(config: RunnableConfig):
+    adapter = _adapter(config)
+    return getattr(adapter, "settings", None)
+
+
+def _record_cache(config: RunnableConfig, event: str, metadata: dict[str, Any] | None = None) -> None:
+    instrument = _instrument(config)
+    if instrument is None:
+        return
+    try:
+        instrument.record_cache_event(event, metadata)
+    except Exception:
+        return
+
+
+async def lookup_validated_cache_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:
+    fingerprint = str(state.get("analysis_fingerprint") or "")
+    if state.get("force_fresh"):
+        _record_cache(config, "bypass", {"reason": "force_fresh"})
+        return {
+            "cache_status": "fresh",
+            "phase": AnalysisPhase.LOOKUP_VALIDATED_CACHE,
+            "observability_context": _persist_obs(
+                state, config, extra={"cache_lookup": "bypass", "cache_status": "fresh"}
+            ),
+        }
+    settings = _cache_settings(config)
+    payload = None
+    if settings is not None and fingerprint:
+        try:
+            payload = ValidatedAnalysisCache(settings).lookup(fingerprint)
+        except Exception:
+            payload = None
+    status = "hit" if payload is not None else "miss"
+    _record_cache(config, status, {"fingerprint_present": bool(fingerprint)})
+    return {
+        "cache_status": status,
+        "phase": AnalysisPhase.LOOKUP_VALIDATED_CACHE,
+        "observability_context": _persist_obs(
+            state, config, extra={"cache_lookup": status, "cache_status": status}
+        ),
+    }
+
+
+async def load_validated_cache_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:
+    fingerprint = str(state.get("analysis_fingerprint") or "")
+    settings = _cache_settings(config)
+    miss = {
+        "cache_status": "miss",
+        "phase": AnalysisPhase.LOAD_VALIDATED_CACHE,
+        "observability_context": _persist_obs(
+            state, config, extra={"cache_lookup": "miss", "cache_status": "miss"}
+        ),
+    }
+    if settings is None or not fingerprint:
+        return miss
+    try:
+        cache = ValidatedAnalysisCache(settings)
+        payload = cache.lookup(fingerprint)
+        if payload is None:
+            return miss
+        restored = deserialize_autonomous_state(payload)
+        working: ReviewState = dict(state)  # type: ignore[assignment]
+        working.update(restored)
+        working["human_decisions"] = {}
+        working["human_review_items"] = {}
+        if not revalidate_cached_state(working):
+            cache.invalidate(fingerprint)
+            _record_cache(config, "invalid", {"reason": "revalidation_failed"})
+            return miss
+        escalation = evaluate_escalation(working)
+        route = "prepare_human_review" if escalation.required else "generate_report"
+        _record_cache(config, "replay", {"route": route})
+        return {
+            **restored,
+            "human_decisions": {},
+            "human_review_items": {},
+            "cache_status": "replay",
+            "phase": AnalysisPhase.LOAD_VALIDATED_CACHE,
+            "escalation_decision": escalation,
+            "observability_context": _persist_obs(
+                working,
+                config,
+                extra={
+                    "cache_lookup": "replay",
+                    "cache_status": "replay",
+                    "cache_route": route,
+                },
+            ),
+        }
+    except Exception:
+        _record_cache(config, "error", {"reason": "load_failed"})
+        return miss
+
+
+def _commit_validated_cache(
+    state: ReviewState,
+    config: RunnableConfig,
+    route: str,
+) -> dict[str, Any]:
+    if route not in {"prepare_human_review", "generate_report"}:
+        return {}
+    if state.get("force_fresh") or str(state.get("cache_status") or "") == "replay":
+        return {}
+    if not cache_eligible(state):
+        _record_cache(config, "skip_store", {"reason": "ineligible"})
+        return {}
+    settings = _cache_settings(config)
+    fingerprint = str(state.get("analysis_fingerprint") or "")
+    if settings is None or not fingerprint:
+        return {}
+    try:
+        cache = ValidatedAnalysisCache(settings)
+        payload = serialize_autonomous_state(state)
+        canonical, wrote = cache.commit_or_get(fingerprint, payload)
+        if wrote:
+            _record_cache(config, "store", {"wrote": True})
+            return {"cache_status": "fresh"}
+        restored = deserialize_autonomous_state(canonical)
+        working: ReviewState = dict(state)  # type: ignore[assignment]
+        working.update(restored)
+        working["human_decisions"] = {}
+        working["human_review_items"] = {}
+        if not revalidate_cached_state(working):
+            cache.invalidate(fingerprint)
+            canonical, wrote = cache.commit_or_get(fingerprint, payload)
+            if wrote:
+                _record_cache(config, "store", {"wrote": True, "replaced_invalid": True})
+                return {"cache_status": "fresh"}
+            restored = deserialize_autonomous_state(canonical)
+        _record_cache(config, "replay", {"reason": "concurrent_commit"})
+        return {
+            **restored,
+            "human_decisions": {},
+            "human_review_items": {},
+            "cache_status": "replay",
+        }
+    except Exception:
+        _record_cache(config, "error", {"reason": "store_failed"})
+        return {}
 
 
 class _null_cm:

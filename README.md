@@ -45,10 +45,15 @@ Open `http://127.0.0.1:5173`. The Vite dev server proxies `/api` to `http://127.
 .\.venv\Scripts\python -m contract_analysis analyze C:\path\to\contract.pdf --company-policy C:\path\to\policy.yaml
 .\.venv\Scripts\python -m contract_analysis analyze C:\path\to\contract.pdf --format json
 .\.venv\Scripts\python -m contract_analysis analyze C:\path\to\contract.pdf --non-interactive
+.\.venv\Scripts\python -m contract_analysis analyze C:\path\to\contract.pdf --force-fresh
 .\.venv\Scripts\python -m contract_analysis resume ANALYSIS_ID
 .\.venv\Scripts\python -m contract_analysis status ANALYSIS_ID
 .\.venv\Scripts\python -m contract_analysis metrics ANALYSIS_ID
+.\.venv\Scripts\python -m contract_analysis evaluate-baseline C:\path\to\contract.pdf
+.\.venv\Scripts\python -m contract_analysis evaluate C:\path\to\contract.pdf --runs 10
 ```
+
+Evaluation commands are user-initiated and may call the live model. The test suite does not run them.
 
 Pass `--analysis-id` to choose the identifier. The CLI does not overwrite an existing analysis.
 
@@ -56,7 +61,7 @@ Pass `--analysis-id` to choose the identifier. The CLI does not overwrite an exi
 
 The full extracted contract text is sent to the configured OpenAI model. Startup prints that notice on stderr. Optional LangSmith tracing is off unless `LANGSMITH_TRACING=true`. `CONTRACT_ANALYSIS_TRACE_CONTENT=true` also sends contract text to LangSmith and prints a warning.
 
-Runtime files (v2 checkpoints in `{stem}.v2.sqlite`, JSONL trace) go under `.runtime/` and are gitignored.
+Runtime files (v2 checkpoints in `{stem}.v2.sqlite`, validated-analysis cache in `validated_analyses.sqlite`, JSONL trace) go under `.runtime/` and are gitignored. `--force-fresh` skips cache reads and leaves the stored canonical result unchanged.
 
 ## What one run does
 
@@ -65,7 +70,7 @@ Runtime files (v2 checkpoints in `{stem}.v2.sqlite`, JSONL trace) go under `.run
 3. One review agent examines the full document against the 27-rule book and any supplied company policy. It may use the calculator, page lookup, and exact text lookup.
 4. Citation and coverage checks run in code. The same reviewer investigates remaining issues when needed.
 5. If a material ambiguity remains, the process stops for a human decision. Terminal `resume` or the web review form continues from the SQLite checkpoint.
-6. The report is printed as text or JSON, or shown in the web workspace. Status is `COMPLETE`, `COMPLETE_WITH_UNRESOLVED_ISSUES`, `PARTIAL`, or `FAILED`.
+6. The report is printed as text or JSON, or shown in the web workspace. Status is `COMPLETE`, `COMPLETE_WITH_UNRESOLVED_ISSUES`, `INCOMPLETE`, or `FAILED`.
 
 ## Tests
 

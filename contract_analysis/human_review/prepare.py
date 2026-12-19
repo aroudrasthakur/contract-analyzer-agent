@@ -603,20 +603,30 @@ def _decision_covers_same_issue(
 
 
 def _prepare_review_state_items(state: ReviewState) -> list[HumanReviewItem]:
+    from contract_analysis.validation.escalation import evaluate_escalation
+
     packages: list[ReviewPackage] = []
+    escalation = evaluate_escalation(state)
     findings = state.get("findings") or {}
-    for record in findings.values():
-        finding = record.current
-        if _finding_needs_human(state, finding):
-            packages.append(_package_from_finding(state, finding))
-
-    for issue in (state.get("validation_issues") or {}).values():
-        if _issue_needs_human(issue, state):
-            packages.append(_package_from_issue(state, issue))
-
-    extraction = _extraction_uncertainty(state)
-    if extraction is not None:
-        packages.append(extraction)
+    if escalation.required:
+        related = set(escalation.related_finding_ids)
+        for record in findings.values():
+            finding = record.current
+            if finding.retracted:
+                continue
+            if finding.finding_id in related:
+                if finding.human_resolution in (
+                    HumanResolutionStatus.ACCEPTED,
+                    HumanResolutionStatus.PROVIDED,
+                    HumanResolutionStatus.UNRESOLVED,
+                ):
+                    continue
+                packages.append(_package_from_finding(state, finding))
+        if not packages:
+            for finding_id in escalation.related_finding_ids:
+                record = findings.get(finding_id)
+                if record is not None:
+                    packages.append(_package_from_finding(state, record.current))
 
     clustered = _cluster_packages(packages)
     items = [package.to_review_item() for package in clustered]

@@ -10,7 +10,12 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping
 
-from contract_analysis.agents.prompts import REVIEWER_SYSTEM_PROMPT
+from contract_analysis.agents.prompts import (
+    HUMAN_CLARIFICATION_PROMPT,
+    INVESTIGATION_PROMPT,
+    REPAIR_PROMPT,
+    REVIEWER_SYSTEM_PROMPT,
+)
 from contract_analysis.core.models import (
     CompanyPolicy,
     ConversationMessage,
@@ -41,9 +46,9 @@ def document_metadata_for(
     document: Document,
     override: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    if override:
-        return dict(override)
-    return pdf_metadata_for(document.document_id)
+    raw = dict(override) if override else pdf_metadata_for(document.document_id)
+    blocked = {"filename", "path", "filepath", "analysis_id", "session_id", "checkpoint_id"}
+    return {key: value for key, value in raw.items() if key.lower() not in blocked}
 
 
 def build_document_prefix(
@@ -65,9 +70,10 @@ def build_document_prefix(
         _json(
             {
                 "document_id": document.document_id,
-                "filename": document.filename,
+                "normalized_content_hash": document.normalized_content_hash,
                 "page_count": document.page_count,
-                "pdf_metadata": metadata,
+                "parser_id": document.parser_id,
+                "parser_config": document.parser_config,
             }
         ),
         "Extraction warnings:",
@@ -137,8 +143,8 @@ def build_analysis_context(state: ReviewState) -> str:
     decisions = state.get("human_decisions") or {}
     parts = [
         CONTEXT_HEADER,
-        f"analysis_id: {state.get('analysis_id', '')}",
         f"phase: {getattr(state.get('phase'), 'value', state.get('phase'))}",
+        f"response_schema: {(state.get('observability_context') or {}).get('response_schema', 'ReviewResponse')}",
         "classification:",
         classification.model_dump_json(indent=2) if classification is not None else "(none)",
         "rule applicability:",
@@ -191,8 +197,17 @@ def seed_review_messages(
         company_policies=state.get("company_policies"),
         document_metadata=document_metadata,
     )
+    purpose_prompt = REVIEWER_SYSTEM_PROMPT
+    schema = str((state.get("observability_context") or {}).get("response_schema") or "ReviewResponse")
+    if schema == "TargetedReviewResponse":
+        purpose_prompt = REVIEWER_SYSTEM_PROMPT + "\n\n" + REPAIR_PROMPT
+    elif schema == "InvestigationResponse":
+        human = bool((state.get("human_decisions") or {}))
+        purpose_prompt = REVIEWER_SYSTEM_PROMPT + "\n\n" + (
+            HUMAN_CLARIFICATION_PROMPT if human else INVESTIGATION_PROMPT
+        )
     return [
-        ConversationMessage(role="system", content=REVIEWER_SYSTEM_PROMPT),
+        ConversationMessage(role="system", content=purpose_prompt),
         ConversationMessage(role="user", content=prefix),
         ConversationMessage(role="user", content=build_analysis_context(state)),
     ]

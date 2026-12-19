@@ -13,6 +13,10 @@ from contract_analysis.core.models import (
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.validation.coverage import compute_coverage_metrics
+from contract_analysis.validation.criterion_coverage import (
+    criterion_coverage_complete,
+    missing_criterion_ids,
+)
 
 
 def determine_overall_status(state: ReviewState) -> OverallStatus:
@@ -34,7 +38,7 @@ def determine_run_status(state: ReviewState) -> AnalysisRunStatus:
     overall = _determine_review_status(state)
     if overall == OverallStatus.FAILED:
         return AnalysisRunStatus.FAILED
-    if overall == OverallStatus.PARTIAL:
+    if overall in {OverallStatus.PARTIAL, OverallStatus.INCOMPLETE}:
         return AnalysisRunStatus.INCOMPLETE
     return AnalysisRunStatus.COMPLETE
 
@@ -62,15 +66,26 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
             return OverallStatus.FAILED
 
     metrics = compute_coverage_metrics(state)
-    findings = state.get("findings") or {}
+    findings = {
+        fid: rec
+        for fid, rec in (state.get("findings") or {}).items()
+        if not rec.current.retracted
+    }
     incomplete_execution = run_status == AnalysisRunStatus.INCOMPLETE or any(
         "recursion" in err or "incomplete" in err for err in errors
     )
-    coverage_gap = metrics.missing_evaluations > 0 or (
-        metrics.applicable_rules > 0 and metrics.pct_applicable_evaluated < 100.0
-    )
+    criterion_coverage = state.get("criterion_coverage") or {}
+    if criterion_coverage:
+        coverage_gap = not criterion_coverage_complete(criterion_coverage) or bool(
+            missing_criterion_ids(criterion_coverage)
+        )
+    else:
+        coverage_gap = metrics.missing_evaluations > 0 or (
+            metrics.applicable_rules > 0 and metrics.pct_applicable_evaluated < 100.0
+        )
     invalid_citations = any(
         issue.issue_type == IssueType.INVALID_CITATION
+        and not str(issue.explanation).startswith("Resolved:")
         for issue in (state.get("validation_issues") or {}).values()
     )
     extraction_gap = any(
@@ -81,12 +96,16 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
         for issue in (state.get("validation_issues") or {}).values()
     )
 
+    pending_review = bool(prepare_pending_human(state)) or run_status == AnalysisRunStatus.AWAITING_HUMAN
+
     if incomplete_execution or coverage_gap or invalid_citations or extraction_gap:
         if not findings and (run_status == AnalysisRunStatus.FAILED or not document.pages):
             return OverallStatus.FAILED
-        return OverallStatus.PARTIAL
+        return OverallStatus.INCOMPLETE
 
-    pending_review = bool(prepare_pending_human(state)) or run_status == AnalysisRunStatus.AWAITING_HUMAN
+    if pending_review:
+        return OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES
+
     unresolved_decisions = any(
         d.decision_type == DecisionType.LEAVE_UNRESOLVED
         for d in (state.get("human_decisions") or {}).values()
@@ -97,7 +116,7 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
         in (HumanResolutionStatus.PENDING, HumanResolutionStatus.UNRESOLVED)
         for rec in findings.values()
     )
-    if pending_review or unresolved_decisions or unresolved_findings:
+    if unresolved_decisions or unresolved_findings:
         return OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES
 
     return OverallStatus.COMPLETE

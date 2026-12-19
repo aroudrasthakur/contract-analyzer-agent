@@ -40,7 +40,19 @@ def _dump(value: Any) -> Any:
 def _enum(value: Any) -> str | None:
     if value is None:
         return None
-    return value.value if hasattr(value, "value") else str(value)
+    if isinstance(value, dict):
+        nested = value.get("value")
+        return str(nested) if nested is not None else None
+    return value.value if hasattr(value, "value") and not isinstance(value, (str, bytes)) else str(value)
+
+
+def _finding_status(finding: Any) -> str:
+    if isinstance(finding, dict):
+        return _enum(finding.get("status")) or ""
+    return _enum(getattr(finding, "status", None)) or ""
+
+
+_CONCERN_STATUSES = {"RISK_IDENTIFIED", "AMBIGUOUS", "MISSING", "UNVERIFIED"}
 
 
 def finding_category(rule_id: str) -> str:
@@ -128,6 +140,11 @@ def serialize_analysis(state: dict[str, Any] | None, *, analysis_id: str) -> dic
         "rule_applicability": _dump(state.get("rule_applicability") or {}),
         "rule_outcomes": _dump(state.get("rule_outcomes") or {}),
         "review_rules": _dump(state.get("review_rules") or []),
+        "criterion_coverage": _dump(state.get("criterion_coverage") or {}),
+        "criterion_assessments": _dump(state.get("criterion_assessments") or {}),
+        "open_ended_review_status": state.get("open_ended_review_status") or "",
+        "analysis_fingerprint": state.get("analysis_fingerprint") or "",
+        "cache_status": state.get("cache_status") or "fresh",
         "findings": findings,
         "validation_issues": _dump(list((state.get("validation_issues") or {}).values())),
         "verification_results": _dump(state.get("verification_results") or {}),
@@ -222,39 +239,49 @@ def history_row(
     meta: dict[str, Any] | None,
     job_status: str | None = None,
 ) -> dict[str, Any]:
+    raw_report = (state or {}).get("final_report")
     document = _as_model((state or {}).get("document"), Document)
-    report = _as_model((state or {}).get("final_report"), ContractReport)
+    report = _as_model(raw_report, ContractReport)
     filename = None
     if meta and meta.get("filename"):
         filename = meta.get("filename")
     elif document is not None:
         filename = document.filename
     concerns = 0
+    report_findings: list[Any] = []
     if report is not None:
-        concerns = sum(
-            1
-            for finding in (
-                report.financial_findings
-                + report.obligations_findings
-                + report.legal_risk_findings
-                + report.lifecycle_findings
-                + report.completeness_findings
-            )
-            if finding.status.value in {"RISK_IDENTIFIED", "AMBIGUOUS", "MISSING", "UNVERIFIED"}
-        )
+        report_findings = [
+            *report.financial_findings,
+            *report.obligations_findings,
+            *report.legal_risk_findings,
+            *report.lifecycle_findings,
+            *report.completeness_findings,
+        ]
+    elif isinstance(raw_report, dict):
+        for key in (
+            "financial_findings",
+            "obligations_findings",
+            "legal_risk_findings",
+            "lifecycle_findings",
+            "completeness_findings",
+        ):
+            report_findings.extend(raw_report.get(key) or [])
+    if report_findings:
+        concerns = sum(1 for finding in report_findings if _finding_status(finding) in _CONCERN_STATUSES)
     elif state:
         for record in (state.get("findings") or {}).values():
             parsed = _as_model(record, FindingRecord)
-            if parsed is not None and parsed.current.status.value in {
-                "RISK_IDENTIFIED",
-                "AMBIGUOUS",
-                "MISSING",
-                "UNVERIFIED",
-            }:
+            if parsed is not None and _finding_status(parsed.current) in _CONCERN_STATUSES:
                 concerns += 1
+            elif isinstance(record, dict):
+                current = record.get("current") if isinstance(record.get("current"), dict) else record
+                if _finding_status(current) in _CONCERN_STATUSES:
+                    concerns += 1
     overall = None
     if report is not None:
-        overall = report.overall_analysis_status.value
+        overall = _enum(report.overall_analysis_status)
+    elif isinstance(raw_report, dict):
+        overall = _enum(raw_report.get("overall_analysis_status"))
     return {
         "analysis_id": analysis_id,
         "filename": filename,

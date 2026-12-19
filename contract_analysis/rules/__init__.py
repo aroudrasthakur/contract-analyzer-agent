@@ -2,6 +2,8 @@
 
 from contract_analysis.rules.loader import (
     RulebookLoadError,
+    criterion_index,
+    expected_criterion_ids,
     load_general_rules,
     load_operational_rulebook,
     load_operational_rules,

@@ -19,6 +19,7 @@ from contract_analysis.core.models import (
     HumanReviewItem,
     OverallStatus,
 )
+from contract_analysis.evaluation.runner import run_evaluation
 from contract_analysis.core.state import new_analysis_id
 from contract_analysis.graph import (
     get_analysis_metrics,
@@ -454,6 +455,7 @@ async def _analyze(args: argparse.Namespace) -> int:
             company_policy_path=policy_path,
             interactive=interactive,
             tracer=tracer,
+            force_fresh=bool(getattr(args, "force_fresh", False)),
         )
     finally:
         tracer.flush()
@@ -650,6 +652,38 @@ def _metrics_payload(metrics: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _evaluate(args: argparse.Namespace, *, architecture: str) -> int:
+    settings = Settings.from_env()
+    _startup_notice(settings)
+    pdf_path = Path(args.pdf_path)
+    if not pdf_path.is_file():
+        print(f"Contract file not found: {pdf_path}", file=sys.stderr)
+        return 2
+    if pdf_path.suffix.lower() != ".pdf":
+        print(f"Unsupported input: expected a PDF file, got {pdf_path.name}", file=sys.stderr)
+        return 2
+    print(
+        "This evaluation command performs billable model calls. "
+        "It was invoked explicitly and is not part of routine tests.",
+        file=sys.stderr,
+    )
+    try:
+        result = await run_evaluation(
+            pdf_path,
+            settings=settings,
+            company_policy=args.company_policy,
+            runs=args.runs,
+            expected_path=args.expected,
+            architecture=architecture,
+            output_path=args.output,
+        )
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(_json_dump(result))
+    return 0
+
+
 async def _metrics(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     analysis_id = args.analysis_id
@@ -680,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
     analyze.add_argument("--non-interactive", action="store_true")
     analyze.add_argument("--analysis-id", default=None)
     analyze.add_argument("--output", default=None)
+    analyze.add_argument("--force-fresh", action="store_true")
 
     resume = sub.add_parser("resume", help="Resume an interrupted review")
     resume.add_argument("analysis_id")
@@ -693,6 +728,26 @@ def main(argv: list[str] | None = None) -> int:
     metrics = sub.add_parser("metrics", help="Show accumulated execution metrics")
     metrics.add_argument("analysis_id")
 
+    evaluate_baseline = sub.add_parser(
+        "evaluate-baseline",
+        help="User-initiated baseline evaluation of a user-supplied PDF",
+    )
+    evaluate_baseline.add_argument("pdf_path", help="Path to contract PDF")
+    evaluate_baseline.add_argument("--company-policy", dest="company_policy", default=None)
+    evaluate_baseline.add_argument("--runs", type=int, default=1)
+    evaluate_baseline.add_argument("--expected", default=None)
+    evaluate_baseline.add_argument("--output", default=None)
+
+    evaluate = sub.add_parser(
+        "evaluate",
+        help="User-initiated evaluation of the current analysis architecture",
+    )
+    evaluate.add_argument("pdf_path", help="Path to contract PDF")
+    evaluate.add_argument("--company-policy", dest="company_policy", default=None)
+    evaluate.add_argument("--runs", type=int, default=10)
+    evaluate.add_argument("--expected", default=None)
+    evaluate.add_argument("--output", default=None)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "analyze":
@@ -703,6 +758,10 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_status(args))
         if args.command == "metrics":
             return asyncio.run(_metrics(args))
+        if args.command == "evaluate-baseline":
+            return asyncio.run(_evaluate(args, architecture="baseline"))
+        if args.command == "evaluate":
+            return asyncio.run(_evaluate(args, architecture="revised"))
     except ConfigurationError as exc:
         print(str(exc), file=sys.stderr)
         return 2

@@ -47,6 +47,9 @@ merge_tool_results = merge_by_key("tool_call_id")
 merge_validation_issues = merge_by_key("issue_id")
 merge_human_review_items = merge_by_key("review_id")
 merge_human_decisions = merge_by_key("review_id")
+merge_criterion_assessments = merge_by_key("criterion_id")
+merge_criterion_coverage = merge_by_key("criterion_id")
+merge_verified_evidence = merge_by_key("evidence_id")
 
 
 def merge_verification_results(

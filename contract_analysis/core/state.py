@@ -14,21 +14,29 @@ from contract_analysis.core.models import (
     AnalysisPhase,
     AnalysisRunStatus,
     CompanyPolicy,
+    AnalysisFingerprint,
     ContractClassification,
     ContractReport,
     ConversationMessage,
+    CriterionAssessment,
+    CriterionCoverageEntry,
     Document,
+    EscalationDecision,
     ExecutionMetrics,
+    ExtractedFact,
     FindingRecord,
     HumanDecision,
     HumanReviewItem,
+    InvestigationRequest,
     ReviewRule,
+    RoutingDecision,
     RuleAssignment,
     RuleOutcome,
     ToolCall,
     ToolResult,
     ValidationIssue,
     VerificationResult,
+    VerifiedEvidence,
 )
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
@@ -37,11 +45,14 @@ from contract_analysis.core.reducers import (
     merge_findings,
     merge_human_decisions,
     merge_human_review_items,
+    merge_criterion_assessments,
+    merge_criterion_coverage,
     merge_rule_assignments,
     merge_rule_outcomes,
     merge_tool_results,
     merge_validation_issues,
     merge_verification_results,
+    merge_verified_evidence,
     replace_value,
 )
 
@@ -116,6 +127,21 @@ class ReviewState(TypedDict, total=False):
     errors: Annotated[list[str], append_unique]
     observability_context: Annotated[dict[str, Any], replace_value]
     recursion_limit: Annotated[int, replace_value]
+    analysis_fingerprint: str
+    effective_model_config: dict[str, Any]
+    criterion_assessments: Annotated[dict[str, CriterionAssessment], merge_criterion_assessments]
+    criterion_coverage: Annotated[dict[str, CriterionCoverageEntry], merge_criterion_coverage]
+    extracted_facts: list[ExtractedFact]
+    verified_evidence: Annotated[dict[str, VerifiedEvidence], merge_verified_evidence]
+    investigation_requests: list[InvestigationRequest]
+    routing_decision: RoutingDecision | None
+    escalation_decision: EscalationDecision | None
+    repair_history: list[str]
+    autonomous_model_calls: int
+    targeted_rounds: int
+    open_ended_review_status: str
+    cache_status: str
+    force_fresh: bool
 
 
 def initial_review_state(
@@ -154,4 +180,19 @@ def initial_review_state(
         "errors": [],
         "observability_context": {},
         "recursion_limit": recursion_limit,
+        "analysis_fingerprint": "",
+        "effective_model_config": {},
+        "criterion_assessments": {},
+        "criterion_coverage": {},
+        "extracted_facts": [],
+        "verified_evidence": {},
+        "investigation_requests": [],
+        "routing_decision": None,
+        "escalation_decision": None,
+        "repair_history": [],
+        "autonomous_model_calls": 0,
+        "targeted_rounds": 0,
+        "open_ended_review_status": "",
+        "cache_status": "fresh",
+        "force_fresh": False,
     }

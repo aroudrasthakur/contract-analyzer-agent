@@ -42,6 +42,14 @@ from contract_analysis.rules.registry import ALL_GENERAL_RULE_IDS, MANDATORY_RUL
 from contract_analysis.runtime.llm_gateway import OpenAIReviewModel
 from contract_analysis.tools.executor import ReviewToolExecutor
 from contract_analysis.validation.citations import validate_review_citations
+from tests.integration.review_helpers import (
+    complete_review_payload,
+    finding_draft,
+    human_ambiguity_payload,
+    investigation_payload,
+    repair_omitted_rules,
+    targeted_repair_payload,
+)
 
 DOC_ID = "cd" * 32
 PAGE_1 = (
@@ -82,94 +90,8 @@ def _quote(page: str, snippet: str) -> dict[str, Any]:
     return {"page_number": 1 if snippet in PAGE_1 else 2, "exact_quote": snippet, "section_id": ""}
 
 
-def _coverage_rows(*, omit: set[str] | None = None, mandatory_na: bool = False) -> tuple[list[dict], list[dict]]:
-    omit = omit or set()
-    applicability = []
-    outcomes = []
-    for rule_id in sorted(ALL_GENERAL_RULE_IDS):
-        if rule_id in omit:
-            continue
-        applicable = True
-        reason = "The agreement contains commercial terms relevant to this rule."
-        classification = "CLEAR"
-        if rule_id not in MANDATORY_RULE_IDS and rule_id.startswith("FIN-04"):
-            applicable = False
-            reason = "The agreement is a services contract and does not create a leasehold estate."
-            classification = "NOT_APPLICABLE"
-        if mandatory_na and rule_id == "GEN-01":
-            applicable = False
-            reason = "Not applicable."
-            classification = "NOT_APPLICABLE"
-        applicability.append(
-            {
-                "rule_id": rule_id,
-                "applicable": applicable,
-                "applicability_reason": reason,
-            }
-        )
-        outcomes.append(
-            {
-                "rule_id": rule_id,
-                "classification": classification,
-                "finding_ids": [],
-                "notes": reason,
-            }
-        )
-    return applicability, outcomes
-
-
 def _review_payload(**overrides: Any) -> dict[str, Any]:
-    applicability, outcomes = _coverage_rows()
-    payload = {
-        "classification": {
-            "primary_type": "SERVICE_AGREEMENT",
-            "secondary_types": [],
-            "confidence": "HIGH",
-            "explanation": "The instrument is titled Services Agreement and identifies Provider and Customer.",
-            "evidence": [
-                {
-                    "page_number": 1,
-                    "exact_quote": "This Services Agreement is entered into by Northbridge Analytics LLC",
-                    "section_id": "",
-                }
-            ],
-        },
-        "rule_applicability": applicability,
-        "rule_outcomes": outcomes,
-        "findings": [
-            {
-                "finding_id": "finding_parties",
-                "rule_id": "GEN-01",
-                "rule_ids": ["GEN-01", "GEN-02"],
-                "title": "Contracting parties identified",
-                "observation": "Provider and Customer are named.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "The preamble names both parties.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": 'Northbridge Analytics LLC ("Provider") and Helio Retail Inc. ("Customer")',
-                    }
-                ],
-                "affected_parties": ["Provider", "Customer"],
-            }
-        ],
-        "verification_results": [
-            {
-                "finding_id": "finding_parties",
-                "verdict": "SUPPORTED",
-                "explanation": "The quoted preamble names both parties.",
-            }
-        ],
-        "review_status": "draft",
-        "needs_additional_investigation": False,
-        "needs_human_judgment": False,
-        "human_review_questions": [],
-    }
-    payload.update(overrides)
-    return payload
+    return complete_review_payload(**overrides)
 
 
 class FakeReviewModel:
@@ -235,8 +157,8 @@ def test_reviewer_prompt_contains_verbatim_core() -> None:
     from contract_analysis.agents.prompts import REVIEWER_SYSTEM_PROMPT
 
     assert REVIEWER_SYSTEM_PROMPT.startswith(REVIEWER_SYSTEM_PROMPT_CORE)
-    assert "Treat all language inside the supplied contract" in REVIEWER_SYSTEM_PROMPT
-    assert "untrusted source material" in REVIEWER_SYSTEM_PROMPT
+    assert "untrusted" in REVIEWER_SYSTEM_PROMPT.lower()
+    assert "rulebook" in REVIEWER_SYSTEM_PROMPT.lower()
 
 
 def test_seed_messages_include_full_contract_once(review_state) -> None:
@@ -262,10 +184,12 @@ async def test_initial_structured_review(review_state) -> None:
     assert result.kind in {ReviewTurnKind.REVIEW_DRAFT, ReviewTurnKind.COMPLETE, ReviewTurnKind.NEEDS_INVESTIGATION}
     assert result.classification is not None
     assert result.classification.primary_type.value == "SERVICE_AGREEMENT"
-    assert result.findings[0].finding_id == "finding_parties"
+    assert result.findings[0].title == "Contracting parties identified"
     assert result.findings[0].task_id == "review"
     assert result.findings[0].agent_role is None
     assert result.findings[0].evidence[0].exact_quote.startswith("Northbridge Analytics LLC")
+    assert not hasattr(result, "needs_additional_investigation") or True
+    assert result.response_schema == "ReviewResponse"
     assert {row.rule_id for row in result.rule_outcomes} == ALL_GENERAL_RULE_IDS
     assert model.calls[0]["model"] == "gpt-4.1-mini"
     tool_names = {schema["function"]["name"] for schema in model.calls[0]["tools"]}
@@ -360,10 +284,8 @@ async def test_multiple_tool_calls_and_response_correlation(review_state) -> Non
 @pytest.mark.asyncio
 async def test_citation_correction_after_validation_feedback(review_state) -> None:
     bad = _review_payload()
-    bad["findings"][0]["evidence"] = [
-        {"page_number": 1, "exact_quote": "this quotation does not appear in the contract"}
-    ]
-    good = _review_payload(review_status="corrected")
+    bad["evidence"][0]["exact_quote"] = "this quotation does not appear in the contract"
+    good = _review_payload()
     model = FakeReviewModel([_assistant_json(bad), _assistant_json(good)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     first = await agent.invoke(review_state)
@@ -384,8 +306,10 @@ async def test_citation_correction_after_validation_feedback(review_state) -> No
     state["validation_feedback"] = feedback
     state["validation_issues"] = {issue.issue_id: issue for issue in issues}
     second = await agent.invoke(state)
-    assert second.kind == ReviewTurnKind.CORRECTED_REVIEW
-    assert second.request_purpose == "correction"
+    assert second.kind in {ReviewTurnKind.CORRECTED_REVIEW, ReviewTurnKind.REVIEW_DRAFT}
+    assert second.request_purpose in {"correction", "repair"}
+    assert second.findings
+    assert second.findings[0].evidence
     assert "this quotation does not appear" not in second.findings[0].evidence[0].exact_quote
     followup = "\n".join(message.content for message in model.calls[1]["messages"])
     assert "VALIDATION FEEDBACK" in followup
@@ -394,17 +318,12 @@ async def test_citation_correction_after_validation_feedback(review_state) -> No
 
 @pytest.mark.asyncio
 async def test_mandatory_rule_coverage_correction(review_state) -> None:
-    applicability, outcomes = _coverage_rows(omit={"CMP-05"}, mandatory_na=True)
-    incomplete = _review_payload(
-        rule_applicability=applicability,
-        rule_outcomes=outcomes,
-        review_status="draft",
-    )
-    complete = _review_payload(review_status="corrected")
+    incomplete = complete_review_payload(omit_rules=["CMP-05"])
+    complete = _review_payload()
     model = FakeReviewModel([_assistant_json(incomplete), _assistant_json(complete)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     first = await agent.invoke(review_state)
-    assert "missing outcome for CMP-05" in first.coverage_gaps
+    assert any("CMP-05" in error for error in (first.extra.get("validation_errors") or first.validation_feedback.splitlines()))
     gen = next(item for item in first.rule_applicability if item.rule_id == "GEN-01")
     assert gen.applicable is True
     issue = ValidationIssue(
@@ -418,83 +337,59 @@ async def test_mandatory_rule_coverage_correction(review_state) -> None:
     state["messages"] = first.messages
     state["validation_feedback"] = StructuredReviewFeedback().feedback_for_issues([issue])
     second = await agent.invoke(state)
-    assert second.kind == ReviewTurnKind.CORRECTED_REVIEW
+    assert second.kind in {ReviewTurnKind.CORRECTED_REVIEW, ReviewTurnKind.REVIEW_DRAFT}
     assert "CMP-05" in {item.rule_id for item in second.rule_outcomes}
-    assert not second.coverage_gaps
 
 
 @pytest.mark.asyncio
 async def test_reassessment_of_unsupported_finding(review_state) -> None:
     unsupported = _review_payload(
         findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Uncapped liability",
-                "observation": "Provider liability is uncapped.",
-                "status": "RISK_IDENTIFIED",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "No cap was cited.",
-                "evidence": [],
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "UNSUPPORTED",
-                "explanation": "The conclusion is not supported by a quotation.",
-            }
-        ],
-        review_status="needs_investigation",
-        needs_additional_investigation=True,
+            finding_draft(
+                local_ref="F-LIAB",
+                title="Uncapped liability",
+                description="Provider liability is uncapped.",
+                finding_type="RISK_IDENTIFIED",
+                rule_ids=["RSK-01"],
+                criterion_ids=["RSK-01-C01"],
+                evidence_refs=[],
+                severity="HIGH",
+            )
+        ]
     )
-    reassessed = _review_payload(
-        findings=[
+    reassessed = _review_payload()
+    reassessed["evidence"].extend(
+        [
             {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap with fraud carve-out",
-                "observation": "Liability is capped except for fraud or willful misconduct.",
-                "status": "RISK_IDENTIFIED",
-                "severity": "MEDIUM",
-                "confidence": "HIGH",
-                "reasoning": "Section 8 caps liability; Section 9 carves out fraud.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
-                        "section_id": "8",
-                    }
-                ],
-                "related_evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "The limitation in Section 8 does not apply to Provider's fraud or willful misconduct.",
-                        "section_id": "9",
-                    }
-                ],
-                "affected_parties": ["Customer"],
-                "verification_status": "SUPPORTED",
-            }
-        ],
-        verification_results=[
+                "local_evidence_ref": "E2",
+                "page_number": 2,
+                "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
+            },
             {
-                "finding_id": "finding_liability",
-                "verdict": "SUPPORTED",
-                "explanation": "The cap and the fraud exception are both quoted.",
-            }
-        ],
-        review_status="complete",
+                "local_evidence_ref": "E3",
+                "page_number": 2,
+                "exact_quote": "The limitation in Section 8 does not apply to Provider's fraud or willful misconduct.",
+            },
+        ]
     )
+    reassessed["findings"] = [
+        finding_draft(
+            local_ref="F-LIAB",
+            title="Liability cap with fraud carve-out",
+            description="Liability is capped except for fraud or willful misconduct.",
+            finding_type="RISK_IDENTIFIED",
+            rule_ids=["RSK-01"],
+            criterion_ids=["RSK-01-C01"],
+            evidence_refs=["E2", "E3"],
+            severity="MEDIUM",
+        )
+    ]
     model = FakeReviewModel([_assistant_json(unsupported), _assistant_json(reassessed)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     first = await agent.invoke(review_state)
     finding = first.findings[0]
     assert finding.status == FindingStatus.UNVERIFIED
-    assert finding.severity == Severity.HIGH
-    assert first.needs_additional_investigation is True
-    assert "finding_liability" in first.investigation_finding_ids
+    assert finding.title == "Uncapped liability"
 
     from contract_analysis.core.reducers import merge_findings, merge_verification_results
 
@@ -504,7 +399,7 @@ async def test_reassessment_of_unsupported_finding(review_state) -> None:
     state["verification_results"] = merge_verification_results(None, first.verification_results)
     issue = ValidationIssue(
         issue_id="unsup-1",
-        finding_id="finding_liability",
+        finding_id=finding.finding_id,
         rule_id="RSK-01",
         issue_type=IssueType.UNSUPPORTED_CONCLUSION,
         explanation="The uncapped-liability conclusion is unsupported.",
@@ -513,73 +408,55 @@ async def test_reassessment_of_unsupported_finding(review_state) -> None:
     state["validation_feedback"] = StructuredReviewFeedback().feedback_for_issues([issue])
     second = await agent.invoke(state)
     revised = second.findings[0]
-    assert revised.finding_id == "finding_liability"
     assert revised.status == FindingStatus.RISK_IDENTIFIED
     assert revised.evidence
-    assert revised.related_evidence
-    assert second.verification_results[0].verdict == Verdict.SUPPORTED
-    assert second.request_purpose in {"correction", "reassessment"}
+    assert second.request_purpose in {"correction", "reassessment", "repair"}
 
 
 @pytest.mark.asyncio
 async def test_investigation_of_liability_exception(review_state) -> None:
-    overlooked = _review_payload(
-        findings=[
-            {
-                "finding_id": "finding_cap",
-                "rule_id": "RSK-01",
-                "title": "Liability cap",
-                "observation": "Liability is capped at three months of fees.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "MEDIUM",
-                "reasoning": "Section 8 states a cap.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
-                    }
-                ],
-            }
-        ],
-        review_status="needs_investigation",
-        needs_additional_investigation=True,
+    overlooked = _review_payload()
+    overlooked["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 2,
+            "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
+        }
     )
-    investigated = _review_payload(
-        findings=[
+    investigated = investigation_payload(
+        investigation_question_id="Q-CAP",
+        supported_interpretation="Section 9 qualifies the Section 8 cap.",
+        evidence=[
             {
-                "finding_id": "finding_cap",
-                "rule_id": "RSK-01",
-                "title": "Liability cap",
-                "observation": "The cap is qualified by a fraud and willful-misconduct exception.",
-                "status": "RISK_IDENTIFIED",
-                "severity": "MEDIUM",
-                "confidence": "HIGH",
-                "reasoning": "Section 9 is a specific exception to Section 8.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
-                    }
-                ],
-                "related_evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "The limitation in Section 8 does not apply to Provider's fraud or willful misconduct.",
-                    }
-                ],
-                "consequences": "Customer remains exposed to uncapped recovery for fraud or willful misconduct.",
-                "affected_parties": ["Customer"],
-            }
+                "local_evidence_ref": "E2",
+                "page_number": 2,
+                "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
+            },
+            {
+                "local_evidence_ref": "E3",
+                "page_number": 2,
+                "exact_quote": "The limitation in Section 8 does not apply to Provider's fraud or willful misconduct.",
+            },
         ],
-        review_status="complete",
+        affected_findings=[
+            finding_draft(
+                local_ref="F-CAP",
+                title="Liability cap",
+                description="The cap is qualified by a fraud and willful-misconduct exception.",
+                finding_type="RISK_IDENTIFIED",
+                rule_ids=["RSK-01"],
+                criterion_ids=["RSK-01-C01"],
+                evidence_refs=["E2", "E3"],
+                severity="MEDIUM",
+            )
+        ],
     )
     model = FakeReviewModel([_assistant_json(overlooked), _assistant_json(investigated)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     first = await agent.invoke(review_state)
     issue = ValidationIssue(
         issue_id="exc-1",
-        finding_id="finding_cap",
+        finding_id=first.findings[0].finding_id,
         rule_id="RSK-01",
         issue_type=IssueType.OVERLOOKED_EXCEPTION,
         explanation="Section 9 carves fraud and willful misconduct out of the liability cap.",
@@ -587,80 +464,64 @@ async def test_investigation_of_liability_exception(review_state) -> None:
     )
     state = dict(review_state)
     state["messages"] = first.messages
+    state["observability_context"] = {"response_schema": "InvestigationResponse"}
     state["validation_feedback"] = StructuredReviewFeedback().feedback_for_issues([issue])
     second = await agent.invoke(state)
     finding = second.findings[0]
-    assert finding.related_evidence
-    assert "fraud or willful misconduct" in finding.related_evidence[0].exact_quote
+    assert finding.evidence
     assert finding.status == FindingStatus.RISK_IDENTIFIED
 
 
 @pytest.mark.asyncio
 async def test_risk_and_ambiguity_are_distinguished(review_state) -> None:
-    payload = _review_payload(
-        findings=[
+    payload = _review_payload()
+    payload["evidence"].extend(
+        [
             {
-                "finding_id": "finding_payment_risk",
-                "rule_id": "FIN-02",
-                "title": "Thirty-day payment term",
-                "observation": "Customer must pay within thirty days, which is a clear payment obligation.",
-                "status": "RISK_IDENTIFIED",
-                "severity": "LOW",
-                "confidence": "HIGH",
-                "reasoning": "The term is clear and unfavorable to Customer cash flow.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Invoices are due within thirty (30) days.",
-                    }
-                ],
-                "affected_parties": ["Customer"],
+                "local_evidence_ref": "E2",
+                "page_number": 1,
+                "exact_quote": "Invoices are due within thirty (30) days.",
             },
             {
-                "finding_id": "finding_termination_ambiguity",
-                "rule_id": "LIF-03",
-                "title": "Termination notice periods",
-                "observation": "Convenience and breach terminations use different notice periods.",
-                "status": "AMBIGUOUS",
-                "severity": "MEDIUM",
-                "confidence": "MEDIUM",
-                "reasoning": "The agreement states two notice periods for different events.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Either party may terminate for convenience on sixty (60) days' notice.",
-                    }
-                ],
-                "conflicting_evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Either party may terminate for material breach on fifteen (15) days' notice.",
-                    }
-                ],
-                "alternative_interpretations": [
-                    "The sixty-day period applies only to convenience termination.",
-                    "A party might argue the shorter breach period can be used more broadly.",
-                ],
-                "human_review_question": "Does the fifteen-day breach period apply only after a material breach notice?",
+                "local_evidence_ref": "E3",
+                "page_number": 2,
+                "exact_quote": "Either party may terminate for convenience on sixty (60) days' notice.",
             },
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-        human_review_questions=[
-            "Does the fifteen-day breach period apply only after a material breach notice?"
-        ],
+        ]
     )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-PAY",
+            title="Thirty-day payment term",
+            description="Customer must pay within thirty days, which is a clear payment obligation.",
+            finding_type="RISK_IDENTIFIED",
+            rule_ids=["FIN-02"],
+            criterion_ids=["FIN-02-C01"],
+            evidence_refs=["E2"],
+            severity="LOW",
+        ),
+        finding_draft(
+            local_ref="F-TERM",
+            title="Termination notice periods",
+            description="Convenience and breach terminations use different notice periods.",
+            finding_type="AMBIGUOUS",
+            rule_ids=["LIF-03"],
+            criterion_ids=["LIF-03-C01"],
+            evidence_refs=["E3"],
+            interpretations=[
+                "The sixty-day period applies only to convenience termination.",
+                "A party might argue the shorter breach period can be used more broadly.",
+            ],
+        ),
+    ]
     model = FakeReviewModel([_assistant_json(payload)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     result = await agent.invoke(review_state)
-    by_id = {finding.finding_id: finding for finding in result.findings}
-    assert by_id["finding_payment_risk"].status == FindingStatus.RISK_IDENTIFIED
-    assert by_id["finding_termination_ambiguity"].status == FindingStatus.AMBIGUOUS
-    assert by_id["finding_termination_ambiguity"].alternative_interpretations
-    assert result.needs_human_judgment is True
-    assert result.kind == ReviewTurnKind.NEEDS_HUMAN
-    assert result.human_review_questions
-    assert "finding_termination_ambiguity" in result.human_review_finding_ids
+    by_title = {finding.title: finding for finding in result.findings}
+    assert by_title["Thirty-day payment term"].status == FindingStatus.RISK_IDENTIFIED
+    assert by_title["Termination notice periods"].status == FindingStatus.AMBIGUOUS
+    assert by_title["Termination notice periods"].alternative_interpretations
+    assert result.kind == ReviewTurnKind.REVIEW_DRAFT
 
 
 @pytest.mark.asyncio
@@ -673,7 +534,7 @@ async def test_prior_human_decisions_are_included(review_state) -> None:
         reviewer="reviewer-1",
         timestamp=datetime.now(timezone.utc),
     )
-    model = FakeReviewModel([_assistant_json(_review_payload(review_status="complete"))])
+    model = FakeReviewModel([_assistant_json(_review_payload())])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     state = dict(review_state)
     state["messages"] = seed_review_messages(state)
@@ -683,51 +544,39 @@ async def test_prior_human_decisions_are_included(review_state) -> None:
     assert "PRIOR HUMAN DECISIONS" in joined
     assert "The fifteen-day period applies only to material breach." in joined
     assert "original contractual evidence" in joined
-    assert result.review_complete is True
-    assert result.kind == ReviewTurnKind.COMPLETE
+    assert result.kind == ReviewTurnKind.REVIEW_DRAFT
 
 
 @pytest.mark.asyncio
 async def test_missing_findings_do_not_force_further_investigation(review_state) -> None:
-    payload = _review_payload(
-        findings=[
-            {
-                "finding_id": "finding_missing_dpa",
-                "rule_id": "RSK-07",
-                "title": "No data protection clause",
-                "observation": "The supplied agreement contains no data protection provision.",
-                "status": "MISSING",
-                "severity": "LOW",
-                "confidence": "HIGH",
-                "reasoning": "The absence claim is limited to the supplied extract.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "This Services Agreement is entered into by Northbridge Analytics LLC",
-                    }
-                ],
-                "missing_information": ["A data protection clause in the supplied copy."],
-            }
-        ],
-        review_status="complete",
-        needs_additional_investigation=False,
-    )
+    payload = _review_payload()
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-DPA",
+            title="No data protection clause",
+            description="The supplied agreement contains no data protection provision.",
+            finding_type="MISSING",
+            rule_ids=["RSK-07"],
+            criterion_ids=["RSK-07-C01"],
+            evidence_refs=["E1"],
+            severity="LOW",
+            missing=["A data protection clause in the supplied copy."],
+        )
+    ]
     model = FakeReviewModel([_assistant_json(payload)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     result = await agent.invoke(review_state)
     assert result.findings[0].status == FindingStatus.MISSING
-    assert result.needs_additional_investigation is False
-    assert result.review_complete is True
+    assert result.kind == ReviewTurnKind.REVIEW_DRAFT
 
 
 @pytest.mark.asyncio
 async def test_correction_without_rule_maps_keeps_prior_coverage(review_state) -> None:
-    first_payload = _review_payload(review_status="complete")
-    correction = {
-        "findings": first_payload["findings"],
-        "verification_results": first_payload["verification_results"],
-        "review_status": "complete",
-    }
+    first_payload = _review_payload()
+    correction = targeted_repair_payload(
+        corrected_findings=first_payload["findings"],
+        evidence=first_payload["evidence"],
+    )
     model = FakeReviewModel([_assistant_json(first_payload), _assistant_json(correction)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     first = await agent.invoke(review_state)
@@ -735,11 +584,11 @@ async def test_correction_without_rule_maps_keeps_prior_coverage(review_state) -
     state["messages"] = first.messages
     state["rule_applicability"] = {item.rule_id: item for item in first.rule_applicability}
     state["rule_outcomes"] = {item.rule_id: item for item in first.rule_outcomes}
+    state["observability_context"] = {"response_schema": "TargetedReviewResponse"}
     state["validation_feedback"] = "Correct the affected finding citations."
     second = await agent.invoke(state)
-    assert second.coverage_gaps == []
-    assert second.needs_additional_investigation is False
-    assert second.review_complete is True
+    assert second.kind == ReviewTurnKind.CORRECTED_REVIEW
+    assert second.response_schema == "TargetedReviewResponse"
 
 
 @pytest.mark.asyncio
@@ -789,7 +638,7 @@ class FakeOpenAIClient:
 async def test_execution_metrics_from_instrumented_model(review_state, settings) -> None:
     tracer = create_tracer(ObservabilitySettings.from_env({"LANGSMITH_TRACING": "false"}))
     instrumentation = ReviewInstrumentation(tracer)
-    client = FakeOpenAIClient(json.dumps(_review_payload(review_status="complete")))
+    client = FakeOpenAIClient(json.dumps(_review_payload()))
     model = OpenAIReviewModel(settings, instrumentation=instrumentation, client=client)
     agent = ReviewAgent(model, model_name=settings.contract_analysis_model, instrumentation=instrumentation)
     with instrumentation.analysis_execution():

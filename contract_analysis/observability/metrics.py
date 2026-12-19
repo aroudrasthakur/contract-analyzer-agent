@@ -73,6 +73,20 @@ def _unresolved_count(state: Mapping[str, Any]) -> int | None:
     return len(unresolved)
 
 
+def _criterion_coverage_rate(state: Mapping[str, Any]) -> dict[str, Any]:
+    coverage = _get(state, "criterion_coverage", {}) or {}
+    if not coverage:
+        return rate(None, None)
+    assessed = sum(
+        1
+        for entry in coverage.values()
+        if getattr(entry, "coverage_state", None) is not None
+        and str(getattr(entry.coverage_state, "value", entry.coverage_state))
+        in {"ASSESSED", "NOT_APPLICABLE", "UNVERIFIED"}
+    )
+    return rate(assessed, len(coverage))
+
+
 def compute_review_metrics(
     state: Mapping[str, Any],
     *,
@@ -159,7 +173,7 @@ def compute_review_metrics(
         "human_escalation_count": len(_get(state, "human_review_items", {})),
         "reassessment_round_count": snapshot.reassessment_calls,
         "clause_review_coverage_rate": rate(None, None),
-        "criterion_evaluation_coverage_rate": rate(None, None),
+        "criterion_evaluation_coverage_rate": _criterion_coverage_rate(state),
     }
     if stats is not None and metrics["estimated_cost_usd"] is None:
         metrics["estimated_cost_usd"] = stats.estimated_cost()

@@ -187,7 +187,7 @@ def evaluate_report(
         total_tokens=_optional_int(execution, "total_tokens"),
         estimated_cost_usd=_optional_float(execution, "estimated_cost_usd"),
         run_completed=str(status_value) in {"COMPLETE", "COMPLETE_WITH_UNRESOLVED_ISSUES"},
-        incomplete_or_failed=str(status_value) in {"PARTIAL", "FAILED"},
+        incomplete_or_failed=str(status_value) in {"PARTIAL", "INCOMPLETE", "FAILED"},
         notes=notes,
     )
 

@@ -27,6 +27,8 @@ from contract_analysis.observability.instrument import (
 from tests.integration.review_helpers import (
     LIABILITY_QUOTE,
     complete_review_payload,
+    finding_titled,
+    human_ambiguity_payload,
     write_contract_pdf,
 )
 from tests.observability.conftest import FakeLangSmithClient, make_tracer
@@ -149,35 +151,7 @@ def _json_turn(payload: dict[str, Any], *, prompt: int = 30, completion: int = 1
 
 
 def _human_payload() -> dict[str, Any]:
-    return complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap may or may not include the onboarding charge.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid could mean monthly fees only or all charges.",
-                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-    )
+    return human_ambiguity_payload()
 
 
 @pytest.mark.asyncio

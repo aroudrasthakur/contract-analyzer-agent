@@ -1,4 +1,4 @@
-"""Inline fictional contract helpers for architecture-v2 graph tests."""
+"""Inline fictional contract helpers for review graph tests."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from typing import Any
 import pymupdf
 
 from contract_analysis.core.models import ConversationMessage, ReviewTurn, ToolCall
-from contract_analysis.rules.registry import ALL_GENERAL_RULE_IDS, MANDATORY_RULE_IDS
+from contract_analysis.rules.loader import load_operational_rules
+from contract_analysis.rules.registry import MANDATORY_RULE_IDS
 
 PAGE_1 = (
     "SERVICES AGREEMENT\n"
@@ -53,26 +54,26 @@ def coverage_rows(*, omit: set[str] | None = None) -> tuple[list[dict], list[dic
     omit = omit or set()
     applicability = []
     outcomes = []
-    for rule_id in sorted(ALL_GENERAL_RULE_IDS):
-        if rule_id in omit:
+    for rule in load_operational_rules():
+        if rule.rule_id in omit:
             continue
         applicable = True
         reason = "The agreement contains commercial terms relevant to this rule."
         classification = "CLEAR"
-        if rule_id not in MANDATORY_RULE_IDS and rule_id == "FIN-04":
+        if rule.rule_id not in MANDATORY_RULE_IDS and rule.rule_id == "FIN-04":
             applicable = False
             reason = "The agreement is a services contract and does not create a leasehold estate."
             classification = "NOT_APPLICABLE"
         applicability.append(
             {
-                "rule_id": rule_id,
+                "rule_id": rule.rule_id,
                 "applicable": applicable,
                 "applicability_reason": reason,
             }
         )
         outcomes.append(
             {
-                "rule_id": rule_id,
+                "rule_id": rule.rule_id,
                 "classification": classification,
                 "finding_ids": [],
                 "notes": reason,
@@ -81,53 +82,255 @@ def coverage_rows(*, omit: set[str] | None = None) -> tuple[list[dict], list[dic
     return applicability, outcomes
 
 
+def _criterion_assessment(rule_id: str, criterion_id: str) -> dict[str, Any]:
+    if rule_id not in MANDATORY_RULE_IDS and rule_id == "FIN-04":
+        return {
+            "rule_id": rule_id,
+            "criterion_id": criterion_id,
+            "applicability": "NOT_APPLICABLE",
+            "assessment_status": "ASSESSED",
+            "proposed_outcome": "NOT_APPLICABLE",
+            "reasoning": "The agreement is a services contract and does not create a leasehold estate.",
+            "applicability_explanation": (
+                "The agreement is a services contract and does not create a leasehold estate."
+            ),
+            "evidence_refs": [],
+        }
+    return {
+        "rule_id": rule_id,
+        "criterion_id": criterion_id,
+        "applicability": "APPLICABLE",
+        "assessment_status": "ASSESSED",
+        "proposed_outcome": "CLEAR",
+        "reasoning": "The fictional services agreement was assessed against this criterion.",
+        "evidence_refs": ["E1"],
+    }
+
+
 def complete_review_payload(**overrides: Any) -> dict[str, Any]:
-    applicability, outcomes = coverage_rows()
+    assessments = []
+    omit = set(overrides.pop("omit_rules", []) or [])
+    omit_criteria = set(overrides.pop("omit_criteria", []) or [])
+    for rule in load_operational_rules():
+        if rule.rule_id in omit:
+            continue
+        rows = [
+            _criterion_assessment(rule.rule_id, criterion.criterion_id)
+            for criterion in rule.review_criteria
+            if criterion.criterion_id not in omit_criteria
+        ]
+        assessments.append({"rule_id": rule.rule_id, "criterion_assessments": rows})
     payload = {
-        "classification": {
-            "primary_type": "SERVICE_AGREEMENT",
-            "secondary_types": [],
-            "confidence": "HIGH",
-            "explanation": "The instrument is titled Services Agreement and identifies Provider and Customer.",
-            "evidence": [
-                {
-                    "page_number": 1,
-                    "exact_quote": "This Services Agreement is entered into by Northbridge Analytics LLC",
-                }
-            ],
-        },
-        "rule_applicability": applicability,
-        "rule_outcomes": outcomes,
+        "contract_type": "SERVICE_AGREEMENT",
+        "contracting_parties": ["Northbridge Analytics LLC", "Helio Retail Inc."],
+        "extracted_facts": [],
+        "rulebook_assessments": assessments,
         "findings": [
             {
-                "finding_id": "finding_parties",
-                "rule_id": "GEN-01",
-                "rule_ids": ["GEN-01", "GEN-02"],
+                "local_finding_reference": "F1",
+                "finding_source": "RULEBOOK",
+                "related_rule_ids": ["GEN-01", "GEN-02"],
+                "related_criterion_ids": ["GEN-01-C01"],
+                "category": "general contract identification",
+                "finding_type": "CLEAR",
                 "title": "Contracting parties identified",
-                "observation": "Provider and Customer are named.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "The preamble names both parties.",
-                "evidence": [{"page_number": 1, "exact_quote": PARTY_QUOTE}],
-                "affected_parties": ["Provider", "Customer"],
-                "verification_status": "SUPPORTED",
+                "description": "Provider and Customer are named.",
+                "proposed_severity": "NONE",
+                "severity_justification": "Identification of parties is not itself a risk.",
+                "materiality": "NON_MATERIAL",
+                "materiality_justification": "The parties are expressly named.",
+                "evidence_refs": ["E1"],
             }
         ],
-        "verification_results": [
+        "evidence": [
             {
-                "finding_id": "finding_parties",
-                "verdict": "SUPPORTED",
-                "explanation": "The quoted preamble names both parties.",
+                "local_evidence_ref": "E1",
+                "page_number": 1,
+                "section_label": None,
+                "exact_quote": PARTY_QUOTE,
             }
         ],
-        "review_status": "complete",
-        "needs_additional_investigation": False,
-        "needs_human_judgment": False,
-        "human_review_questions": [],
+        "open_ended_review_status": "ASSESSED",
+        "open_ended_review_summary": "No additional material concerns were identified.",
+        "open_ended_findings": [],
+        "unresolved_questions": [],
     }
     payload.update(overrides)
     return payload
+
+
+def finding_draft(
+    *,
+    local_ref: str,
+    title: str,
+    description: str,
+    finding_type: str,
+    rule_ids: list[str],
+    criterion_ids: list[str],
+    evidence_refs: list[str],
+    severity: str = "MEDIUM",
+    materiality: str = "MATERIAL",
+    source: str = "RULEBOOK",
+    interpretations: list[str] | None = None,
+    missing: list[str] | None = None,
+    consequences: str = "",
+    related_evidence_refs: list[str] | None = None,
+    conflicting_evidence_refs: list[str] | None = None,
+    calculation_records: list[dict[str, Any]] | None = None,
+    company_policy_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "local_finding_reference": local_ref,
+        "finding_source": source,
+        "related_rule_ids": rule_ids,
+        "related_criterion_ids": criterion_ids,
+        "category": "legal and commercial risks",
+        "finding_type": finding_type,
+        "title": title,
+        "description": description,
+        "proposed_severity": severity,
+        "severity_justification": "The practical consequence can change recovery or exit timing.",
+        "materiality": materiality,
+        "materiality_justification": "The issue can change a material contractual outcome.",
+        "evidence_refs": evidence_refs,
+        "related_evidence_refs": related_evidence_refs or [],
+        "conflicting_evidence_refs": conflicting_evidence_refs or [],
+        "calculation_records": calculation_records or [],
+        "company_policy_ids": company_policy_ids or [],
+        "contractual_consequences": consequences,
+        "missing_information": missing or [],
+    }
+    if interpretations:
+        payload["interpretation_candidates"] = [
+            {
+                "candidate_reference": f"I{index}",
+                "interpretation": text,
+                "supporting_evidence": evidence_refs,
+                "practical_consequences": consequences or "The chosen reading changes the outcome.",
+            }
+            for index, text in enumerate(interpretations, start=1)
+        ]
+    return payload
+
+
+def human_ambiguity_payload() -> dict[str, Any]:
+    payload = complete_review_payload()
+    payload["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 2,
+            "section_label": None,
+            "exact_quote": LIABILITY_QUOTE,
+        }
+    )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-LIAB",
+            title="Liability cap interpretation",
+            description="The cap may or may not include the onboarding charge.",
+            finding_type="AMBIGUOUS",
+            rule_ids=["RSK-01"],
+            criterion_ids=["RSK-01-C01"],
+            evidence_refs=["E2"],
+            severity="HIGH",
+            interpretations=[
+                "The cap includes only monthly fees.",
+                "The cap includes monthly fees and the onboarding charge.",
+            ],
+            consequences="Damages exposure depends on the reading.",
+        )
+    ]
+    return payload
+
+
+def targeted_repair_payload(**overrides: Any) -> dict[str, Any]:
+    payload = {
+        "corrected_criterion_assessments": [],
+        "missing_criterion_assessments": [],
+        "corrected_findings": [],
+        "new_related_findings": [],
+        "finding_retractions": [],
+        "evidence": [],
+        "existing_evidence_ids": [],
+        "remaining_unresolved_deficiencies": [],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def repair_omitted_rules(*rule_ids: str) -> dict[str, Any]:
+    assessments = []
+    for rule in load_operational_rules():
+        if rule.rule_id not in rule_ids:
+            continue
+        assessments.extend(
+            _criterion_assessment(rule.rule_id, criterion.criterion_id)
+            for criterion in rule.review_criteria
+        )
+    return targeted_repair_payload(
+        missing_criterion_assessments=assessments,
+        evidence=[
+            {
+                "local_evidence_ref": "E1",
+                "page_number": 1,
+                "section_label": None,
+                "exact_quote": PARTY_QUOTE,
+            }
+        ],
+    )
+
+
+def citation_repair_payload() -> dict[str, Any]:
+    return targeted_repair_payload(
+        corrected_findings=[
+            finding_draft(
+                local_ref="F1",
+                title="Contracting parties identified",
+                description="Provider and Customer are named.",
+                finding_type="CLEAR",
+                rule_ids=["GEN-01", "GEN-02"],
+                criterion_ids=["GEN-01-C01"],
+                evidence_refs=["E1"],
+                severity="NONE",
+                materiality="NON_MATERIAL",
+            )
+        ],
+        evidence=[
+            {
+                "local_evidence_ref": "E1",
+                "page_number": 1,
+                "section_label": None,
+                "exact_quote": PARTY_QUOTE,
+            }
+        ],
+    )
+
+
+def investigation_payload(**overrides: Any) -> dict[str, Any]:
+    payload = {
+        "investigation_question_id": "Q1",
+        "updated_assessments": [],
+        "supported_interpretation": "",
+        "competing_interpretations": [],
+        "evidence": [],
+        "existing_evidence_ids": [],
+        "affected_findings": [],
+        "remaining_uncertainty": "",
+        "missing_external_information": "",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def current_findings(result: dict[str, Any]) -> list[Any]:
+    return [record.current for record in (result.get("findings") or {}).values()]
+
+
+def finding_titled(result: dict[str, Any], title: str) -> Any:
+    for finding in current_findings(result):
+        if finding.title == title:
+            return finding
+    raise AssertionError(f"finding titled {title!r} was not recorded")
 
 
 def assistant_json(payload: dict[str, Any]) -> ReviewTurn:

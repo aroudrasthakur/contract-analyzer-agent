@@ -129,7 +129,8 @@ async def inspect_review_checkpoint(
     if version and version != ARCHITECTURE_VERSION:
         inspection.health = "incompatible"
         inspection.error = (
-            f"checkpoint architecture_version {version!r} is not supported"
+            f"checkpoint architecture_version {version!r} is not supported. "
+            "Restart the analysis; historical checkpoint data was not deleted."
         )
         inspection.checkpoint_path = str(path)
         return inspection

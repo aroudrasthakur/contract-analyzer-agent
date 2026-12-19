@@ -23,7 +23,7 @@ from tests.core.conftest import make_finding
 
 def test_review_state_starts_at_version_two(sample_document) -> None:
     state = initial_review_state(sample_document, recursion_limit=80)
-    assert state["architecture_version"] == ARCHITECTURE_VERSION == "2"
+    assert state["architecture_version"] == ARCHITECTURE_VERSION == "3"
     assert state["phase"] == AnalysisPhase.PARSE_DOCUMENT
     assert state["run_status"] == AnalysisRunStatus.IN_PROGRESS
     assert state["recursion_limit"] == 80

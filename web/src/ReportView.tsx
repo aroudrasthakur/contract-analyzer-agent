@@ -51,6 +51,12 @@ export default function ReportView({
       <FindingSection title="Obligations" findings={report.obligations_findings} onOpenPage={onOpenPage} />
       <FindingSection title="Legal and commercial risk findings" findings={report.legal_risk_findings} onOpenPage={onOpenPage} />
       <FindingSection title="Completeness findings" findings={report.completeness_findings} onOpenPage={onOpenPage} />
+      <FindingSection title="Independently discovered findings" findings={report.open_ended_findings || []} onOpenPage={onOpenPage} />
+      {report.incomplete_coverage ? (
+        <Section title="Coverage">
+          <p>Required criterion coverage is incomplete.</p>
+        </Section>
+      ) : null}
       {view.company_policy_evaluations?.length ? (
         <Section title="Company-policy outcomes">
           {view.company_policy_evaluations.map((item) => (

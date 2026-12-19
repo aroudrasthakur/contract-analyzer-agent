@@ -64,6 +64,8 @@ SPAN_REPORT_GENERATION = "Report Generation"
 NODE_SPAN_NAMES: dict[str, str] = {
     "parse_document": SPAN_DOCUMENT_INGESTION,
     "initialize_review": "Initialize Review",
+    "lookup_validated_cache": "Validated Analysis Cache Lookup",
+    "load_validated_cache": "Validated Analysis Cache Load",
     "review_agent": SPAN_REVIEW_AGENT,
     "execute_tools": SPAN_TOOL_EXECUTION,
     "validate_review": "Validate Review",
@@ -335,6 +337,25 @@ class ReviewInstrumentation:
         ctx = self.persist_context()
         ctx["human_review_requested_at"] = requested_at
         return ctx
+
+    def record_cache_event(self, event: str, metadata: dict[str, Any] | None = None) -> None:
+        payload = {"cache_event": event, **(metadata or {})}
+        try:
+            self._emit("cache_event", operation="validated_analysis_cache", status="success", metadata=payload)
+        except Exception:
+            return
+
+    def record_routing_decision(self, decision: Any) -> None:
+        payload = {
+            "action": getattr(getattr(decision, "action", None), "value", getattr(decision, "action", None)),
+            "reason_codes": list(getattr(decision, "reason_codes", []) or []),
+            "targeted_criterion_count": len(getattr(decision, "targeted_criterion_ids", []) or []),
+            "targeted_finding_count": len(getattr(decision, "targeted_finding_ids", []) or []),
+        }
+        try:
+            self._emit("routing_decision", operation="validate_review", status="success", metadata=payload)
+        except Exception:
+            return
 
     def record_human_wait_from_context(self, context: Mapping[str, Any] | None) -> float | None:
         requested = None

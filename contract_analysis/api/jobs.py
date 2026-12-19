@@ -52,6 +52,7 @@ class AnalysisJobs:
         company_policies: list[CompanyPolicy] | None,
         company_policy_path: str | None,
         review_model: Any | None = None,
+        force_fresh: bool = False,
     ) -> None:
         record = self.ensure(analysis_id)
         if self.running(analysis_id):
@@ -71,6 +72,7 @@ class AnalysisJobs:
                     interactive=False,
                     review_model=review_model,
                     tracer=tracer,
+                    force_fresh=force_fresh,
                 )
                 status = state.get("run_status")
                 record.status = status.value if hasattr(status, "value") else str(status or "COMPLETE")

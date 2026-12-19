@@ -108,6 +108,7 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
                   <p className="finding-title">{finding.title}<span className="finding-chevron" aria-hidden="true">{open ? "−" : "+"}</span></p>
                   <div className="finding-meta">
                     <span>{categoryLabel(finding.category)}</span>
+                    {finding.finding_source ? <span>{finding.finding_source.replaceAll("_", " ")}</span> : null}
                     <span className={`status-${finding.status}`}>{finding.status.replaceAll("_", " ")}</span>
                     <span className={`sev-${finding.severity}`}>{finding.severity}</span>
                     {section ? <span>Section {section}</span> : null}

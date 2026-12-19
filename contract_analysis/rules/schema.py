@@ -45,6 +45,33 @@ def _non_empty_text_list(value: list[str], *, field_name: str) -> list[str]:
     return cleaned
 
 
+class ReviewCriterion(BaseModel):
+    """One persisted review criterion with a stable identifier."""
+
+    model_config = _BASE
+
+    criterion_id: str
+    description: str
+    applicability_guidance: str
+    evidence_requirements: str
+    materiality_guidance: str
+    severity_guidance: str
+    escalation_guidance: str
+
+    @field_validator(
+        "criterion_id",
+        "description",
+        "applicability_guidance",
+        "evidence_requirements",
+        "materiality_guidance",
+        "severity_guidance",
+        "escalation_guidance",
+    )
+    @classmethod
+    def required_text(cls, value: str) -> str:
+        return _non_blank_text(value)
+
+
 class OperationalRule(BaseModel):
     """One general review rule as a detailed operational checklist."""
 
@@ -55,7 +82,7 @@ class OperationalRule(BaseModel):
     category: str
     purpose: str
     extraction_requirements: list[str]
-    review_criteria: list[str]
+    review_criteria: list[ReviewCriterion]
     applicability_criteria: list[str]
     related_rule_ids: list[str]
     finding_conditions: list[str]
@@ -71,7 +98,6 @@ class OperationalRule(BaseModel):
 
     @field_validator(
         "extraction_requirements",
-        "review_criteria",
         "applicability_criteria",
         "finding_conditions",
         "evidence_requirements",
@@ -80,6 +106,16 @@ class OperationalRule(BaseModel):
     @classmethod
     def required_lists(cls, value: list[str], info) -> list[str]:  # type: ignore[no-untyped-def]
         return _non_empty_text_list(value, field_name=info.field_name)
+
+    @field_validator("review_criteria")
+    @classmethod
+    def required_criteria(cls, value: list[ReviewCriterion]) -> list[ReviewCriterion]:
+        if not value:
+            raise ValueError("review_criteria must not be empty")
+        ids = [item.criterion_id for item in value]
+        if len(ids) != len(set(ids)):
+            raise ValueError("criterion_id values must be unique within a rule")
+        return value
 
     @field_validator("related_rule_ids")
     @classmethod
@@ -95,7 +131,18 @@ class OperationalRule(BaseModel):
             raise ValueError(f"{self.rule_id} must require evidence")
         if self.rule_id in self.related_rule_ids:
             raise ValueError(f"{self.rule_id} must not list itself as a related rule")
+        for criterion in self.review_criteria:
+            if not criterion.criterion_id.startswith(f"{self.rule_id}-C"):
+                raise ValueError(
+                    f"{criterion.criterion_id} must belong to {self.rule_id}"
+                )
         return self
+
+    def criterion_ids(self) -> list[str]:
+        return [item.criterion_id for item in self.review_criteria]
+
+    def criterion_descriptions(self) -> list[str]:
+        return [item.description for item in self.review_criteria]
 
     def reviewer_payload(self) -> dict[str, object]:
         """Structured form passed to the single review agent."""

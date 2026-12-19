@@ -1,5 +1,6 @@
 """Runtime instrumentation, checkpoints, and review execution context."""
 
+from contract_analysis.runtime.analysis_cache import ValidatedAnalysisCache, cache_path_for
 from contract_analysis.runtime.adapter import ReviewRuntimeAdapter
 from contract_analysis.runtime.checkpoints import (
     REVIEW_CHECKPOINT_NAMESPACE,
@@ -32,6 +33,8 @@ __all__ = [
     "ResumeGuard",
     "ReviewRuntime",
     "ReviewRuntimeAdapter",
+    "ValidatedAnalysisCache",
+    "cache_path_for",
     "clear_analysis_thread",
     "estimate_tokens_from_messages",
     "estimate_tokens_from_text",

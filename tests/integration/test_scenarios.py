@@ -19,12 +19,14 @@ from contract_analysis.graph.execution import (
 )
 from contract_analysis.runtime.checkpoints import review_checkpoint_path
 from tests.integration.review_helpers import (
-    LIABILITY_QUOTE,
     FakeReviewModel,
     assistant_json,
     assistant_tools,
+    citation_repair_payload,
     complete_review_payload,
-    coverage_rows,
+    finding_titled,
+    human_ambiguity_payload,
+    repair_omitted_rules,
     write_contract_pdf,
 )
 
@@ -60,11 +62,11 @@ async def test_full_document_review_without_tools(tmp_path: Path) -> None:
     )
     assert len(model.calls) == 1
     assert result.get("final_report") is not None
-    assert result["architecture_version"] == "2"
+    assert result["architecture_version"] == "3"
     assert result["final_report"].overall_analysis_status in {
         OverallStatus.COMPLETE,
         OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES,
-        OverallStatus.PARTIAL,
+        OverallStatus.INCOMPLETE,
     }
     assert (tmp_path / "checkpoints.v2.sqlite").exists()
     assert not (tmp_path / "checkpoints.sqlite").exists() or True
@@ -111,13 +113,11 @@ async def test_invalid_citation_correction(tmp_path: Path) -> None:
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
     bad = complete_review_payload()
-    bad["findings"][0]["evidence"] = [
-        {"page_number": 1, "exact_quote": "this quotation is not in the contract"}
-    ]
+    bad["evidence"][0]["exact_quote"] = "this quotation is not in the contract"
     model = FakeReviewModel(
         [
             assistant_json(bad),
-            assistant_json(complete_review_payload()),
+            assistant_json(citation_repair_payload()),
         ]
     )
     result = await start_review(
@@ -128,7 +128,7 @@ async def test_invalid_citation_correction(tmp_path: Path) -> None:
         review_model=model,
     )
     assert len(model.calls) == 2
-    finding = result["findings"]["finding_parties"].current
+    finding = finding_titled(result, "Contracting parties identified")
     assert "Northbridge Analytics LLC" in finding.evidence[0].exact_quote
     assert result.get("final_report") is not None
 
@@ -138,16 +138,11 @@ async def test_missing_rule_coverage_correction(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    applicability, outcomes = coverage_rows(omit={"CMP-05"})
-    incomplete = complete_review_payload(
-        rule_applicability=applicability,
-        rule_outcomes=outcomes,
-        review_status="draft",
-    )
+    incomplete = complete_review_payload(omit_rules=["CMP-05"])
     model = FakeReviewModel(
         [
             assistant_json(incomplete),
-            assistant_json(complete_review_payload()),
+            assistant_json(repair_omitted_rules("CMP-05")),
         ]
     )
     result = await start_review(
@@ -159,6 +154,8 @@ async def test_missing_rule_coverage_correction(tmp_path: Path) -> None:
     )
     assert len(model.calls) == 2
     assert "CMP-05" in result["rule_applicability"]
+    coverage = result.get("criterion_coverage") or {}
+    assert any(getattr(entry, "rule_id", None) == "CMP-05" or (isinstance(entry, dict) and entry.get("rule_id") == "CMP-05") for entry in coverage.values())
     assert result.get("final_report") is not None
 
 
@@ -224,37 +221,7 @@ async def test_human_interrupt_and_checkpoint_resume(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap may or may not include the onboarding charge.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid could mean monthly fees only or all charges.",
-                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "consequences": "Recovery for Customer depends on the chosen reading.",
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-        human_review_questions=["Does the liability cap include the onboarding charge?"],
-    )
+    payload = human_ambiguity_payload()
     model = FakeReviewModel([assistant_json(payload)])
     paused = await start_review(
         pdf_path=pdf_path,
@@ -291,7 +258,7 @@ async def test_human_interrupt_and_checkpoint_resume(tmp_path: Path) -> None:
     assert final.get("human_decisions")
     assert report.overall_analysis_status in {
         OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES,
-        OverallStatus.PARTIAL,
+        OverallStatus.INCOMPLETE,
         OverallStatus.COMPLETE,
     }
     assert review_checkpoint_path(settings.contract_analysis_db_path).exists()
@@ -302,35 +269,7 @@ async def test_human_decision_returns_to_reviewer(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap may or may not include the onboarding charge.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid could mean monthly fees only or all charges.",
-                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "consequences": "Recovery for Customer depends on the chosen reading.",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-    )
+    payload = human_ambiguity_payload()
     model = FakeReviewModel([assistant_json(payload)])
     await start_review(
         pdf_path=pdf_path,
@@ -358,6 +297,6 @@ async def test_human_decision_returns_to_reviewer(tmp_path: Path) -> None:
         settings=settings,
         review_model=followup,
     )
-    assert len(followup.calls) == 1
+    assert len(followup.calls) == 0
     assert final.get("final_report") is not None
     assert final["human_decisions"][item.review_id].selected_interpretation == selected

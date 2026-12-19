@@ -9,6 +9,8 @@ from contract_analysis.core.models import (
     ContractType,
     ExecutionMetrics,
     Finding,
+    FindingStatus,
+    OverallStatus,
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.reporting.risks import aggregate_risks_detailed
@@ -24,6 +26,7 @@ from contract_analysis.reporting.summary import (
 )
 from contract_analysis.reporting.view import ReportView
 from contract_analysis.validation.coverage import compute_coverage_metrics
+from contract_analysis.validation.criterion_coverage import criterion_coverage_complete
 from contract_analysis.validation.policy import evaluate_company_policies
 
 
@@ -40,6 +43,14 @@ def resolve_classification(state: ReviewState) -> ContractClassification:
         explanation=f"Classification unavailable for final report. {detail}",
         evidence=[],
     )
+
+
+def _incomplete_coverage(state: ReviewState) -> bool:
+    coverage = state.get("criterion_coverage") or {}
+    if coverage:
+        return not criterion_coverage_complete(coverage)
+    metrics = compute_coverage_metrics(state)
+    return metrics.missing_evaluations > 0
 
 
 def _observe_report(report: ContractReport) -> None:
@@ -62,7 +73,11 @@ def build_report(state: ReviewState) -> ContractReport:
 
     classification = resolve_classification(state)
     metrics = compute_coverage_metrics(state)
-    all_findings = [rec.current for rec in (state.get("findings") or {}).values()]
+    all_findings = [
+        rec.current
+        for rec in (state.get("findings") or {}).values()
+        if not rec.current.retracted
+    ]
     verified, unresolved = partition_verified_findings(state)
     execution_metrics = state.get("execution_metrics") or ExecutionMetrics()
 
@@ -89,6 +104,34 @@ def build_report(state: ReviewState) -> ContractReport:
         extraction_warnings=list(document.extraction_warnings),
         execution_metrics=execution_metrics,
         overall_analysis_status=determine_overall_status(state),
+        contracting_parties=sorted(
+            {
+                party
+                for finding in all_findings
+                for party in finding.affected_parties
+            }
+        ),
+        criterion_coverage=sorted(
+            (state.get("criterion_coverage") or {}).values(),
+            key=lambda item: item.criterion_id,
+        ),
+        open_ended_findings=[
+            finding
+            for finding in all_findings
+            if finding.finding_source.value in {"OPEN_ENDED", "BOTH"}
+        ],
+        analysis_fingerprint=str(state.get("analysis_fingerprint") or ""),
+        cache_status=str(state.get("cache_status") or "fresh"),
+        identified_risk_count=sum(
+            1 for finding in all_findings if finding.status == FindingStatus.RISK_IDENTIFIED
+        ),
+        unresolved_ambiguity=any(
+            finding.status == FindingStatus.AMBIGUOUS for finding in all_findings
+        ),
+        incomplete_coverage=_incomplete_coverage(state),
+        unverified_evidence=any(
+            finding.status == FindingStatus.UNVERIFIED for finding in all_findings
+        ),
     )
     _observe_report(report)
     return report

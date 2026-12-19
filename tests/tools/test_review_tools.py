@@ -55,6 +55,7 @@ def test_absence_commentary_is_not_treated_as_source_quote(document: Document) -
     grounded = ground_quote(
         document,
         EvidenceQuoteDraft(
+            local_evidence_ref="E-ABSENCE",
             page_number=1,
             exact_quote="Pages 1-2: No indemnity language found.",
         ),

@@ -98,6 +98,7 @@ class DecisionType(StrEnum):
 class OverallStatus(StrEnum):
     COMPLETE = "COMPLETE"
     COMPLETE_WITH_UNRESOLVED_ISSUES = "COMPLETE_WITH_UNRESOLVED_ISSUES"
+    INCOMPLETE = "INCOMPLETE"
     PARTIAL = "PARTIAL"
     FAILED = "FAILED"
 
@@ -117,6 +118,8 @@ class AnalysisPhase(StrEnum):
 
     PARSE_DOCUMENT = "parse_document"
     INITIALIZE_REVIEW = "initialize_review"
+    LOOKUP_VALIDATED_CACHE = "lookup_validated_cache"
+    LOAD_VALIDATED_CACHE = "load_validated_cache"
     REVIEW_AGENT = "review_agent"
     EXECUTE_TOOLS = "execute_tools"
     VALIDATE_REVIEW = "validate_review"
@@ -142,7 +145,75 @@ class HumanResolutionStatus(StrEnum):
     UNRESOLVED = "UNRESOLVED"
 
 
-ARCHITECTURE_VERSION = "2"
+ARCHITECTURE_VERSION = "3"
+
+
+class Applicability(StrEnum):
+    APPLICABLE = "APPLICABLE"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    UNKNOWN = "UNKNOWN"
+
+
+class AssessmentStatus(StrEnum):
+    ASSESSED = "ASSESSED"
+    NOT_EXAMINED = "NOT_EXAMINED"
+    INSUFFICIENT_INFORMATION = "INSUFFICIENT_INFORMATION"
+
+
+class Materiality(StrEnum):
+    NON_MATERIAL = "NON_MATERIAL"
+    MATERIAL = "MATERIAL"
+    UNKNOWN = "UNKNOWN"
+
+
+class FindingSource(StrEnum):
+    RULEBOOK = "RULEBOOK"
+    OPEN_ENDED = "OPEN_ENDED"
+    BOTH = "BOTH"
+
+
+class InterpretationType(StrEnum):
+    EXPLICIT = "EXPLICIT"
+    INFERRED = "INFERRED"
+    UNCERTAIN = "UNCERTAIN"
+
+
+class OpenEndedReviewStatus(StrEnum):
+    ASSESSED = "ASSESSED"
+    NOT_EXAMINED = "NOT_EXAMINED"
+    INSUFFICIENT_INFORMATION = "INSUFFICIENT_INFORMATION"
+
+
+class CoverageState(StrEnum):
+    NOT_EXAMINED = "NOT_EXAMINED"
+    ASSESSMENT_RECEIVED = "ASSESSMENT_RECEIVED"
+    VALIDATION_FAILED = "VALIDATION_FAILED"
+    ASSESSED = "ASSESSED"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    UNVERIFIED = "UNVERIFIED"
+
+
+class RoutingAction(StrEnum):
+    EXECUTE_TOOLS = "EXECUTE_TOOLS"
+    REPAIR_RESPONSE = "REPAIR_RESPONSE"
+    INVESTIGATE_TARGETED = "INVESTIGATE_TARGETED"
+    REQUEST_HUMAN_REVIEW = "REQUEST_HUMAN_REVIEW"
+    GENERATE_REPORT = "GENERATE_REPORT"
+    FAIL_ANALYSIS = "FAIL_ANALYSIS"
+
+
+class InvestigationSource(StrEnum):
+    CONTRACT = "CONTRACT"
+    AVAILABLE_TOOL = "AVAILABLE_TOOL"
+    COMPANY_POLICY = "COMPANY_POLICY"
+    HUMAN = "HUMAN"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class ResponseSchemaName(StrEnum):
+    REVIEW = "ReviewResponse"
+    TARGETED = "TargetedReviewResponse"
+    INVESTIGATION = "InvestigationResponse"
 
 
 class CriterionEvaluationStatus(StrEnum):
@@ -213,6 +284,9 @@ class Document(BaseModel):
     pages: list[Page]
     extraction_warnings: list[str] = Field(default_factory=list)
     extraction_warning_details: list[ExtractionWarning] = Field(default_factory=list)
+    normalized_content_hash: str = ""
+    parser_id: str = "pymupdf"
+    parser_config: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("document_id")
     @classmethod
@@ -304,12 +378,23 @@ class CriterionAssessment(BaseModel):
     model_config = _BASE
 
     rule_id: str
-    criterion_index: int
-    criterion_text: str
-    evaluation_status: CriterionEvaluationStatus
-    explanation: str
+    criterion_index: int = 0
+    criterion_id: str = ""
+    criterion_text: str = ""
+    evaluation_status: CriterionEvaluationStatus = CriterionEvaluationStatus.UNKNOWN
+    explanation: str = ""
     supporting_evidence: list[Evidence] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
+    applicability: Applicability = Applicability.UNKNOWN
+    assessment_status: AssessmentStatus = AssessmentStatus.NOT_EXAMINED
+    proposed_outcome: FindingStatus = FindingStatus.UNVERIFIED
+    reasoning: str = ""
+    evidence_ids: list[str] = Field(default_factory=list)
+    materiality: Materiality = Materiality.UNKNOWN
+    materiality_justification: str = ""
+    severity: Severity | None = None
+    severity_justification: str = ""
+    coverage_state: CoverageState = CoverageState.NOT_EXAMINED
 
     @field_validator("criterion_index")
     @classmethod
@@ -360,6 +445,12 @@ class Finding(BaseModel):
     conflicting_evidence: list[Evidence] = Field(default_factory=list)
     verification_status: Verdict | None = None
     human_resolution: HumanResolutionStatus = HumanResolutionStatus.NOT_REQUIRED
+    finding_source: FindingSource = FindingSource.RULEBOOK
+    materiality: Materiality = Materiality.UNKNOWN
+    materiality_justification: str = ""
+    related_criterion_ids: list[str] = Field(default_factory=list)
+    local_finding_reference: str = ""
+    retracted: bool = False
 
     @model_validator(mode="after")
     def validate_status_severity_evidence(self) -> Finding:
@@ -537,6 +628,18 @@ class RuleCoverageEntry(BaseModel):
     evaluated: bool
     finding_ids: list[str] = Field(default_factory=list)
     status_summary: str = ""
+    criterion_ids: list[str] = Field(default_factory=list)
+
+
+class CriterionCoverageEntry(BaseModel):
+    model_config = _BASE
+
+    rule_id: str
+    criterion_id: str
+    coverage_state: CoverageState = CoverageState.NOT_EXAMINED
+    proposed_outcome: FindingStatus | None = None
+    applicability: Applicability = Applicability.UNKNOWN
+    assessment_status: AssessmentStatus = AssessmentStatus.NOT_EXAMINED
 
 
 class ContractReport(BaseModel):
@@ -559,6 +662,15 @@ class ContractReport(BaseModel):
     extraction_warnings: list[str] = Field(default_factory=list)
     execution_metrics: ExecutionMetrics
     overall_analysis_status: OverallStatus
+    contracting_parties: list[str] = Field(default_factory=list)
+    criterion_coverage: list[CriterionCoverageEntry] = Field(default_factory=list)
+    open_ended_findings: list[Finding] = Field(default_factory=list)
+    analysis_fingerprint: str = ""
+    cache_status: str = "fresh"
+    identified_risk_count: int = 0
+    unresolved_ambiguity: bool = False
+    incomplete_coverage: bool = False
+    unverified_evidence: bool = False
 
     @field_validator("document_id")
     @classmethod
@@ -670,6 +782,130 @@ class ReviewTurn(BaseModel):
     classification: ContractClassification | None = None
     rule_applicability: list[RuleAssignment] = Field(default_factory=list)
     rule_outcomes: list[RuleOutcome] = Field(default_factory=list)
+
+
+class SharedEvidenceEntry(BaseModel):
+    """Response-local evidence supplied by the model. Python assigns the stable id."""
+
+    model_config = _BASE
+
+    local_evidence_ref: str
+    page_number: int
+    section_label: str | None = None
+    exact_quote: str
+    start_offset: int | None = None
+    end_offset: int | None = None
+
+    @field_validator("local_evidence_ref", "exact_quote")
+    @classmethod
+    def non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("page_number")
+    @classmethod
+    def page_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("page_number must be >= 1")
+        return value
+
+
+class VerifiedEvidence(BaseModel):
+    model_config = _BASE
+
+    evidence_id: str
+    document_id: str
+    page_number: int
+    start_offset: int
+    end_offset: int
+    exact_quote: str
+    section_label: str | None = None
+    citation_verified: bool = True
+
+
+class ExtractedFact(BaseModel):
+    model_config = _BASE
+
+    local_fact_reference: str
+    fact_type: str
+    subject: str
+    predicate: str
+    raw_value: str
+    normalized_value: str | None = None
+    unit: str | None = None
+    responsible_party: str | None = None
+    beneficiary_party: str | None = None
+    conditions: list[str] = Field(default_factory=list)
+    exceptions: list[str] = Field(default_factory=list)
+    effective_period: str | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    interpretation_type: InterpretationType = InterpretationType.EXPLICIT
+
+
+class InterpretationCandidate(BaseModel):
+    model_config = _BASE
+
+    candidate_reference: str
+    interpretation: str
+    supporting_evidence: list[str] = Field(default_factory=list)
+    relevant_conditions: list[str] = Field(default_factory=list)
+    practical_consequences: str = ""
+
+
+class InvestigationRequest(BaseModel):
+    model_config = _BASE
+
+    related_rule_ids: list[str] = Field(default_factory=list)
+    related_criterion_ids: list[str] = Field(default_factory=list)
+    related_finding_references: list[str] = Field(default_factory=list)
+    unresolved_question: str
+    reason: str
+    information_required: str
+    expected_source: InvestigationSource
+    expected_contribution: str = ""
+
+
+class RoutingDecision(BaseModel):
+    model_config = _BASE
+
+    action: RoutingAction
+    reason_codes: list[str] = Field(default_factory=list)
+    targeted_criterion_ids: list[str] = Field(default_factory=list)
+    targeted_finding_ids: list[str] = Field(default_factory=list)
+    required_tool_requests: list[str] = Field(default_factory=list)
+    repair_history: list[str] = Field(default_factory=list)
+    remaining_unresolved_issues: list[str] = Field(default_factory=list)
+
+
+class EscalationDecision(BaseModel):
+    model_config = _BASE
+
+    required: bool
+    reason_codes: list[str] = Field(default_factory=list)
+    related_finding_ids: list[str] = Field(default_factory=list)
+    related_criterion_ids: list[str] = Field(default_factory=list)
+    information_required: list[str] = Field(default_factory=list)
+    evidence_ids: list[str] = Field(default_factory=list)
+    materiality_basis: str = ""
+
+
+class AnalysisFingerprint(BaseModel):
+    model_config = _BASE
+
+    fingerprint: str
+    pdf_hash: str
+    normalized_document_hash: str
+    rulebook_hash: str
+    policy_hash: str
+    review_date: str | None = None
+    parser_id: str
+    model_provider: str
+    model_id: str
+    schema_hash: str
+    prompt_hash: str
+    tool_hash: str
+    validation_id: str
 
 
 # Names in the architecture brief, mapped onto the models above.

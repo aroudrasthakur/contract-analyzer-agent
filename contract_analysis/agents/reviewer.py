@@ -7,41 +7,44 @@ from typing import Any
 
 from contract_analysis.agents.review_context import prepare_review_messages
 from contract_analysis.agents.review_parse import (
-    coverage_gaps,
+    materialize_investigation,
     materialize_review,
-    parse_review_draft,
+    materialize_targeted,
+    parse_structured_response,
 )
-from contract_analysis.agents.review_schemas import ReviewAgentResult, ReviewTurnKind
+from contract_analysis.agents.review_schemas import (
+    InvestigationResponse,
+    ReviewAgentResult,
+    ReviewResponse,
+    ReviewTurnKind,
+    TargetedReviewResponse,
+)
 from contract_analysis.core.models import (
     ConversationMessage,
     Document,
     ExecutionMetrics,
-    FindingStatus,
     ReviewTurn,
-    ToolCall,
-    Verdict,
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.tools.review import review_tool_schemas
+from contract_analysis.validation.criterion_coverage import missing_criterion_ids
+
+
+def _schema_for_state(state: ReviewState) -> str:
+    return str((state.get("observability_context") or {}).get("response_schema") or "ReviewResponse")
 
 
 def _purpose_for_state(state: ReviewState) -> str:
+    schema = _schema_for_state(state)
+    if schema == "TargetedReviewResponse":
+        return "repair"
+    if schema == "InvestigationResponse":
+        if state.get("human_decisions"):
+            return "human_clarification"
+        return "investigation"
     if (state.get("validation_feedback") or "").strip():
-        return "correction"
-    verification = state.get("verification_results") or {}
-    if any(
-        getattr(item, "verdict", None) in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}
-        for item in verification.values()
-    ):
-        return "reassessment"
-    findings = state.get("findings") or {}
-    if any(
-        record.current.status == FindingStatus.UNVERIFIED
-        or record.current.verification_status == Verdict.UNSUPPORTED
-        for record in findings.values()
-    ):
-        return "reassessment"
-    return "review_agent"
+        return "repair"
+    return "initial_review"
 
 
 def _metrics_from(model: Any, instrumentation: Any | None, state: ReviewState) -> ExecutionMetrics | None:
@@ -73,67 +76,10 @@ async def _complete_once(
         if "iteration" in signature.parameters:
             kwargs["iteration"] = iteration
         if "request_kind" in signature.parameters:
-            kwargs["request_kind"] = "repair" if purpose == "correction" else "initial"
+            kwargs["request_kind"] = "repair" if purpose == "repair" else "initial"
     except (TypeError, ValueError):
         pass
     return await model.complete(messages, **kwargs)
-
-
-def _merged_coverage_gaps(state: ReviewState, materialized: dict[str, Any]) -> list[str]:
-    applicability = {
-        item.rule_id: item for item in (state.get("rule_applicability") or {}).values()
-    }
-    for item in materialized.get("rule_applicability") or []:
-        applicability[item.rule_id] = item
-    outcomes = {item.rule_id: item for item in (state.get("rule_outcomes") or {}).values()}
-    for item in materialized.get("rule_outcomes") or []:
-        outcomes[item.rule_id] = item
-    return coverage_gaps(
-        applicability=list(applicability.values()),
-        outcomes=list(outcomes.values()),
-    )
-
-
-def _investigation_ids(findings: list) -> list[str]:
-    ids: list[str] = []
-    for finding in findings:
-        if finding.status == FindingStatus.UNVERIFIED:
-            ids.append(finding.finding_id)
-        elif finding.verification_status in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
-            ids.append(finding.finding_id)
-    return ids
-
-
-def _human_ids(findings: list) -> list[str]:
-    return [
-        finding.finding_id
-        for finding in findings
-        if finding.status == FindingStatus.AMBIGUOUS
-        or finding.verification_status == Verdict.AMBIGUOUS
-    ]
-
-
-def _classify_kind(
-    *,
-    draft_status: str,
-    corrected: bool,
-    needs_investigation: bool,
-    needs_human: bool,
-    coverage_gaps: list[str],
-    review_complete: bool,
-) -> ReviewTurnKind:
-    status = (draft_status or "").strip().lower()
-    if status == "complete" and not coverage_gaps and not needs_human and not needs_investigation:
-        return ReviewTurnKind.COMPLETE
-    if corrected:
-        return ReviewTurnKind.CORRECTED_REVIEW
-    if needs_human or status == "needs_human":
-        return ReviewTurnKind.NEEDS_HUMAN
-    if needs_investigation or status == "needs_investigation" or coverage_gaps:
-        return ReviewTurnKind.NEEDS_INVESTIGATION
-    if review_complete:
-        return ReviewTurnKind.COMPLETE
-    return ReviewTurnKind.REVIEW_DRAFT
 
 
 class ReviewAgent:
@@ -169,6 +115,7 @@ class ReviewAgent:
             raise ValueError("ReviewState.document is required")
         messages = prepare_review_messages(state, document_metadata=document_metadata)
         purpose = _purpose_for_state(state)
+        schema_name = _schema_for_state(state)
         metrics_before = state.get("execution_metrics")
         resolved_iteration = iteration
         if resolved_iteration is None and isinstance(metrics_before, ExecutionMetrics):
@@ -194,6 +141,7 @@ class ReviewAgent:
                 validation_feedback=f"MODEL FAILURE\n{error}",
                 execution_metrics=_metrics_from(self._model, self._instrumentation, state),
                 request_purpose=purpose,
+                response_schema=schema_name,
             )
 
         assistant = turn.message
@@ -219,27 +167,15 @@ class ReviewAgent:
                 pending_tool_calls=tool_calls,
                 execution_metrics=metrics,
                 request_purpose=purpose,
+                response_schema=schema_name,
             )
 
-        draft, parse_error = parse_review_draft(assistant.content)
-        if draft is None and turn.findings:
-            # Protocol-level ReviewTurn already carried structured findings.
-            return ReviewAgentResult(
-                kind=ReviewTurnKind.REVIEW_DRAFT,
-                message=assistant,
-                messages=full_messages,
-                findings=list(turn.findings),
-                classification=turn.classification,
-                rule_applicability=list(turn.rule_applicability),
-                rule_outcomes=list(turn.rule_outcomes),
-                execution_metrics=metrics,
-                request_purpose=purpose,
-            )
-        if draft is None:
+        parsed, parse_error = parse_structured_response(assistant.content, schema_name=schema_name)
+        if parsed is None:
             feedback = (
                 "STRUCTURED OUTPUT PARSING FAILURE\n"
                 f"{parse_error or 'unable to parse review output'}\n"
-                "Return valid structured review JSON or tool calls."
+                "Return valid structured JSON for the requested schema or tool calls."
             )
             return ReviewAgentResult(
                 kind=ReviewTurnKind.PARSE_ERROR,
@@ -249,69 +185,48 @@ class ReviewAgent:
                 validation_feedback=feedback,
                 execution_metrics=metrics,
                 request_purpose=purpose,
+                response_schema=schema_name,
             )
 
-        materialized = materialize_review(draft, document)
-        findings = materialized["findings"]
-        coverage = _merged_coverage_gaps(state, materialized)
-        investigation_ids = _investigation_ids(findings)
-        human_ids = _human_ids(findings)
-        questions = [q for q in draft.human_review_questions if str(q).strip()]
-        for finding in findings:
-            for item in finding.missing_information:
-                if item not in questions and finding.status == FindingStatus.AMBIGUOUS:
-                    questions.append(item)
-        needs_human = bool(
-            draft.needs_human_judgment
-            or human_ids
-            or questions
-            or (draft.review_status or "").strip().lower() == "needs_human"
-        )
-        status = (draft.review_status or "").strip().lower()
-        needs_investigation = bool(
-            investigation_ids
-            or coverage
-            or status == "needs_investigation"
-            or (draft.needs_additional_investigation and status != "complete")
-        )
-        review_complete = status == "complete" and not coverage and not needs_investigation
-        corrected = bool((state.get("validation_feedback") or "").strip())
-        kind = _classify_kind(
-            draft_status=draft.review_status,
-            corrected=corrected,
-            needs_investigation=needs_investigation,
-            needs_human=needs_human,
-            coverage_gaps=coverage,
-            review_complete=review_complete,
-        )
-        if self._instrumentation is not None and materialized["verification_results"]:
-            counts = {verdict: 0 for verdict in Verdict}
-            for item in materialized["verification_results"]:
-                counts[item.verdict] = counts.get(item.verdict, 0) + 1
-            self._instrumentation.record_semantic_review(
-                supported=counts.get(Verdict.SUPPORTED, 0),
-                partially_supported=counts.get(Verdict.PARTIALLY_SUPPORTED, 0),
-                unsupported=counts.get(Verdict.UNSUPPORTED, 0),
-                ambiguous=counts.get(Verdict.AMBIGUOUS, 0),
-            )
+        existing = state.get("verified_evidence") or {}
+        if isinstance(parsed, ReviewResponse):
+            materialized = materialize_review(parsed, document)
+            kind = ReviewTurnKind.REVIEW_DRAFT
+        elif isinstance(parsed, TargetedReviewResponse):
+            materialized = materialize_targeted(parsed, document, existing)
+            kind = ReviewTurnKind.CORRECTED_REVIEW
+        elif isinstance(parsed, InvestigationResponse):
+            materialized = materialize_investigation(parsed, document, existing)
+            kind = ReviewTurnKind.NEEDS_INVESTIGATION
+        else:
+            materialized = {}
+            kind = ReviewTurnKind.PARSE_ERROR
+
+        coverage = dict(state.get("criterion_coverage") or {})
+        gaps = missing_criterion_ids(coverage) if coverage else []
+        extra = {
+            "materialized": {
+                key: value
+                for key, value in materialized.items()
+                if key not in {"findings", "classification", "rule_applicability", "rule_outcomes"}
+            },
+            "validation_errors": list(materialized.get("validation_errors") or []),
+        }
         return ReviewAgentResult(
             kind=kind,
             message=assistant,
             messages=full_messages,
-            findings=findings,
-            classification=materialized["classification"],
-            rule_applicability=materialized["rule_applicability"],
-            rule_outcomes=materialized["rule_outcomes"],
-            verification_results=materialized["verification_results"],
-            needs_additional_investigation=needs_investigation,
-            needs_human_judgment=needs_human,
-            review_complete=review_complete and not needs_human,
-            human_review_questions=questions,
-            investigation_finding_ids=investigation_ids,
-            human_review_finding_ids=human_ids,
-            coverage_gaps=coverage,
+            findings=list(materialized.get("findings") or []),
+            classification=materialized.get("classification"),
+            rule_applicability=list(materialized.get("rule_applicability") or []),
+            rule_outcomes=list(materialized.get("rule_outcomes") or []),
+            verification_results=list(materialized.get("verification_results") or []),
+            coverage_gaps=gaps,
             execution_metrics=metrics,
             request_purpose=purpose,
+            response_schema=schema_name,
+            extra=extra,
+            validation_feedback="\n".join(materialized.get("validation_errors") or []),
         )
 
 

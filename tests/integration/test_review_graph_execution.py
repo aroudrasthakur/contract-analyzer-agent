@@ -17,6 +17,8 @@ from tests.integration.review_helpers import (
     assistant_json,
     assistant_tools,
     complete_review_payload,
+    finding_titled,
+    human_ambiguity_payload,
     write_contract_pdf,
 )
 
@@ -76,40 +78,7 @@ async def test_resume_after_sqlite_reopen(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap language supports competing readings.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid is undefined.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
-                    }
-                ],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "consequences": "Damages exposure depends on the reading.",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-    )
+    payload = human_ambiguity_payload()
     await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -174,4 +143,4 @@ async def test_metrics_preserved_across_tool_cycle(tmp_path: Path) -> None:
     assert metrics.review_iterations >= 1
     stored = await get_review_metrics("review_metrics", settings=settings)
     assert stored["execution_metrics"]["review_iterations"] >= 1
-    assert stored["checkpoint_namespace"] == "architecture_v2"
+    assert stored["checkpoint_namespace"] == "architecture_v3"

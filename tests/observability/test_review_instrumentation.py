@@ -181,7 +181,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
     completed = [e for e in events if e["event_type"] == "llm_completed"]
     assert completed
     assert completed[0]["analysis_id"] == "rev"
-    assert completed[0]["architecture_version"] == "2"
+    assert completed[0]["architecture_version"] == "3"
     assert SECRET_CLAUSE not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
 
 

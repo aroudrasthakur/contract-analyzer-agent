@@ -39,6 +39,12 @@ from tests.integration.review_helpers import (
     assistant_json,
     assistant_tools,
     complete_review_payload,
+    finding_draft,
+    finding_titled,
+    human_ambiguity_payload,
+    investigation_payload,
+    repair_omitted_rules,
+    targeted_repair_payload,
     write_contract_pdf,
 )
 
@@ -146,7 +152,7 @@ async def test_clean_contract_complete_coverage_without_human_review(tmp_path: P
     assert set(result["rule_outcomes"]) == set(ALL_GENERAL_RULE_IDS)
     assert not result.get("human_review_items")
     assert not await is_review_interrupted("case_clean", settings=settings)
-    finding = result["findings"]["finding_parties"].current
+    finding = finding_titled(result, "Contracting parties identified")
     assert finding.evidence[0].chunk_id == ""
     assert finding.verification_status.value == "SUPPORTED"
     assert finding.evidence[0].citation_match.value in {"EXACT", "UNCHECKED"}
@@ -160,56 +166,39 @@ async def test_termination_contradiction_escalates_with_both_passages(tmp_path: 
     pdf_path = tmp_path / "contradiction.pdf"
     _write_pages(pdf_path, TERMINATION_PAGE_1, TERMINATION_PAGE_2)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
+    payload = complete_review_payload()
+    payload["evidence"].extend(
+        [
             {
-                "finding_id": "finding_notice_conflict",
-                "rule_id": "LIF-01",
-                "title": "Conflicting convenience termination notice periods",
-                "observation": "Sections 4.1 and 9.2 state different notice periods for the same trigger.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Both clauses address convenience termination and cannot both control.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "thirty (30) days written notice for convenience",
-                        "section_id": "4.1",
-                    }
-                ],
-                "conflicting_evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "ninety (90) days written notice for the same convenience termination event",
-                        "section_id": "9.2",
-                    }
-                ],
-                "alternative_interpretations": [
-                    "Section 4.1's 30-day convenience notice controls.",
-                    "Section 9.2's 90-day convenience notice controls.",
-                ],
-                "consequences": "Exit timing depends on which notice period is applied.",
-                "human_review_question": (
-                    "Which convenience-termination notice period controls: 30 days in "
-                    "Section 4.1 or 90 days in Section 9.2?"
-                ),
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
+                "local_evidence_ref": "E2",
+                "page_number": 1,
+                "exact_quote": "thirty (30) days written notice for convenience",
+            },
             {
-                "finding_id": "finding_notice_conflict",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The two convenience-termination clauses conflict.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-        human_review_questions=[
-            "Which convenience-termination notice period controls: 30 days in Section 4.1 or 90 days in Section 9.2?"
-        ],
+                "local_evidence_ref": "E3",
+                "page_number": 2,
+                "exact_quote": "ninety (90) days written notice for the same convenience termination event",
+            },
+        ]
     )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-NOTICE",
+            title="Conflicting convenience termination notice periods",
+            description="Sections 4.1 and 9.2 state different notice periods for the same trigger.",
+            finding_type="AMBIGUOUS",
+            rule_ids=["LIF-01"],
+            criterion_ids=["LIF-01-C01"],
+            evidence_refs=["E2"],
+            conflicting_evidence_refs=["E3"],
+            severity="HIGH",
+            interpretations=[
+                "Section 4.1's 30-day convenience notice controls.",
+                "Section 9.2's 90-day convenience notice controls.",
+            ],
+            consequences="Exit timing depends on which notice period is applied.",
+        )
+    ]
     result = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -234,58 +223,45 @@ async def test_distinct_notice_periods_are_not_automatic_contradictions(tmp_path
     pdf_path = tmp_path / "distinct.pdf"
     _write_pages(pdf_path, DISTINCT_NOTICE_PAGE)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
+    payload = complete_review_payload()
+    payload["evidence"].extend(
+        [
             {
-                "finding_id": "finding_convenience_notice",
-                "rule_id": "LIF-01",
-                "title": "Convenience termination notice is 30 days",
-                "observation": "Convenience termination requires thirty days' notice.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "Section 4.1 states a convenience notice period.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "terminate this Agreement for convenience upon thirty (30) days written notice",
-                        "section_id": "4.1",
-                    }
-                ],
-                "verification_status": "SUPPORTED",
+                "local_evidence_ref": "E2",
+                "page_number": 1,
+                "exact_quote": "terminate this Agreement for convenience upon thirty (30) days written notice",
             },
             {
-                "finding_id": "finding_cure_period",
-                "rule_id": "LIF-02",
-                "title": "Material-breach cure period is 90 days",
-                "observation": "Material breach may be terminated after a ninety-day cure period.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "Section 9.2 addresses a different trigger from convenience termination.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "terminate for material breach if the breach remains uncured for ninety (90) days after written notice",
-                        "section_id": "9.2",
-                    }
-                ],
-                "verification_status": "SUPPORTED",
+                "local_evidence_ref": "E3",
+                "page_number": 1,
+                "exact_quote": "terminate for material breach if the breach remains uncured for ninety (90) days after written notice",
             },
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_convenience_notice",
-                "verdict": "SUPPORTED",
-                "explanation": "The convenience clause is quoted accurately.",
-            },
-            {
-                "finding_id": "finding_cure_period",
-                "verdict": "SUPPORTED",
-                "explanation": "The cure clause is quoted accurately.",
-            },
-        ],
+        ]
     )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-CONV",
+            title="Convenience termination notice is 30 days",
+            description="Convenience termination requires thirty days' notice.",
+            finding_type="CLEAR",
+            rule_ids=["LIF-01"],
+            criterion_ids=["LIF-01-C01"],
+            evidence_refs=["E2"],
+            severity="NONE",
+            materiality="NON_MATERIAL",
+        ),
+        finding_draft(
+            local_ref="F-CURE",
+            title="Material-breach cure period is 90 days",
+            description="Material breach may be terminated after a ninety-day cure period.",
+            finding_type="CLEAR",
+            rule_ids=["LIF-02"],
+            criterion_ids=["LIF-02-C01"],
+            evidence_refs=["E3"],
+            severity="NONE",
+            materiality="NON_MATERIAL",
+        ),
+    ]
     result = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -312,64 +288,56 @@ async def test_financial_discrepancy_keeps_implementation_fee_separate(tmp_path:
     difference = calc.compute("subtract", {"a": "300000", "b": recurring.result})
     assert recurring.result == "288000.00"
     assert difference.result == "12000.00"
-    payload = complete_review_payload(
-        findings=[
+    payload = complete_review_payload()
+    payload["evidence"].extend(
+        [
             {
-                "finding_id": "finding_fee_mismatch",
-                "rule_id": "FIN-01",
-                "title": "Stated total does not match recurring fees",
-                "observation": (
-                    "Monthly fees of $12,000 for 24 months equal $288,000, while the "
-                    "contract states $300,000, a difference of $12,000."
-                ),
-                "status": "RISK_IDENTIFIED",
-                "severity": "HIGH",
-                "confidence": "HIGH",
-                "reasoning": "The recurring total was computed independently of the implementation fee.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Customer shall pay $12,000 per month for 24 months.",
-                        "section_id": "3",
-                    },
-                    {
-                        "page_number": 1,
-                        "exact_quote": "The stated total contract value is $300,000.",
-                        "section_id": "3",
-                    },
-                ],
-                "related_evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "A separate implementation fee of $18,000 is due on the Effective Date.",
-                        "section_id": "3",
-                    }
-                ],
-                "calculation_records": [
-                    {
-                        "operation": "recurring_total",
-                        "input_values": {"amount": "12000", "periods": "24"},
-                        "result": "288000.00",
-                        "currency": "USD",
-                    },
-                    {
-                        "operation": "subtract",
-                        "input_values": {"a": "300000", "b": "288000.00"},
-                        "result": "12000.00",
-                        "currency": "USD",
-                    },
-                ],
-                "verification_status": "SUPPORTED",
-            }
-        ],
-        verification_results=[
+                "local_evidence_ref": "E2",
+                "page_number": 1,
+                "exact_quote": "Customer shall pay $12,000 per month for 24 months.",
+            },
             {
-                "finding_id": "finding_fee_mismatch",
-                "verdict": "SUPPORTED",
-                "explanation": "The quoted fee language supports the arithmetic discrepancy.",
-            }
-        ],
+                "local_evidence_ref": "E3",
+                "page_number": 1,
+                "exact_quote": "The stated total contract value is $300,000.",
+            },
+            {
+                "local_evidence_ref": "E4",
+                "page_number": 1,
+                "exact_quote": "A separate implementation fee of $18,000 is due on the Effective Date.",
+            },
+        ]
     )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-FEE",
+            title="Stated total does not match recurring fees",
+            description=(
+                "Monthly fees of $12,000 for 24 months equal $288,000, while the "
+                "contract states $300,000, a difference of $12,000."
+            ),
+            finding_type="RISK_IDENTIFIED",
+            rule_ids=["FIN-01"],
+            criterion_ids=["FIN-01-C01"],
+            evidence_refs=["E2", "E3"],
+            related_evidence_refs=["E4"],
+            severity="HIGH",
+            calculation_records=[
+                {
+                    "operation": "recurring_total",
+                    "input_values": {"amount": "12000", "periods": "24"},
+                    "result": "288000.00",
+                    "currency": "USD",
+                },
+                {
+                    "operation": "subtract",
+                    "input_values": {"a": "300000", "b": "288000.00"},
+                    "result": "12000.00",
+                    "currency": "USD",
+                },
+            ],
+        )
+    ]
     result = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -377,7 +345,7 @@ async def test_financial_discrepancy_keeps_implementation_fee_separate(tmp_path:
         interactive=False,
         review_model=FakeReviewModel([assistant_json(payload)]),
     )
-    finding = result["findings"]["finding_fee_mismatch"].current
+    finding = finding_titled(result, "Stated total does not match recurring fees")
     assert "$288,000" in finding.observation
     assert "$300,000" in finding.observation
     assert "$12,000" in finding.observation
@@ -392,77 +360,71 @@ async def test_liability_exception_reassesses_universal_cap(tmp_path: Path) -> N
     pdf_path = tmp_path / "liability.pdf"
     _write_pages(pdf_path, LIABILITY_PAGE_1, LIABILITY_PAGE_2)
     settings = _settings(tmp_path)
-    first = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability_cap",
-                "rule_id": "RSK-01",
-                "title": "Universal liability cap",
-                "observation": "Provider liability is capped at $100,000 in all cases.",
-                "status": "RISK_IDENTIFIED",
-                "severity": "HIGH",
-                "confidence": "MEDIUM",
-                "reasoning": "Section 8 states a $100,000 cap.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed $100,000.",
-                        "section_id": "8",
-                    }
-                ],
-                "verification_status": "PARTIALLY_SUPPORTED",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability_cap",
-                "verdict": "PARTIALLY_SUPPORTED",
-                "explanation": "The cap is stated, but exceptions were not assessed.",
-            }
-        ],
-        review_status="needs_investigation",
-        needs_additional_investigation=True,
+    first = complete_review_payload()
+    first["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 2,
+            "exact_quote": "Provider's aggregate liability shall not exceed $100,000.",
+        }
     )
-    second = complete_review_payload(
-        findings=[
+    first["findings"] = [
+        finding_draft(
+            local_ref="F-CAP",
+            title="Universal liability cap",
+            description="Provider liability is capped at $100,000 in all cases.",
+            finding_type="RISK_IDENTIFIED",
+            rule_ids=["RSK-01"],
+            criterion_ids=["RSK-01-C01"],
+            evidence_refs=["E2"],
+            severity="HIGH",
+        )
+    ]
+    first["unresolved_questions"] = [
+        {
+            "related_rule_ids": ["RSK-01"],
+            "related_criterion_ids": ["RSK-01-C01"],
+            "related_finding_references": ["F-CAP"],
+            "unresolved_question": "Does Section 9 create exceptions to the Section 8 liability cap?",
+            "reason": "The first assessment treated the cap as universal without examining the exception clause.",
+            "information_required": "The text of Section 9 and its relationship to Section 8.",
+            "expected_source": "CONTRACT",
+            "expected_contribution": "Determine whether the cap is qualified by identified exceptions.",
+        }
+    ]
+    second = investigation_payload(
+        investigation_question_id="Q-CAP",
+        supported_interpretation="Section 9 qualifies the Section 8 cap.",
+        evidence=[
             {
-                "finding_id": "finding_liability_cap",
-                "rule_id": "RSK-01",
-                "title": "Liability cap with identified exceptions",
-                "observation": (
+                "local_evidence_ref": "E2",
+                "page_number": 2,
+                "exact_quote": "Provider's aggregate liability shall not exceed $100,000.",
+            },
+            {
+                "local_evidence_ref": "E3",
+                "page_number": 2,
+                "exact_quote": (
+                    "The limitation in Section 8 does not apply to Provider's fraud, "
+                    "willful misconduct, or infringement of third-party rights."
+                ),
+            },
+        ],
+        affected_findings=[
+            finding_draft(
+                local_ref="F-CAP",
+                title="Liability cap with identified exceptions",
+                description=(
                     "Provider liability is capped at $100,000 except for fraud, "
                     "willful misconduct, or third-party infringement."
                 ),
-                "status": "RISK_IDENTIFIED",
-                "severity": "MEDIUM",
-                "confidence": "HIGH",
-                "reasoning": "Section 9 qualifies the Section 8 cap.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed $100,000.",
-                        "section_id": "8",
-                    }
-                ],
-                "related_evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": (
-                            "The limitation in Section 8 does not apply to Provider's fraud, "
-                            "willful misconduct, or infringement of third-party rights."
-                        ),
-                        "section_id": "9",
-                    }
-                ],
-                "verification_status": "SUPPORTED",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability_cap",
-                "verdict": "SUPPORTED",
-                "explanation": "The cap and its exceptions are both cited.",
-            }
+                finding_type="RISK_IDENTIFIED",
+                rule_ids=["RSK-01"],
+                criterion_ids=["RSK-01-C01"],
+                evidence_refs=["E2"],
+                related_evidence_refs=["E3"],
+                severity="MEDIUM",
+            )
         ],
     )
     model = FakeReviewModel([assistant_json(first), assistant_json(second)])
@@ -474,7 +436,7 @@ async def test_liability_exception_reassesses_universal_cap(tmp_path: Path) -> N
         review_model=model,
     )
     assert len(model.calls) == 2
-    finding = result["findings"]["finding_liability_cap"].current
+    finding = finding_titled(result, "Liability cap with identified exceptions")
     assert "except" in finding.observation.lower() or "exception" in finding.title.lower()
     related = " ".join(ev.exact_quote for ev in finding.related_evidence)
     assert "does not apply" in related
@@ -486,59 +448,46 @@ async def test_incorrect_citation_is_corrected_by_same_reviewer(tmp_path: Path) 
     pdf_path = tmp_path / "citation.pdf"
     _write_pages(pdf_path, FINANCIAL_PAGE)
     settings = _settings(tmp_path)
-    bad = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_monthly_fee",
-                "rule_id": "FIN-01",
-                "title": "Monthly fee",
-                "observation": "The monthly fee is $15,000.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "The fee clause was cited incorrectly.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Customer shall pay $15,000 per month for 24 months.",
-                    }
-                ],
-                "verification_status": "UNSUPPORTED",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_monthly_fee",
-                "verdict": "UNSUPPORTED",
-                "explanation": "The quoted amount and page are not in the contract.",
-            }
-        ],
+    bad = complete_review_payload()
+    bad["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 2,
+            "exact_quote": "Customer shall pay $15,000 per month for 24 months.",
+        }
     )
-    good = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_monthly_fee",
-                "rule_id": "FIN-01",
-                "title": "Monthly fee",
-                "observation": "The monthly fee is $12,000.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "Section 3 states the monthly fee.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Customer shall pay $12,000 per month for 24 months.",
-                    }
-                ],
-                "verification_status": "SUPPORTED",
-            }
+    bad["findings"] = [
+        finding_draft(
+            local_ref="F-FEE",
+            title="Monthly fee",
+            description="The monthly fee is $15,000.",
+            finding_type="CLEAR",
+            rule_ids=["FIN-01"],
+            criterion_ids=["FIN-01-C01"],
+            evidence_refs=["E2"],
+            severity="NONE",
+            materiality="NON_MATERIAL",
+        )
+    ]
+    good = targeted_repair_payload(
+        corrected_findings=[
+            finding_draft(
+                local_ref="F-FEE",
+                title="Monthly fee",
+                description="The monthly fee is $12,000.",
+                finding_type="CLEAR",
+                rule_ids=["FIN-01"],
+                criterion_ids=["FIN-01-C01"],
+                evidence_refs=["E2"],
+                severity="NONE",
+                materiality="NON_MATERIAL",
+            )
         ],
-        verification_results=[
+        evidence=[
             {
-                "finding_id": "finding_monthly_fee",
-                "verdict": "SUPPORTED",
-                "explanation": "The corrected quote matches page 1.",
+                "local_evidence_ref": "E2",
+                "page_number": 1,
+                "exact_quote": "Customer shall pay $12,000 per month for 24 months.",
             }
         ],
     )
@@ -551,7 +500,7 @@ async def test_incorrect_citation_is_corrected_by_same_reviewer(tmp_path: Path) 
         review_model=model,
     )
     assert len(model.calls) == 2
-    finding = result["findings"]["finding_monthly_fee"].current
+    finding = finding_titled(result, "Monthly fee")
     assert finding.evidence[0].page_number == 1
     assert "$12,000" in finding.evidence[0].exact_quote
     assert "$15,000" not in finding.evidence[0].exact_quote
@@ -562,41 +511,30 @@ async def test_missing_schedule_b_is_qualified(tmp_path: Path) -> None:
     pdf_path = tmp_path / "schedule.pdf"
     _write_pages(pdf_path, SCHEDULE_PAGE)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_schedule_b",
-                "rule_id": "CMP-01",
-                "title": "Schedule B is not attached to the supplied copy",
-                "observation": (
-                    "The supplied PDF refers to Schedule B and states that Schedule B "
-                    "is not attached. Pricing in Schedule B cannot be reviewed from this copy."
-                ),
-                "status": "MISSING",
-                "severity": "MEDIUM",
-                "confidence": "HIGH",
-                "reasoning": "The absence claim is limited to the supplied document.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Schedule B is not attached to this copy of the Agreement.",
-                        "section_id": "12",
-                    }
-                ],
-                "missing_information": [
-                    "A copy of Schedule B from the supplied contractual package."
-                ],
-                "verification_status": "SUPPORTED",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_schedule_b",
-                "verdict": "SUPPORTED",
-                "explanation": "The page states that Schedule B is not attached.",
-            }
-        ],
+    payload = complete_review_payload()
+    payload["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 1,
+            "exact_quote": "Schedule B is not attached to this copy of the Agreement.",
+        }
     )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F-SCHED",
+            title="Schedule B is not attached to the supplied copy",
+            description=(
+                "The supplied PDF refers to Schedule B and states that Schedule B "
+                "is not attached. Pricing in Schedule B cannot be reviewed from this copy."
+            ),
+            finding_type="MISSING",
+            rule_ids=["CMP-01"],
+            criterion_ids=["CMP-01-C01"],
+            evidence_refs=["E2"],
+            severity="LOW",
+            missing=["A copy of Schedule B from the supplied contractual package."],
+        )
+    ]
     result = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -604,7 +542,7 @@ async def test_missing_schedule_b_is_qualified(tmp_path: Path) -> None:
         interactive=False,
         review_model=FakeReviewModel([assistant_json(payload)]),
     )
-    finding = result["findings"]["finding_schedule_b"].current
+    finding = finding_titled(result, "Schedule B is not attached to the supplied copy")
     assert finding.status == FindingStatus.MISSING
     assert "supplied" in finding.observation.lower()
     assert finding.missing_information
@@ -617,76 +555,65 @@ async def test_unreadable_page_qualifies_missing_provision_claims(tmp_path: Path
     document = parse_pdf(pdf_path)
     assert document.pages[1].extraction_status == ExtractionStatus.UNREADABLE
     settings = _settings(tmp_path)
-    unqualified = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_missing_dpa",
-                "rule_id": "CMP-02",
-                "title": "Data protection clause is absent",
-                "observation": "The contract contains no data protection provision.",
-                "status": "MISSING",
-                "severity": "HIGH",
-                "confidence": "HIGH",
-                "reasoning": "No data protection language was found on readable pages.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Data protection obligations are described on the following page.",
-                        "section_id": "5",
-                    }
-                ],
-                "missing_information": ["The data protection clause referenced on page 2."],
-                "verification_status": "UNVERIFIED",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_missing_dpa",
-                "verdict": "UNSUPPORTED",
-                "explanation": "Page 2 is unreadable, so absence is not definitive.",
-            }
-        ],
-        review_status="needs_investigation",
-        needs_additional_investigation=True,
+    unqualified = complete_review_payload()
+    unqualified["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 1,
+            "exact_quote": "Data protection obligations are described on the following page.",
+        }
     )
-    qualified = complete_review_payload(
-        findings=[
+    unqualified["findings"] = [
+        finding_draft(
+            local_ref="F-DPA",
+            title="Data protection clause is absent",
+            description="The contract contains no data protection provision.",
+            finding_type="MISSING",
+            rule_ids=["CMP-02"],
+            criterion_ids=["CMP-02-C01"],
+            evidence_refs=["E2"],
+            severity="HIGH",
+            missing=["The data protection clause referenced on page 2."],
+        )
+    ]
+    unqualified["unresolved_questions"] = [
+        {
+            "related_rule_ids": ["CMP-02"],
+            "related_criterion_ids": ["CMP-02-C01"],
+            "related_finding_references": ["F-DPA"],
+            "unresolved_question": "Can the data protection clause referenced on page 1 be confirmed from extractable text?",
+            "reason": "Page 2 is unreadable, so absence is not definitive.",
+            "information_required": "Readable text of page 2 or a qualified absence claim.",
+            "expected_source": "CONTRACT",
+            "expected_contribution": "Qualify the missing-provision claim to the supplied extractable pages.",
+        }
+    ]
+    qualified = investigation_payload(
+        investigation_question_id="Q-DPA",
+        remaining_uncertainty="Page 2 is unreadable.",
+        missing_external_information="A readable copy of page 2.",
+        evidence=[
             {
-                "finding_id": "finding_missing_dpa",
-                "rule_id": "CMP-02",
-                "title": "Data protection clause cannot be confirmed",
-                "observation": (
+                "local_evidence_ref": "E2",
+                "page_number": 1,
+                "exact_quote": "Data protection obligations are described on the following page.",
+            }
+        ],
+        affected_findings=[
+            finding_draft(
+                local_ref="F-DPA",
+                title="Data protection clause cannot be confirmed",
+                description=(
                     "Page 2 is unreadable. The data protection clause referenced on page 1 "
                     "cannot be confirmed from extractable pages of the supplied PDF."
                 ),
-                "status": "UNVERIFIED",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Incomplete extraction prevents a definitive absence claim.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Data protection obligations are described on the following page.",
-                        "section_id": "5",
-                    }
-                ],
-                "missing_information": [
-                    "A readable copy of page 2 or confirmation of the data protection terms."
-                ],
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_missing_dpa",
-                "verdict": "AMBIGUOUS",
-                "explanation": "Unreadable page 2 may contain the referenced clause.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-        human_review_questions=[
-            "Can a readable copy of page 2 be supplied so the referenced data protection clause can be reviewed?"
+                finding_type="UNVERIFIED",
+                rule_ids=["CMP-02"],
+                criterion_ids=["CMP-02-C01"],
+                evidence_refs=["E2"],
+                severity="HIGH",
+                missing=["A readable copy of page 2 or confirmation of the data protection terms."],
+            )
         ],
     )
     model = FakeReviewModel([assistant_json(unqualified), assistant_json(qualified)])
@@ -698,7 +625,12 @@ async def test_unreadable_page_qualifies_missing_provision_claims(tmp_path: Path
         review_model=model,
     )
     assert len(model.calls) >= 2
-    finding = result["findings"]["finding_missing_dpa"].current
+    finding = next(
+        record.current
+        for record in result["findings"].values()
+        if "data protection" in record.current.title.lower()
+        or "unreadable" in record.current.observation.lower()
+    )
     assert finding.status in {FindingStatus.UNVERIFIED, FindingStatus.AMBIGUOUS, FindingStatus.MISSING}
     text = (finding.observation + " " + finding.reasoning).lower()
     assert "unreadable" in text or "extractable" in text or "supplied" in text
@@ -749,38 +681,7 @@ async def test_human_interrupt_checkpoint_and_process_exit_resume(tmp_path: Path
     pdf_path = tmp_path / "human.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap may or may not include the onboarding charge.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid could mean monthly fees only or all charges.",
-                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "consequences": "Recovery for Customer depends on the chosen reading.",
-                "human_review_question": "Does the liability cap include the onboarding charge?",
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-        human_review_questions=["Does the liability cap include the onboarding charge?"],
-    )
+    payload = human_ambiguity_payload()
     paused = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -862,7 +763,7 @@ print(json.dumps({{
     assert stored is not None
     assert stored.get("human_decisions")
     decision_obj = next(iter(stored["human_decisions"].values()))
-    finding = stored["findings"]["finding_liability"].current
+    finding = finding_titled(stored, "Liability cap interpretation")
     assert finding.evidence[0].exact_quote == original_quote
     assert decision_obj.justification != finding.evidence[0].exact_quote
     metrics_after = await get_review_metrics("case_human_exit", settings=settings)
@@ -880,35 +781,7 @@ async def test_leave_unresolved_preserves_issue_without_repeat_approval(tmp_path
     pdf_path = tmp_path / "leave.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap may or may not include the onboarding charge.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid could mean monthly fees only or all charges.",
-                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
-    )
+    payload = human_ambiguity_payload()
     await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -937,10 +810,10 @@ async def test_leave_unresolved_preserves_issue_without_repeat_approval(tmp_path
     assert report is not None
     assert report.human_decisions
     assert report.human_decisions[0].decision_type.value == "LEAVE_UNRESOLVED"
-    unresolved_ids = {finding.finding_id for finding in report.unresolved_findings}
-    assert "finding_liability" in unresolved_ids or report.overall_analysis_status in {
+    unresolved_titles = {finding.title for finding in report.unresolved_findings}
+    assert "Liability cap interpretation" in unresolved_titles or report.overall_analysis_status in {
         OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES,
-        OverallStatus.PARTIAL,
+        OverallStatus.INCOMPLETE,
     }
     assert not await is_review_interrupted("case_leave", settings=settings)
     pending_after = await get_pending_human_review_items("case_leave", settings=settings)
@@ -972,57 +845,38 @@ policies:
 
     policies = load_company_policies_as_core(policy_path)
     settings = _settings(tmp_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_parties",
-                "rule_id": "GEN-01",
-                "title": "Contracting parties identified",
-                "observation": "Provider and Customer are named.",
-                "status": "CLEAR",
-                "severity": "NONE",
-                "confidence": "HIGH",
-                "reasoning": "The preamble names both parties.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": 'Northbridge Analytics LLC ("Provider") and Helio Retail Inc. ("Customer")',
-                    }
-                ],
-                "verification_status": "SUPPORTED",
-            },
-            {
-                "finding_id": "finding_payment_policy",
-                "rule_id": "FIN-02",
-                "title": "Payment period exceeds company policy",
-                "observation": "Invoices are due within thirty (30) days, which exceeds the 15-day company threshold.",
-                "status": "RISK_IDENTIFIED",
-                "severity": "HIGH",
-                "confidence": "HIGH",
-                "reasoning": "The general payment rule is satisfied as a stated term; the company policy is independently unmet.",
-                "evidence": [
-                    {
-                        "page_number": 1,
-                        "exact_quote": "Invoices are due within thirty (30) days.",
-                    }
-                ],
-                "company_policy_ids": ["POL-PAY"],
-                "verification_status": "SUPPORTED",
-            },
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_parties",
-                "verdict": "SUPPORTED",
-                "explanation": "The preamble names both parties.",
-            },
-            {
-                "finding_id": "finding_payment_policy",
-                "verdict": "SUPPORTED",
-                "explanation": "The payment clause states thirty days.",
-            },
-        ],
+    payload = complete_review_payload()
+    payload["evidence"].append(
+        {
+            "local_evidence_ref": "E2",
+            "page_number": 1,
+            "exact_quote": "Invoices are due within thirty (30) days.",
+        }
     )
+    payload["findings"] = [
+        finding_draft(
+            local_ref="F1",
+            title="Contracting parties identified",
+            description="Provider and Customer are named.",
+            finding_type="CLEAR",
+            rule_ids=["GEN-01"],
+            criterion_ids=["GEN-01-C01"],
+            evidence_refs=["E1"],
+            severity="NONE",
+            materiality="NON_MATERIAL",
+        ),
+        finding_draft(
+            local_ref="F-PAY",
+            title="Payment period exceeds company policy",
+            description="Invoices are due within thirty (30) days, which exceeds the 15-day company threshold.",
+            finding_type="RISK_IDENTIFIED",
+            rule_ids=["FIN-02"],
+            criterion_ids=["FIN-02-C01"],
+            evidence_refs=["E2"],
+            severity="HIGH",
+            company_policy_ids=["POL-PAY"],
+        ),
+    ]
     result = await start_review(
         pdf_path=pdf_path,
         settings=settings,
@@ -1034,8 +888,8 @@ policies:
     )
     report = result["final_report"]
     assert report is not None
-    general = result["findings"]["finding_parties"].current
-    policy_finding = result["findings"]["finding_payment_policy"].current
+    general = finding_titled(result, "Contracting parties identified")
+    policy_finding = finding_titled(result, "Payment period exceeds company policy")
     assert general.status == FindingStatus.CLEAR
     assert policy_finding.company_policy_ids == ["POL-PAY"]
     view = build_report_view(result)

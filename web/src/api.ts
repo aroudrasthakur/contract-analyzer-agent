@@ -61,10 +61,12 @@ export function documentUrl(analysisId: string, download = false): string {
 export async function createAnalysis(
   contract: File,
   policy: File | null,
+  forceFresh = false,
 ): Promise<{ analysis_id: string; run_status: string }> {
   const body = new FormData();
   body.append("contract", contract);
   if (policy) body.append("company_policy", policy);
+  if (forceFresh) body.append("force_fresh", "true");
   return request("/api/analyses", { method: "POST", body });
 }
 

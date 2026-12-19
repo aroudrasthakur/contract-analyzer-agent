@@ -14,6 +14,9 @@ from tests.integration.review_helpers import (
     FakeReviewModel,
     assistant_json,
     complete_review_payload,
+    finding_titled,
+    human_ambiguity_payload,
+    investigation_payload,
     write_contract_pdf,
 )
 
@@ -114,7 +117,8 @@ async def test_upload_runs_graph_and_serves_document_report_metrics(tmp_path: Pa
 
         findings = await client.get(f"/api/analyses/{analysis_id}/findings")
         assert findings.status_code == 200
-        assert findings.json()["findings"][0]["finding_id"] == "finding_parties"
+        assert findings.json()["findings"]
+        assert findings.json()["findings"][0]["title"] == "Contracting parties identified"
 
         report = await client.get(f"/api/analyses/{analysis_id}/report")
         assert report.status_code == 200
@@ -150,44 +154,20 @@ async def test_upload_runs_graph_and_serves_document_report_metrics(tmp_path: Pa
 async def test_human_review_resume_is_serialized(tmp_path: Path, decision_type: str) -> None:
     pdf_path = tmp_path / "source.pdf"
     write_contract_pdf(pdf_path)
-    payload = complete_review_payload(
-        findings=[
-            {
-                "finding_id": "finding_liability",
-                "rule_id": "RSK-01",
-                "title": "Liability cap interpretation",
-                "observation": "The cap language supports competing readings.",
-                "status": "AMBIGUOUS",
-                "severity": "HIGH",
-                "confidence": "LOW",
-                "reasoning": "Fees paid is undefined.",
-                "evidence": [
-                    {
-                        "page_number": 2,
-                        "exact_quote": "Provider's aggregate liability shall not exceed fees paid in the prior three (3) months.",
-                    }
-                ],
-                "alternative_interpretations": [
-                    "The cap includes only monthly fees.",
-                    "The cap includes monthly fees and the onboarding charge.",
-                ],
-                "consequences": "Damages exposure depends on the reading.",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_liability",
-                "verdict": "AMBIGUOUS",
-                "explanation": "The cap language supports more than one reading.",
-            }
-        ],
-        review_status="needs_human",
-        needs_human_judgment=True,
+    payload = human_ambiguity_payload()
+    followup = (
+        investigation_payload(
+            investigation_question_id="Q-HUMAN",
+            supported_interpretation="The cap includes the onboarding charge.",
+            remaining_uncertainty="",
+        )
+        if decision_type == "PROVIDE_INTERPRETATION"
+        else complete_review_payload()
     )
     model = FakeReviewModel(
         [
             assistant_json(payload),
-            assistant_json(complete_review_payload()),
+            assistant_json(followup),
         ]
     )
     app = create_app(settings=_settings(tmp_path), review_model=model)
@@ -257,6 +237,71 @@ async def test_human_review_resume_is_serialized(tmp_path: Path, decision_type: 
         assert not finished["pending_review_items"]
         report = await client.get(f"/api/analyses/{analysis_id}/report")
         assert report.status_code == 200
+
+
+def test_history_row_accepts_string_status_from_partial_checkpoint() -> None:
+    from contract_analysis.api.serialize import history_row
+    from contract_analysis.core.models import (
+        ContractClassification,
+        ContractReport,
+        ContractType,
+        Confidence,
+        ExecutionMetrics,
+        Finding,
+        Severity,
+        SpecialistRole,
+    )
+
+    finding = Finding.model_construct(
+        finding_id="f1",
+        task_id="review",
+        agent_role=SpecialistRole.FINANCIAL,
+        rule_id="FIN-01",
+        title="Fee risk",
+        observation="Fee is stated.",
+        status="RISK_IDENTIFIED",
+        severity=Severity.MEDIUM,
+        reasoning="Stated fee.",
+        evidence=[],
+    )
+    report = ContractReport.model_construct(
+        analysis_id="hist-partial",
+        document_id="ab" * 32,
+        filename="contract.pdf",
+        classification=ContractClassification(
+            primary_type=ContractType.SERVICE_AGREEMENT,
+            confidence=Confidence.HIGH,
+            explanation="Services agreement.",
+        ),
+        executive_summary="Summary",
+        financial_findings=[finding],
+        execution_metrics=ExecutionMetrics(),
+        overall_analysis_status="COMPLETE",
+    )
+    row = history_row(
+        analysis_id="hist-partial",
+        state={"final_report": report, "run_status": "COMPLETE"},
+        meta={"filename": "contract.pdf"},
+    )
+    assert row["overall_analysis_status"] == "COMPLETE"
+    assert row["material_concerns"] == 1
+
+    dict_row = history_row(
+        analysis_id="hist-dict",
+        state={
+            "final_report": {
+                "overall_analysis_status": "INCOMPLETE",
+                "financial_findings": [{"status": "AMBIGUOUS"}],
+                "obligations_findings": [],
+                "legal_risk_findings": [],
+                "lifecycle_findings": [],
+                "completeness_findings": [],
+            }
+        },
+        meta=None,
+    )
+    assert dict_row["overall_analysis_status"] == "INCOMPLETE"
+    assert dict_row["material_concerns"] == 1
 
 
 def test_prepared_status_alone_is_not_a_graph_interrupt() -> None:

@@ -63,6 +63,7 @@ function NewAnalysis() {
   const [over, setOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [forceFresh, setForceFresh] = useState(false);
   const contractInput = useRef<HTMLInputElement>(null);
   const policyInput = useRef<HTMLInputElement>(null);
   const history = useHistory();
@@ -83,7 +84,7 @@ function NewAnalysis() {
     setBusy(true);
     setError(null);
     try {
-      const created = await createAnalysis(contract, policy);
+      const created = await createAnalysis(contract, policy, forceFresh);
       navigate(`/analyses/${created.analysis_id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "The analysis could not be started.");
@@ -168,6 +169,15 @@ function NewAnalysis() {
             }}
           />
         </div>
+        <label className="meta">
+          <input
+            type="checkbox"
+            checked={forceFresh}
+            disabled={busy}
+            onChange={(event) => setForceFresh(event.target.checked)}
+          />{" "}
+          Run a fresh analysis and bypass the validated-result cache
+        </label>
         {error ? <p className="error notice" role="alert">{error}</p> : null}
         <div className="form-footer">
           <button className="btn primary start-button" type="submit" disabled={!contract || busy}>

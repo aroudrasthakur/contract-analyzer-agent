@@ -2,32 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Literal
 
-from contract_analysis.core.models import AnalysisRunStatus, DecisionType, IssueType
+from contract_analysis.core.models import AnalysisRunStatus, RoutingAction, RoutingDecision, ToolCall
 from contract_analysis.core.state import ReviewState
 from contract_analysis.human_review.prepare import pending_review_items
-
-CORRECTABLE_ISSUE_TYPES = frozenset(
-    {
-        IssueType.INVALID_CITATION,
-        IssueType.MISSING_RULE_EVALUATION,
-        IssueType.INVALID_APPLICABILITY,
-        IssueType.INCOMPLETE_ANALYSIS,
-        IssueType.UNSUPPORTED_CONCLUSION,
-        IssueType.OVERLOOKED_EXCEPTION,
-        IssueType.CONTRADICTION,
-        IssueType.MISSING_CHUNK_COVERAGE,
-    }
+from contract_analysis.tools.review import (
+    REVIEW_CALCULATOR_OPERATIONS,
+    REVIEW_TOOL_NAMES,
+    TOOL_CALCULATE,
+    TOOL_FIND_EXACT_TEXT,
+    TOOL_LOOKUP_PAGE,
 )
-
-HUMAN_ISSUE_TYPES = frozenset(
-    {
-        IssueType.AMBIGUITY,
-        IssueType.UNSUPPORTED_INPUT,
-        IssueType.EXTRACTION_FAILURE,
-    }
+from contract_analysis.validation.criterion_coverage import (
+    mandatory_rule_marked_inapplicable,
+    missing_criterion_ids,
 )
+from contract_analysis.validation.escalation import evaluate_escalation, investigation_is_authorized
+
+MAX_TARGETED_ROUNDS = 2
+MAX_AUTONOMOUS_MODEL_CALLS = 6
 
 
 def _ctx(state: ReviewState) -> dict:
@@ -37,6 +32,179 @@ def _ctx(state: ReviewState) -> dict:
 
 def _failed(state: ReviewState) -> bool:
     return state.get("run_status") == AnalysisRunStatus.FAILED
+
+
+def budget_exhausted(state: ReviewState) -> bool:
+    calls = int(state.get("autonomous_model_calls") or 0)
+    rounds = int(state.get("targeted_rounds") or 0)
+    return calls >= MAX_AUTONOMOUS_MODEL_CALLS or rounds >= MAX_TARGETED_ROUNDS
+
+
+def deficiency_signature(state: ReviewState) -> str:
+    coverage = state.get("criterion_coverage") or {}
+    missing = ",".join(missing_criterion_ids(coverage) if coverage else [])
+    issues = ",".join(
+        sorted(
+            issue.issue_id
+            for issue in (state.get("validation_issues") or {}).values()
+            if not str(issue.explanation).startswith("Resolved:")
+        )
+    )
+    parse_error = str(_ctx(state).get("last_review_kind") or "")
+    payload = f"{missing}|{issues}|{parse_error}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def authorize_tool_call(call: ToolCall, state: ReviewState) -> tuple[bool, str]:
+    if call.name not in REVIEW_TOOL_NAMES:
+        return False, "UNKNOWN_TOOL"
+    existing = state.get("tool_results") or {}
+    if call.tool_call_id in existing:
+        return False, "TOOL_RESULT_ALREADY_AVAILABLE"
+    args = call.arguments or {}
+    document = state.get("document")
+    if call.name == TOOL_LOOKUP_PAGE:
+        page_number = args.get("page_number")
+        if not isinstance(page_number, int) or page_number < 1:
+            return False, "INVALID_PAGE_NUMBER"
+        if document is not None and page_number > document.page_count:
+            return False, "PAGE_OUT_OF_RANGE"
+    elif call.name == TOOL_FIND_EXACT_TEXT:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return False, "EMPTY_QUERY"
+    elif call.name == TOOL_CALCULATE:
+        operation = str(args.get("operation") or "")
+        if operation not in REVIEW_CALCULATOR_OPERATIONS:
+            return False, "UNKNOWN_CALCULATOR_OPERATION"
+        if not isinstance(args.get("operands"), dict):
+            return False, "INVALID_CALCULATOR_OPERANDS"
+    return True, "AUTHORIZED"
+
+
+def authorized_tool_calls(state: ReviewState) -> list[ToolCall]:
+    authorized: list[ToolCall] = []
+    for call in state.get("pending_tool_calls") or []:
+        ok, _reason = authorize_tool_call(call, state)
+        if ok:
+            authorized.append(call)
+    return authorized
+
+
+def choose_route(state: ReviewState) -> RoutingDecision:
+    """Deterministic routing decision with explicit reason codes."""
+    history = list(state.get("repair_history") or [])
+    if _failed(state) or _ctx(state).get("ingestion_failed") or _ctx(state).get("unsupported_input"):
+        return RoutingDecision(
+            action=RoutingAction.FAIL_ANALYSIS,
+            reason_codes=["TECHNICAL_FAILURE"],
+            repair_history=history,
+        )
+
+    tools = authorized_tool_calls(state)
+    if tools:
+        if int(state.get("autonomous_model_calls") or 0) >= MAX_AUTONOMOUS_MODEL_CALLS:
+            return RoutingDecision(
+                action=RoutingAction.GENERATE_REPORT,
+                reason_codes=["MODEL_CALL_BUDGET_EXHAUSTED"],
+                repair_history=history,
+                remaining_unresolved_issues=["tool continuation blocked by model-call budget"],
+            )
+        return RoutingDecision(
+            action=RoutingAction.EXECUTE_TOOLS,
+            reason_codes=["AUTHORIZED_TOOL_CALL"],
+            required_tool_requests=[call.tool_call_id for call in tools],
+            repair_history=history,
+        )
+
+    coverage = state.get("criterion_coverage") or {}
+    missing = missing_criterion_ids(coverage) if coverage else []
+    invalid = [
+        issue
+        for issue in (state.get("validation_issues") or {}).values()
+        if not str(issue.explanation).startswith("Resolved:")
+    ]
+    parse_error = _ctx(state).get("last_review_kind") == "parse_error"
+    validation_errors = list(_ctx(state).get("validation_errors") or [])
+    evidence_failures = [
+        issue.issue_id
+        for issue in invalid
+        if issue.issue_type.value == "INVALID_CITATION"
+    ]
+    signature = deficiency_signature(state)
+    repeated = signature in history
+    correctable = bool(missing or parse_error or evidence_failures or validation_errors)
+    if correctable and not budget_exhausted(state) and not repeated:
+        return RoutingDecision(
+            action=RoutingAction.REPAIR_RESPONSE,
+            reason_codes=["CORRECTABLE_DEFICIENCY"],
+            targeted_criterion_ids=missing,
+            targeted_finding_ids=sorted({issue.finding_id for issue in invalid if issue.finding_id}),
+            repair_history=[*history, signature],
+            remaining_unresolved_issues=[issue.explanation for issue in invalid],
+        )
+
+    authorized_questions = []
+    human_source_questions = []
+    for request in state.get("investigation_requests") or []:
+        ok, _code = investigation_is_authorized(request)
+        source = str(getattr(getattr(request, "expected_source", None), "value", request.expected_source) or "")
+        if ok:
+            authorized_questions.append(request)
+        elif source == "HUMAN":
+            human_source_questions.append(request)
+    if authorized_questions and not budget_exhausted(state) and not repeated:
+        return RoutingDecision(
+            action=RoutingAction.INVESTIGATE_TARGETED,
+            reason_codes=["AUTHORIZED_INVESTIGATION"],
+            targeted_criterion_ids=sorted(
+                {
+                    cid
+                    for request in authorized_questions
+                    for cid in (request.related_criterion_ids or [])
+                }
+            ),
+            repair_history=[*history, signature],
+        )
+
+    escalation = evaluate_escalation(state)
+    if escalation.required or pending_review_items(state) or human_source_questions:
+        return RoutingDecision(
+            action=RoutingAction.REQUEST_HUMAN_REVIEW,
+            reason_codes=escalation.reason_codes or ["PENDING_HUMAN_REVIEW"],
+            targeted_criterion_ids=escalation.related_criterion_ids,
+            targeted_finding_ids=escalation.related_finding_ids,
+            repair_history=history,
+        )
+
+    incomplete = bool(
+        missing
+        or mandatory_rule_marked_inapplicable(coverage)
+        or evidence_failures
+        or budget_exhausted(state)
+        or repeated
+        or correctable
+    )
+    reasons = ["INCOMPLETE_RECORDED"] if incomplete else ["REVIEW_PROCESSED"]
+    if repeated:
+        reasons.append("REPEATED_DEFICIENCY_SIGNATURE")
+    if budget_exhausted(state) and incomplete:
+        reasons.append("TARGETED_BUDGET_EXHAUSTED")
+    return RoutingDecision(
+        action=RoutingAction.GENERATE_REPORT,
+        reason_codes=reasons,
+        targeted_criterion_ids=missing,
+        repair_history=history,
+        remaining_unresolved_issues=missing,
+    )
+
+
+def schema_for_action(action: RoutingAction, *, human_clarification: bool = False) -> str:
+    if action == RoutingAction.REPAIR_RESPONSE:
+        return "TargetedReviewResponse"
+    if action == RoutingAction.INVESTIGATE_TARGETED or human_clarification:
+        return "InvestigationResponse"
+    return "ReviewResponse"
 
 
 def route_after_parse(
@@ -51,10 +219,31 @@ def route_after_parse(
 
 def route_after_initialize(
     state: ReviewState,
-) -> Literal["review_agent", "generate_report"]:
+) -> Literal["lookup_validated_cache", "generate_report"]:
     if _failed(state) or _ctx(state).get("unsupported_input"):
         return "generate_report"
+    return "lookup_validated_cache"
+
+
+def route_after_cache_lookup(
+    state: ReviewState,
+) -> Literal["load_validated_cache", "review_agent"]:
+    if str(state.get("cache_status") or "") == "hit":
+        return "load_validated_cache"
     return "review_agent"
+
+
+def route_after_cache_load(
+    state: ReviewState,
+) -> Literal["prepare_human_review", "generate_report", "review_agent"]:
+    if str(state.get("cache_status") or "") != "replay":
+        return "review_agent"
+    stored = str(_ctx(state).get("cache_route") or "")
+    if stored in {"prepare_human_review", "generate_report"}:
+        return stored  # type: ignore[return-value]
+    if pending_review_items(state) or evaluate_escalation(state).required:
+        return "prepare_human_review"
+    return "generate_report"
 
 
 def route_after_review_agent(
@@ -62,12 +251,10 @@ def route_after_review_agent(
 ) -> Literal["execute_tools", "validate_review", "review_agent", "generate_report"]:
     if _failed(state) or state.get("run_status") == AnalysisRunStatus.INCOMPLETE:
         return "generate_report"
-    if state.get("pending_tool_calls"):
+    decision = choose_route(state)
+    if decision.action == RoutingAction.EXECUTE_TOOLS:
         return "execute_tools"
-    kind = str(_ctx(state).get("last_review_kind") or "")
-    if kind == "parse_error":
-        return "review_agent"
-    if kind == "model_error":
+    if _ctx(state).get("last_review_kind") == "model_error":
         return "generate_report"
     return "validate_review"
 
@@ -78,23 +265,11 @@ def route_after_validate(
     stored = str(_ctx(state).get("validate_route") or "")
     if stored in {"review_agent", "prepare_human_review", "generate_report"}:
         return stored  # type: ignore[return-value]
-    if _failed(state) or state.get("run_status") == AnalysisRunStatus.INCOMPLETE:
-        return "generate_report"
-    issues = [
-        issue
-        for issue in (state.get("validation_issues") or {}).values()
-        if not str(issue.explanation).startswith("Resolved:")
-    ]
-    if any(issue.issue_type in CORRECTABLE_ISSUE_TYPES for issue in issues):
+    decision = choose_route(state)
+    action = decision.action
+    if action in {RoutingAction.REPAIR_RESPONSE, RoutingAction.INVESTIGATE_TARGETED}:
         return "review_agent"
-    if pending_review_items(state) or any(
-        issue.requires_human_review or issue.issue_type in HUMAN_ISSUE_TYPES
-        for issue in issues
-    ):
-        return "prepare_human_review"
-    if _ctx(state).get("needs_additional_investigation"):
-        return "review_agent"
-    if _ctx(state).get("needs_human_judgment"):
+    if action == RoutingAction.REQUEST_HUMAN_REVIEW:
         return "prepare_human_review"
     return "generate_report"
 
@@ -109,24 +284,18 @@ def route_after_prepare(
 
 def route_after_human_decisions(
     state: ReviewState,
-) -> Literal["review_agent", "prepare_human_review", "human_review_interrupt", "generate_report"]:
+) -> Literal["review_agent", "prepare_human_review", "human_review_interrupt", "generate_report", "validate_review"]:
     stored = str(_ctx(state).get("human_route") or "")
     if stored in {
         "review_agent",
         "prepare_human_review",
         "human_review_interrupt",
         "generate_report",
+        "validate_review",
     }:
         return stored  # type: ignore[return-value]
     if _ctx(state).get("invalid_human_decision"):
         return "human_review_interrupt"
-    decisions = state.get("human_decisions") or {}
-    if any(
-        decision.decision_type
-        in {DecisionType.ACCEPT_INTERPRETATION, DecisionType.PROVIDE_INTERPRETATION}
-        for decision in decisions.values()
-    ) and _ctx(state).get("human_requires_reassessment"):
-        return "review_agent"
     if pending_review_items(state):
         return "prepare_human_review"
-    return "generate_report"
+    return "validate_review"

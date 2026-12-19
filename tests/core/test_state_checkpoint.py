@@ -15,7 +15,7 @@ def test_checkpoint_serializer_round_trip_review_state(sample_document) -> None:
     packed = serializer.dumps_typed(state)
     restored = serializer.loads_typed(packed)
     assert restored["analysis_id"] == "review_round_trip"
-    assert restored["architecture_version"] == "2"
+    assert restored["architecture_version"] == "3"
     assert restored["document"].document_id == sample_document.document_id
 
 

@@ -56,7 +56,7 @@ def test_cli_analyze_runs_v2_graph_with_mocked_model(
     assert report["overall_analysis_status"] in {
         "COMPLETE",
         "COMPLETE_WITH_UNRESOLVED_ISSUES",
-        "PARTIAL",
+        "INCOMPLETE",
     }
     assert (tmp_path / "checkpoints.v2.sqlite").exists()
     assert model.calls

@@ -11,6 +11,8 @@ from contract_analysis.graph.nodes import (
     generate_report_node,
     human_review_interrupt_node,
     initialize_review_node,
+    load_validated_cache_node,
+    lookup_validated_cache_node,
     parse_document_node,
     prepare_human_review_node,
     record_human_decisions_node,
@@ -18,6 +20,8 @@ from contract_analysis.graph.nodes import (
     validate_review_node,
 )
 from contract_analysis.graph.routing import (
+    route_after_cache_load,
+    route_after_cache_lookup,
     route_after_human_decisions,
     route_after_initialize,
     route_after_parse,
@@ -29,6 +33,8 @@ from contract_analysis.graph.routing import (
 REVIEW_GRAPH_NODES = (
     "parse_document",
     "initialize_review",
+    "lookup_validated_cache",
+    "load_validated_cache",
     "review_agent",
     "execute_tools",
     "validate_review",
@@ -40,10 +46,12 @@ REVIEW_GRAPH_NODES = (
 
 
 def compile_review_graph(checkpointer: AsyncSqliteSaver | None = None):
-    """Compile the nine-node single-reviewer graph with an optional checkpointer."""
+    """Compile the single-reviewer graph with optional cache lookup and a checkpointer."""
     graph = StateGraph(ReviewState)
     graph.add_node("parse_document", parse_document_node)
     graph.add_node("initialize_review", initialize_review_node)
+    graph.add_node("lookup_validated_cache", lookup_validated_cache_node)
+    graph.add_node("load_validated_cache", load_validated_cache_node)
     graph.add_node("review_agent", review_agent_node)
     graph.add_node("execute_tools", execute_tools_node)
     graph.add_node("validate_review", validate_review_node)
@@ -55,6 +63,8 @@ def compile_review_graph(checkpointer: AsyncSqliteSaver | None = None):
     graph.add_edge(START, "parse_document")
     graph.add_conditional_edges("parse_document", route_after_parse)
     graph.add_conditional_edges("initialize_review", route_after_initialize)
+    graph.add_conditional_edges("lookup_validated_cache", route_after_cache_lookup)
+    graph.add_conditional_edges("load_validated_cache", route_after_cache_load)
     graph.add_conditional_edges("review_agent", route_after_review_agent)
     graph.add_edge("execute_tools", "review_agent")
     graph.add_conditional_edges("validate_review", route_after_validate)

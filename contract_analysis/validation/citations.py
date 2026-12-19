@@ -93,6 +93,10 @@ def _iter_review_evidence(
             for ev in calc.supporting_evidence:
                 yield ev, fid, finding.rule_id, finding
 
+    for assessment in (state.get("criterion_assessments") or {}).values():
+        for ev in assessment.supporting_evidence:
+            yield ev, None, assessment.rule_id, None
+
     for vr in (state.get("verification_results") or {}).values():
         for ev in vr.additional_evidence:
             yield ev, vr.finding_id, None, None
@@ -441,6 +445,26 @@ def validate_review_citations(state: ReviewState) -> list[ValidationIssue]:
     findings = [record.current for record in (state.get("findings") or {}).values()]
     for finding in findings:
         issues.extend(_validate_review_missing_finding(finding, document))
+        if (
+            finding.status
+            in {FindingStatus.CLEAR, FindingStatus.RISK_IDENTIFIED, FindingStatus.AMBIGUOUS}
+            and not finding.evidence
+            and not finding.retracted
+        ):
+            issues.append(
+                _issue(
+                    finding_id=finding.finding_id,
+                    rule_id=finding.rule_id,
+                    issue_type=IssueType.INVALID_CITATION,
+                    explanation=(
+                        f"Finding {finding.finding_id} has no verified quotation. "
+                        "Correction required."
+                    ),
+                    suggested_followup="Cite exact contractual language from the extracted pages.",
+                    requires_human_review=False,
+                    key_parts=(finding.finding_id, "missing_evidence"),
+                )
+            )
 
     issues.sort(key=lambda i: i.issue_id)
     _record_citation_summary(findings, issues)

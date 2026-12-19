@@ -105,7 +105,7 @@ async def _mark_recursion_incomplete(
     if values.get("document") is not None:
         try:
             built = build_report(values)  # type: ignore[arg-type]
-            report = built.model_copy(update={"overall_analysis_status": OverallStatus.PARTIAL})
+            report = built.model_copy(update={"overall_analysis_status": OverallStatus.INCOMPLETE})
         except Exception:
             from contract_analysis.core.models import (
                 Confidence,
@@ -129,7 +129,7 @@ async def _mark_recursion_incomplete(
                 executive_summary="Execution is incomplete because the LangGraph recursion limit was reached.",
                 extraction_warnings=list(document.extraction_warnings),
                 execution_metrics=metrics,
-                overall_analysis_status=OverallStatus.PARTIAL,
+                overall_analysis_status=OverallStatus.INCOMPLETE,
             )
     update = {
         "run_status": AnalysisRunStatus.INCOMPLETE,
@@ -162,6 +162,7 @@ async def start_review(
     interactive: bool = True,
     review_model: Any | None = None,
     tracer: Any | None = None,
+    force_fresh: bool = False,
 ) -> ReviewState:
     """Start a new architecture-v2 analysis. Thread id equals analysis id."""
     path = str(Path(pdf_path))
@@ -186,13 +187,15 @@ async def start_review(
     )
     initial: ReviewState = {
         "analysis_id": aid,
-        "architecture_version": "2",
+        "architecture_version": "3",
         "company_policies": company_policies,
         "recursion_limit": recursion_limit,
         "execution_metrics": ExecutionMetrics(recursion_limit=recursion_limit),
         "run_status": AnalysisRunStatus.IN_PROGRESS,
         "errors": [],
         "observability_context": {},
+        "force_fresh": bool(force_fresh),
+        "cache_status": "fresh",
     }
     config = _thread_config(
         thread_id=aid,

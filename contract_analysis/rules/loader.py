@@ -53,15 +53,33 @@ def _read_rulebook_mapping() -> dict[str, Any]:
 def _review_rule_criteria(rule: OperationalRule) -> list[str]:
     """Flatten operational checklist fields for frozen ReviewRule.criteria."""
     criteria: list[str] = []
-    for group in (
-        rule.extraction_requirements,
-        rule.review_criteria,
-        rule.finding_conditions,
-    ):
-        for item in group:
-            if item not in criteria:
-                criteria.append(item)
+    for item in rule.extraction_requirements:
+        if item not in criteria:
+            criteria.append(item)
+    for criterion in rule.review_criteria:
+        if criterion.description not in criteria:
+            criteria.append(criterion.description)
+    for item in rule.finding_conditions:
+        if item not in criteria:
+            criteria.append(item)
     return criteria
+
+
+def expected_criterion_ids() -> list[str]:
+    """Stable criterion IDs in rulebook order."""
+    ids: list[str] = []
+    for rule in load_operational_rules():
+        ids.extend(rule.criterion_ids())
+    return ids
+
+
+def criterion_index() -> dict[str, tuple[str, str]]:
+    """Map criterion_id to (rule_id, description)."""
+    mapping: dict[str, tuple[str, str]] = {}
+    for rule in load_operational_rules():
+        for criterion in rule.review_criteria:
+            mapping[criterion.criterion_id] = (rule.rule_id, criterion.description)
+    return mapping
 
 
 def _to_review_rule(rule: OperationalRule) -> ReviewRule:

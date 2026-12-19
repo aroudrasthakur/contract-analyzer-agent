@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { asRecord } from "./format";
-import type { AnalysisState, Finding } from "./types";
+import type { AnalysisState, CriterionCoverageEntry, Finding } from "./types";
 
 export default function CoverageView({
   state,
@@ -13,6 +13,9 @@ export default function CoverageView({
   const applicability = asRecord(state.rule_applicability);
   const outcomes = asRecord(state.rule_outcomes);
   const findings = new Map((state.findings || []).map((item) => [item.finding_id, item]));
+  const coverageEntries: CriterionCoverageEntry[] = Array.isArray(state.criterion_coverage)
+    ? state.criterion_coverage
+    : Object.values(state.criterion_coverage || {});
   const [openId, setOpenId] = useState<string | null>(null);
 
   if (!rules.length) {
@@ -46,6 +49,7 @@ export default function CoverageView({
               notes={outcome?.notes || ""}
               findingIds={outcome?.finding_ids || []}
               findings={findings}
+              criterionCoverage={coverageEntries.filter((item) => item.rule_id === rule.rule_id)}
               open={open}
               onToggle={() => setOpenId(open ? null : rule.rule_id)}
               onOpenFinding={onOpenFinding}
@@ -67,6 +71,7 @@ function RuleRows({
   notes,
   findingIds,
   findings,
+  criterionCoverage,
   open,
   onToggle,
   onOpenFinding,
@@ -80,6 +85,7 @@ function RuleRows({
   notes: string;
   findingIds: string[];
   findings: Map<string, Finding>;
+  criterionCoverage: CriterionCoverageEntry[];
   open: boolean;
   onToggle: () => void;
   onOpenFinding: (findingId: string) => void;
@@ -107,11 +113,22 @@ function RuleRows({
             <p>
               <strong>Criteria</strong>
             </p>
-            <ul>
-              {criteria.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
+            {criterionCoverage.length ? (
+              <ul>
+                {criterionCoverage.map((item) => (
+                  <li key={item.criterion_id}>
+                    {item.criterion_id}: {item.coverage_state.replaceAll("_", " ")}
+                    {item.proposed_outcome ? ` · ${item.proposed_outcome.replaceAll("_", " ")}` : ""}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ul>
+                {criteria.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            )}
             {findingIds.length ? (
               <p>
                 Associated findings:{" "}

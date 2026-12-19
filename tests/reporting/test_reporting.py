@@ -74,7 +74,7 @@ def test_failed_status_when_run_failed_without_findings() -> None:
 
 def test_partial_status_when_coverage_incomplete() -> None:
     state = review_state(findings={})
-    assert determine_overall_status(state) == OverallStatus.PARTIAL
+    assert determine_overall_status(state) == OverallStatus.INCOMPLETE
 
 
 def test_build_report_json_round_trip() -> None:

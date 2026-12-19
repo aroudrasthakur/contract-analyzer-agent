@@ -110,66 +110,70 @@ def test_key_operational_constraints_are_encoded() -> None:
     rules = {rule.rule_id: rule for rule in load_operational_rules()}
 
     gen_03 = " ".join(
-        rules["GEN-03"].review_criteria + rules["GEN-03"].finding_conditions
+        [item.description for item in rules["GEN-03"].review_criteria]
+        + rules["GEN-03"].finding_conditions
     ).lower()
     assert "unsigned copy is legally unenforceable" in gen_03
     assert "authority" in gen_03
 
-    fin_03 = " ".join(rules["FIN-03"].review_criteria).lower()
+    fin_03 = " ".join(item.description for item in rules["FIN-03"].review_criteria).lower()
     assert "interest-rate or fee threshold" in fin_03
     assert "company policy" in fin_03
 
-    fin_04 = " ".join(rules["FIN-04"].review_criteria).lower()
+    fin_04_text = " ".join(item.description for item in rules["FIN-04"].review_criteria)
+    fin_04 = fin_04_text.lower()
     assert "decimal" in fin_04
-    assert "$12,000" in " ".join(rules["FIN-04"].review_criteria)
-    assert "$288,000" in " ".join(rules["FIN-04"].review_criteria)
-    assert "$300,000" in " ".join(rules["FIN-04"].review_criteria)
-    assert "$18,000" in " ".join(rules["FIN-04"].review_criteria)
+    assert "$12,000" in fin_04_text
+    assert "$288,000" in fin_04_text
+    assert "$300,000" in fin_04_text
+    assert "$18,000" in fin_04_text
     assert "unresolved" in fin_04
 
     lif_02 = " ".join(
-        rules["LIF-02"].review_criteria + rules["LIF-02"].finding_conditions
+        [item.description for item in rules["LIF-02"].review_criteria]
+        + rules["LIF-02"].finding_conditions
     ).lower()
     assert "absence of automatic renewal as a defect" in lif_02
 
-    lif_03 = " ".join(rules["LIF-03"].review_criteria).lower()
+    lif_03 = " ".join(item.description for item in rules["LIF-03"].review_criteria).lower()
     assert "different notice periods" in lif_03
     assert "general provision and a specific exception" in lif_03
 
     rsk_01 = " ".join(
-        rules["RSK-01"].review_criteria + rules["RSK-01"].finding_conditions
+        [item.description for item in rules["RSK-01"].review_criteria]
+        + rules["RSK-01"].finding_conditions
     ).lower()
     assert "carve-out" in rsk_01 or "exceptions" in rsk_01
     assert "asymmetric liability" in rsk_01
 
-    rsk_05 = " ".join(rules["RSK-05"].review_criteria).lower()
+    rsk_05 = " ".join(item.description for item in rules["RSK-05"].review_criteria).lower()
     assert "governing law from forum" in rsk_05
     assert "enforceability" in rsk_05
 
-    rsk_07 = " ".join(rules["RSK-07"].review_criteria).lower()
+    rsk_07 = " ".join(item.description for item in rules["RSK-07"].review_criteria).lower()
     assert "regulatory obligations" in rsk_07
 
-    cmp_01 = " ".join(rules["CMP-01"].review_criteria).lower()
+    cmp_01 = " ".join(item.description for item in rules["CMP-01"].review_criteria).lower()
     assert "every possible clause" in cmp_01
     assert "unavailable" in cmp_01
     cmp_01 = next(rule for rule in load_general_rules() if rule.rule_id == "CMP-01")
     assert "absent" in " ".join(cmp_01.criteria).lower()
 
-    cmp_02 = " ".join(rules["CMP-02"].review_criteria).lower()
+    cmp_02 = " ".join(item.description for item in rules["CMP-02"].review_criteria).lower()
     assert "overlapping circumstances and incompatible requirements" in cmp_02
     assert "determine whether the provisions can reasonably coexist" in cmp_02
 
-    cmp_03 = " ".join(rules["CMP-03"].review_criteria).lower()
+    cmp_03 = " ".join(item.description for item in rules["CMP-03"].review_criteria).lower()
     assert "unfavorable term is a risk finding" in cmp_03
     assert "unverified finding" in cmp_03
     assert "ambiguity finding" in cmp_03
     assert "do not manufacture alternative interpretations" in cmp_03
 
-    cmp_04 = " ".join(rules["CMP-04"].review_criteria).lower()
+    cmp_04 = " ".join(item.description for item in rules["CMP-04"].review_criteria).lower()
     assert "recurring section numbers" in cmp_04
     assert "unavailable for review" in cmp_04
 
-    cmp_05 = " ".join(rules["CMP-05"].review_criteria).lower()
+    cmp_05 = " ".join(item.description for item in rules["CMP-05"].review_criteria).lower()
     assert "flag only consequential uncertainty or inconsistency" in cmp_05
 
 

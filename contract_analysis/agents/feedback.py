@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contract_analysis.core.models import ValidationIssue
+from contract_analysis.core.models import RoutingAction, ValidationIssue
+from contract_analysis.core.state import ReviewState
 
 
 class StructuredReviewFeedback:
@@ -30,10 +31,38 @@ class StructuredReviewFeedback:
             parts.append(issue.explanation)
             if issue.suggested_followup:
                 parts.append(f"suggested_followup={issue.suggested_followup}")
-            if issue.requires_human_review:
-                parts.append("requires_human_review=true")
             lines.append(" ".join(parts))
         return "\n".join(lines)
+
+    def feedback_for_route(self, state: ReviewState, issues: list[ValidationIssue]) -> str:
+        decision = state.get("routing_decision")
+        action = getattr(decision, "action", None)
+        lines = [self.feedback_for_issues(issues)] if issues else []
+        if action == RoutingAction.REPAIR_RESPONSE:
+            criteria = list(getattr(decision, "targeted_criterion_ids", []) or [])
+            findings = list(getattr(decision, "targeted_finding_ids", []) or [])
+            lines.extend(
+                [
+                    "TARGETED REPAIR REQUEST",
+                    "Return a TargetedReviewResponse covering only the requested scope.",
+                    f"affected_criterion_ids={criteria}",
+                    f"affected_finding_ids={findings}",
+                    "Preserve previously validated unrelated assessments.",
+                ]
+            )
+        elif action == RoutingAction.INVESTIGATE_TARGETED:
+            questions = [
+                request.unresolved_question
+                for request in (state.get("investigation_requests") or [])
+            ]
+            lines.extend(
+                [
+                    "TARGETED INVESTIGATION REQUEST",
+                    "Return an InvestigationResponse for the authorized question.",
+                    *[f"- {question}" for question in questions],
+                ]
+            )
+        return "\n".join(line for line in lines if line)
 
 
 def feedback_for_issues(issues: list[ValidationIssue]) -> str:

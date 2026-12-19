@@ -312,6 +312,7 @@ export default function AnalysisPage() {
           <h1 className="contract-title">{filename}</h1>
           <div className="review-summary">
             <StatusLabel status={status} />
+            {state.cache_status ? <span className="meta">Cache: {state.cache_status}</span> : null}
             <span><strong className="tabular">{concerns}</strong> concerns</span>
             <span><strong className="tabular">{unresolved}</strong> awaiting review</span>
           </div>

@@ -195,14 +195,14 @@ def test_partial_status_when_coverage_incomplete() -> None:
     state = initial_review_state(
         document, review_rules=[sample_rule("FIN-01")], analysis_id="review-partial"
     )
-    assert determine_overall_status(state) == OverallStatus.PARTIAL
+    assert determine_overall_status(state) == OverallStatus.INCOMPLETE
 
 
 def test_incomplete_execution_is_not_complete() -> None:
     state = _complete_review_state()
     state["run_status"] = AnalysisRunStatus.INCOMPLETE
     state["errors"] = ["GraphRecursionError: recursion limit reached"]
-    assert determine_overall_status(state) == OverallStatus.PARTIAL
+    assert determine_overall_status(state) == OverallStatus.INCOMPLETE
     assert determine_run_status(state) == AnalysisRunStatus.INCOMPLETE
 
 

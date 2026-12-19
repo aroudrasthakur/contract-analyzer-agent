@@ -8,6 +8,7 @@ from contract_analysis.core.models import (
     ContractType,
     Finding,
     FindingStatus,
+    Materiality,
     RuleAssignment,
     Severity,
     SpecialistRole,
@@ -58,6 +59,7 @@ def review_finding(
     missing: list[str] | None = None,
     consequences: str = "",
     verification: Verdict | None = None,
+    materiality: Materiality = Materiality.MATERIAL,
 ) -> Finding:
     evidence = [
         page_evidence(document, quote, page_number=page_number, section_id=section_id)
@@ -83,6 +85,12 @@ def review_finding(
         confidence=Confidence.MEDIUM,
         verification_status=verification,
         recommended_action="",
+        materiality=materiality,
+        materiality_justification=(
+            "The issue can change a material contractual outcome."
+            if materiality == Materiality.MATERIAL
+            else "The wording is general and the practical consequence is minor."
+        ),
     )
 
 

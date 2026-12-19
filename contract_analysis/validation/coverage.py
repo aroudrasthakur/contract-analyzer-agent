@@ -15,6 +15,12 @@ from contract_analysis.core.models import (
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.rules.registry import MANDATORY_RULE_IDS
+from contract_analysis.validation.criterion_coverage import (
+    criterion_coverage_complete,
+    initialize_criterion_coverage,
+    mandatory_rule_marked_inapplicable,
+    missing_criterion_ids,
+)
 from contract_analysis.validation.metrics import CoverageMetrics, _pct
 from contract_analysis.validation.policy import PolicyOutcome, evaluate_company_policies
 
@@ -105,7 +111,17 @@ def _compute_review_coverage_metrics(state: ReviewState) -> CoverageMetrics:
 
         has_finding = bool(finding_ids)
         has_outcome = outcome is not None
-        is_evaluated = has_finding or has_outcome
+        criterion_coverage = state.get("criterion_coverage") or {}
+        rule_criteria_assessed = False
+        if criterion_coverage:
+            rule_entries = [
+                entry for entry in criterion_coverage.values() if entry.rule_id == rule_id
+            ]
+            rule_criteria_assessed = bool(rule_entries) and all(
+                entry.coverage_state.value in {"ASSESSED", "NOT_APPLICABLE", "UNVERIFIED"}
+                for entry in rule_entries
+            )
+        is_evaluated = has_finding or has_outcome or rule_criteria_assessed
         needs_evaluation = (
             assignment is None
             or is_applicable
@@ -210,6 +226,36 @@ def _validate_review_coverage(state: ReviewState) -> list[ValidationIssue]:
     findings_by_rule = _findings_by_rule(state)
     outcomes = state.get("rule_outcomes") or {}
     rule_ids = sorted({r.rule_id for r in review_rules})
+    criterion_coverage = state.get("criterion_coverage") or {}
+    if criterion_coverage or state.get("criterion_assessments"):
+        coverage = criterion_coverage or initialize_criterion_coverage()
+        for criterion_id in missing_criterion_ids(coverage):
+            issues.append(
+                ValidationIssue(
+                    issue_id=stable_id("issue", "missing_criterion", criterion_id),
+                    rule_id=coverage.get(criterion_id).rule_id if coverage.get(criterion_id) else None,
+                    issue_type=IssueType.MISSING_RULE_EVALUATION,
+                    explanation=f"Criterion {criterion_id} has not been assessed.",
+                    suggested_followup=f"Assess criterion {criterion_id} with contract-based reasoning.",
+                    requires_human_review=False,
+                )
+            )
+        for rule_id in mandatory_rule_marked_inapplicable(coverage):
+            issues.append(
+                ValidationIssue(
+                    issue_id=stable_id("issue", "mandatory_exclusion", rule_id),
+                    rule_id=rule_id,
+                    issue_type=IssueType.INVALID_APPLICABILITY,
+                    explanation=f"Mandatory rule {rule_id} must not be marked not applicable.",
+                    suggested_followup=f"Evaluate mandatory rule {rule_id}.",
+                    requires_human_review=False,
+                )
+            )
+        if criterion_coverage_complete(coverage) and not any(
+            issue.issue_type == IssueType.MISSING_RULE_EVALUATION for issue in issues
+        ):
+            # Criterion coverage is the authoritative completeness check.
+            pass
 
     for rule_id in rule_ids:
         assignment = assignments.get(rule_id)
@@ -257,7 +303,16 @@ def _validate_review_coverage(state: ReviewState) -> list[ValidationIssue]:
         )
         finding_ids = findings_by_rule.get(rule_id, [])
         outcome = outcomes.get(rule_id)
-        if needs_finding and not finding_ids and outcome is None:
+        criterion_assessed = False
+        if criterion_coverage:
+            rule_entries = [
+                entry for entry in criterion_coverage.values() if entry.rule_id == rule_id
+            ]
+            criterion_assessed = bool(rule_entries) and all(
+                entry.coverage_state.value in {"ASSESSED", "NOT_APPLICABLE", "UNVERIFIED"}
+                for entry in rule_entries
+            )
+        if needs_finding and not finding_ids and outcome is None and not criterion_assessed:
             issues.append(
                 ValidationIssue(
                     issue_id=stable_id("issue", "missing_finding", rule_id),

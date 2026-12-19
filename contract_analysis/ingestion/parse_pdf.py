@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pymupdf
 
-from contract_analysis.core.ids import sha256_file
+import unicodedata
+
+from contract_analysis.core.ids import sha256_bytes, sha256_file
 from contract_analysis.core.models import (
     Document,
     ExtractionStatus,
@@ -57,9 +59,25 @@ def _classify_page_text(text: str) -> ExtractionStatus:
     return ExtractionStatus.COMPLETE
 
 
+PARSER_ID = "pymupdf"
+PARSER_CONFIG = {
+    "extractor": "get_text",
+    "mode": "text",
+    "sort": "true",
+    "normalization": "nfc+lf",
+}
+
+
 def _normalize_extracted_text(text: str) -> str:
-    """Keep wording and line breaks; only normalize newline conventions."""
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    """Keep wording and line breaks; normalize newlines and Unicode NFC."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return unicodedata.normalize("NFC", normalized)
+
+
+def normalized_document_hash(pages: list[Page]) -> str:
+    """Hash normalized page text with physical page boundaries preserved."""
+    payload = "\n\n".join(f"[PAGE {page.page_number}]\n{page.text}" for page in pages)
+    return sha256_bytes(payload.encode("utf-8"))
 
 
 def _extract_page_text(page: pymupdf.Page) -> str:
@@ -247,6 +265,9 @@ def parse_pdf_result(path: str | Path) -> ParsedPdf:
             pages=pages,
             extraction_warnings=warnings,
             extraction_warning_details=details,
+            normalized_content_hash=normalized_document_hash(pages),
+            parser_id=PARSER_ID,
+            parser_config=dict(PARSER_CONFIG),
         )
         _METADATA_BY_DOCUMENT_ID[document_id] = metadata
         _record_extraction(document)

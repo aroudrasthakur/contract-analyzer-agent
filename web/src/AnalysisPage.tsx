@@ -339,6 +339,27 @@ export default function AnalysisPage() {
         </div>
         {offline ? <p className="warning" style={{ padding: "8px 16px" }}>Connection interrupted. Retrying from persisted state.</p> : null}
         {state.errors?.length ? <p className="error" style={{ padding: "8px 16px" }}>{state.errors.join(" ")}</p> : null}
+        {state.run_status === "INCOMPLETE" && state.analysis_diagnostics ? (
+          <div className="warning" style={{ padding: "8px 16px" }} role="status">
+            <strong>Review is incomplete.</strong>{" "}
+            {state.analysis_diagnostics.incomplete_criterion_ids.length > 0
+              ? `${state.analysis_diagnostics.incomplete_criterion_ids.length} criteria remain unresolved. `
+              : ""}
+            {state.analysis_diagnostics.reason_codes.includes("STRUCTURED_OUTPUT_PARSE_ERROR")
+              ? "The model response did not match the required schema. "
+              : ""}
+            {state.analysis_diagnostics.reason_codes.includes("MANDATORY_RULE_EXCLUSION")
+              ? "A mandatory rule was incorrectly excluded. "
+              : ""}
+            {state.analysis_diagnostics.reason_codes.some((code) => code.endsWith("BUDGET_EXHAUSTED"))
+              ? "The automatic repair budget was exhausted. "
+              : ""}
+            {state.analysis_diagnostics.reason_codes.includes("REPEATED_DEFICIENCY_SIGNATURE")
+              ? "Further automatic repair made no progress. "
+              : ""}
+            See rule coverage and the report for details.
+          </div>
+        ) : null}
         {running ? (
           <div className="activity-panel" role="status">
             <div className="row">

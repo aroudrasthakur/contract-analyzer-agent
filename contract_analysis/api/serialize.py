@@ -18,6 +18,7 @@ from contract_analysis.human_review.prepare import pending_review_items
 from contract_analysis.human_review.serialize import review_item_to_payload
 from contract_analysis.reporting.report import build_report_view
 from contract_analysis.rules.registry import RULE_PREFIX_TO_CATEGORY, rule_prefix
+from contract_analysis.validation.criterion_coverage import incomplete_criterion_ids
 
 
 def _dump(value: Any) -> Any:
@@ -130,10 +131,16 @@ def serialize_analysis(state: dict[str, Any] | None, *, analysis_id: str) -> dic
     report = _as_model(state.get("final_report"), ContractReport)
     metrics = _as_model(state.get("execution_metrics"), ExecutionMetrics)
     classification = state.get("classification")
+    decision = state.get("routing_decision")
     return {
         "analysis_id": state.get("analysis_id") or analysis_id,
         "architecture_version": state.get("architecture_version"),
         "run_status": _enum(state.get("run_status")),
+        "analysis_diagnostics": {
+            "reason_codes": list(getattr(decision, "reason_codes", []) or []),
+            "incomplete_criterion_ids": incomplete_criterion_ids(state),
+            "targeted_rounds": int(state.get("targeted_rounds") or 0),
+        },
         "phase": _enum(state.get("phase")),
         "document": serialize_document(document),
         "classification": _dump(classification),

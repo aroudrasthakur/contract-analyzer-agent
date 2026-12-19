@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from contract_analysis.agents.feedback import StructuredReviewFeedback
+from contract_analysis.agents import prompts as review_prompts
 from contract_analysis.agents.review_context import seed_review_messages
 from contract_analysis.agents.review_schemas import ReviewTurnKind
 from contract_analysis.core.fingerprint import build_analysis_fingerprint
@@ -34,14 +35,17 @@ from contract_analysis.core.models import (
     RoutingAction,
     ValidationIssue,
     Verdict,
+    VerificationResult,
 )
+from contract_analysis.core.reducers import merge_findings
 from contract_analysis.core.state import ReviewState, initial_review_state, new_analysis_id
-from contract_analysis.graph.merge import merge_materialized_review
+from contract_analysis.graph.merge import merge_materialized_review, restrict_targeted_review
 from contract_analysis.graph.routing import choose_route, schema_for_action
 from contract_analysis.graph.tracing import instrumentation_from_config
 from contract_analysis.rules.loader import load_operational_rulebook, operational_rules_for_reviewer
 from contract_analysis.tools.review import review_tool_schemas
 from contract_analysis.validation.criterion_coverage import initialize_criterion_coverage
+from contract_analysis.validation.financial import detect_recurring_fee_discrepancy
 from contract_analysis.validation.escalation import evaluate_escalation
 from contract_analysis.human_review.decisions import (
     HumanDecisionValidationError,
@@ -70,6 +74,7 @@ from contract_analysis.rules.source import BundledRulebookSource
 from contract_analysis.tools.calculator import Calculator, CalculatorError
 from contract_analysis.validation.citations import validate_review_citations
 from contract_analysis.validation.coverage import compute_coverage_metrics, validate_rule_coverage
+from contract_analysis.validation.rule_aggregation import aggregate_rule_results
 from contract_analysis.validation.metrics import citation_validation_metrics, review_coverage_metrics
 
 _FEEDBACK = StructuredReviewFeedback()
@@ -455,11 +460,12 @@ async def initialize_review_node(state: ReviewState, config: RunnableConfig) -> 
         coverage = initialize_criterion_coverage()
         fingerprint = build_analysis_fingerprint(
             document=document,
-            rulebook_payload=operational_rules_for_reviewer(),
+            rulebook_payload=book.model_dump(mode="json"),
             policies=policies,
             model_id=str(model_name),
             model_parameters={"temperature": 0},
-            prompt_text="reviewer-system-v3",
+            prompt_text="\n\n".join((review_prompts.REVIEWER_SYSTEM_PROMPT, review_prompts.REPAIR_PROMPT,
+                                     review_prompts.INVESTIGATION_PROMPT, review_prompts.HUMAN_CLARIFICATION_PROMPT)),
             tool_definitions=review_tool_schemas(),
         )
         working["criterion_coverage"] = coverage
@@ -541,6 +547,7 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
                     "response_schema": result.response_schema,
                     "coverage_gaps": list(result.coverage_gaps),
                     "validation_errors": validation_errors,
+                    "parse_error": result.parse_error if result.kind == ReviewTurnKind.PARSE_ERROR else None,
                 },
             ),
         }
@@ -573,9 +580,24 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
             materialized["rule_outcomes"] = list(result.rule_outcomes)
         if result.verification_results:
             materialized["verification_results"] = list(result.verification_results)
+        if not initial:
+            materialized, scope_errors = restrict_targeted_review(state, materialized)
+            updates["observability_context"]["validation_errors"] = [*validation_errors, *scope_errors]
+            updates["observability_context"]["human_requires_reassessment"] = False
+            updates["observability_context"]["human_updated_review_ids"] = []
         merged = merge_materialized_review(state, materialized, initial=initial)
         if merged.get("findings"):
             merged["findings"] = _preserve_human_resolution(state, list(merged["findings"]))
+        # #region agent log
+        try:
+            import json as _json_dbg, time as _time_dbg
+            _findings = list(materialized.get("findings") or [])
+            _assessments = list(materialized.get("criterion_assessments") or [])
+            with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+                _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "F", "location": "nodes.py:review_agent_node", "message": "materialized review merge inputs", "data": {"schema": result.response_schema, "initial": initial, "assessment_count": len(_assessments), "failed_assessments": sum(1 for item in _assessments if getattr(getattr(item, "coverage_state", None), "value", None) == "VALIDATION_FAILED"), "finding_ids": [getattr(item, "finding_id", None) for item in _findings], "local_refs": [getattr(item, "local_finding_reference", None) for item in _findings], "finding_evidence_counts": [len(getattr(item, "evidence", []) or []) for item in _findings], "validation_error_count": len(validation_errors), "validation_errors": validation_errors[:12], "tool_calls": len(result.pending_tool_calls or result.tool_calls or [])}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+        except Exception:
+            pass
+        # #endregion
         updates.update(merged)
         if result.classification is not None and initial:
             updates["classification"] = result.classification
@@ -620,6 +642,43 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
     instrument = _instrument(config)
     span_cm = instrument.node(operation="validate_review") if instrument is not None else _null_cm()
     with span_cm:
+        # Derive rule-level presentation from the merged criterion and finding
+        # state, not from the initial model response.
+        aggregated = aggregate_rule_results(state)
+        state = {**state, **aggregated}
+        extra_findings: list[Finding] = []
+        extra_verification: dict[str, VerificationResult] = {}
+        document = state.get("document")
+        discrepancy = None
+        if isinstance(document, Document):
+            discrepancy = detect_recurring_fee_discrepancy(document)
+            if discrepancy is not None:
+                existing_findings = dict(state.get("findings") or {})
+                if discrepancy.finding_id not in existing_findings:
+                    extra_findings.append(discrepancy)
+                    extra_verification[discrepancy.finding_id] = VerificationResult(
+                        finding_id=discrepancy.finding_id,
+                        verdict=Verdict.SUPPORTED,
+                        explanation="Deterministic recurring-fee calculation disagrees with the stated total.",
+                    )
+                    state = {
+                        **state,
+                        "findings": merge_findings(existing_findings, extra_findings),
+                        "verification_results": {
+                            **dict(state.get("verification_results") or {}),
+                            **extra_verification,
+                        },
+                    }
+                    aggregated = aggregate_rule_results(state)
+                    state = {**state, **aggregated}
+        # #region agent log
+        try:
+            import json as _json_dbg, time as _time_dbg
+            with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+                _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "E", "location": "nodes.py:validate_review_node", "message": "deterministic fee discrepancy", "data": {"detected": discrepancy is not None, "added": bool(extra_findings), "finding_id": getattr(discrepancy, "finding_id", None), "evidence_count": len(getattr(discrepancy, "evidence", []) or []), "calc_result": (discrepancy.calculation_records[0].result if discrepancy is not None and discrepancy.calculation_records else None), "finding_count": len(state.get("findings") or {})}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+        except Exception:
+            pass
+        # #endregion
         citation_issues: list[ValidationIssue] = []
         coverage_issues: list[ValidationIssue] = []
         if instrument is not None:
@@ -679,17 +738,23 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         if decision.action in {RoutingAction.REPAIR_RESPONSE, RoutingAction.INVESTIGATE_TARGETED}:
             targeted_rounds += 1
         schema = schema_for_action(decision.action)
-        if decision.action == RoutingAction.REPAIR_RESPONSE and not (
-            state.get("criterion_assessments") or state.get("classification")
-        ):
-            schema = "ReviewResponse"
+        if decision.action == RoutingAction.REPAIR_RESPONSE:
+            if (state.get("observability_context") or {}).get("last_review_kind") == "parse_error":
+                # Retry the failed response type, including initial and human
+                # clarification turns, rather than sending the wrong schema.
+                schema = _ctx_schema(state)
+            elif not (state.get("criterion_assessments") or state.get("classification")):
+                schema = "ReviewResponse"
         working["routing_decision"] = decision
         working["targeted_rounds"] = targeted_rounds
         cache_updates = _commit_validated_cache(working, config, route)
         if cache_updates:
             working.update(cache_updates)
+            if working.get("cache_status") == "replay":
+                decision = choose_route(working)
+                route = _route_name(decision.action)
         feedback = (
-            _FEEDBACK.feedback_for_route(working, issues) if route == "review_agent" else ""
+            _FEEDBACK.feedback_for_route(working, issues, schema_name=schema) if route == "review_agent" else ""
         )
         run_status = AnalysisRunStatus.IN_PROGRESS
         if route == "prepare_human_review":
@@ -711,6 +776,7 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         _ = compute_coverage_metrics(working)
         escalation = evaluate_escalation(working)
         updates = {
+            **aggregated,
             "validation_issues": merged,
             "validation_feedback": feedback,
             "phase": AnalysisPhase.VALIDATE_REVIEW,
@@ -741,6 +807,10 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             updates.update(cache_updates)
             updates["validation_issues"] = working.get("validation_issues") or merged
             updates["escalation_decision"] = evaluate_escalation(working)
+        if extra_findings:
+            updates["findings"] = extra_findings
+        if extra_verification:
+            updates["verification_results"] = extra_verification
         return updates
 
 
@@ -752,7 +822,7 @@ async def prepare_human_review_node(state: ReviewState, config: RunnableConfig) 
         merged = {item.review_id: item for item in items}
         pending = pending_review_items({**state, "human_review_items": {**(state.get("human_review_items") or {}), **merged}})
         run_status = (
-            AnalysisRunStatus.AWAITING_HUMAN if pending else AnalysisRunStatus.IN_PROGRESS
+            AnalysisRunStatus.AWAITING_HUMAN if pending else AnalysisRunStatus.INCOMPLETE
         )
         extra = {
             "pending_review_ids": [item.review_id for item in pending],
@@ -951,6 +1021,10 @@ async def record_human_decisions_node(state: ReviewState, config: RunnableConfig
                 extra={
                     "invalid_human_decision": False,
                     "human_requires_reassessment": requires_reassessment,
+                    "human_updated_review_ids": [
+                        d.review_id for d in applied_decisions
+                        if d.decision_type == DecisionType.PROVIDE_INTERPRETATION
+                    ],
                     "human_route": human_route,
                     "response_schema": (
                         "InvestigationResponse" if requires_reassessment else _ctx_schema(working)

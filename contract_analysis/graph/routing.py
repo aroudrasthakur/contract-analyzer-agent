@@ -18,6 +18,8 @@ from contract_analysis.tools.review import (
 from contract_analysis.validation.criterion_coverage import (
     mandatory_rule_marked_inapplicable,
     missing_criterion_ids,
+    incomplete_criterion_ids,
+    open_ended_incomplete,
 )
 from contract_analysis.validation.escalation import evaluate_escalation, investigation_is_authorized
 
@@ -42,7 +44,7 @@ def budget_exhausted(state: ReviewState) -> bool:
 
 def deficiency_signature(state: ReviewState) -> str:
     coverage = state.get("criterion_coverage") or {}
-    missing = ",".join(missing_criterion_ids(coverage) if coverage else [])
+    missing = ",".join(incomplete_criterion_ids(state))
     issues = ",".join(
         sorted(
             issue.issue_id
@@ -51,7 +53,7 @@ def deficiency_signature(state: ReviewState) -> str:
         )
     )
     parse_error = str(_ctx(state).get("last_review_kind") or "")
-    payload = f"{missing}|{issues}|{parse_error}"
+    payload = f"{missing}|{issues}|{parse_error}|{state.get('open_ended_review_status')}|{sorted(_ctx(state).get('validation_errors') or [])}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -106,7 +108,7 @@ def choose_route(state: ReviewState) -> RoutingDecision:
         if int(state.get("autonomous_model_calls") or 0) >= MAX_AUTONOMOUS_MODEL_CALLS:
             return RoutingDecision(
                 action=RoutingAction.GENERATE_REPORT,
-                reason_codes=["MODEL_CALL_BUDGET_EXHAUSTED"],
+                reason_codes=["MODEL_CALL_BUDGET_EXHAUSTED", "INCOMPLETE_RECORDED"],
                 repair_history=history,
                 remaining_unresolved_issues=["tool continuation blocked by model-call budget"],
             )
@@ -118,7 +120,29 @@ def choose_route(state: ReviewState) -> RoutingDecision:
         )
 
     coverage = state.get("criterion_coverage") or {}
-    missing = missing_criterion_ids(coverage) if coverage else []
+    missing = incomplete_criterion_ids(state)
+    # #region agent log
+    try:
+        import json as _json_dbg, time as _time_dbg
+        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "A", "location": "routing.py:choose_route", "message": "routing coverage snapshot", "data": {"missing_count": len(missing), "missing_preview": missing[:15], "calls": int(state.get("autonomous_model_calls") or 0), "rounds": int(state.get("targeted_rounds") or 0), "pending_tools": len(state.get("pending_tool_calls") or []), "finding_count": len(state.get("findings") or {}), "last_review_kind": _ctx(state).get("last_review_kind")}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    # External business context cannot be recovered by repeating document review.
+    escalation = evaluate_escalation(state)
+    external_ids = set(escalation.related_criterion_ids) if "UNRESOLVED_MATERIAL_APPLICABILITY" in escalation.reason_codes else set()
+    decided_ids = {
+        cid for rid in (state.get("human_decisions") or {})
+        for cid in getattr((state.get("human_review_items") or {}).get(rid), "related_criterion_ids", [])
+        if getattr((state.get("criterion_assessments") or {}).get(cid), "applicability", None) == "UNKNOWN"
+    }
+    blocked_rules = set(mandatory_rule_marked_inapplicable(coverage))
+    blocked_criteria = {
+        cid for cid, entry in coverage.items() if entry.rule_id in blocked_rules
+    }
+    repair_ids = sorted((set(missing) | blocked_criteria) - external_ids - decided_ids)
+    open_gap = open_ended_incomplete(state)
     invalid = [
         issue
         for issue in (state.get("validation_issues") or {}).values()
@@ -133,15 +157,26 @@ def choose_route(state: ReviewState) -> RoutingDecision:
     ]
     signature = deficiency_signature(state)
     repeated = signature in history
-    correctable = bool(missing or parse_error or evidence_failures or validation_errors)
-    if correctable and not budget_exhausted(state) and not repeated:
+    correctable = bool(repair_ids or parse_error or evidence_failures or validation_errors or open_gap)
+    # A malformed response did not actually perform the requested correction.
+    # Give it the remaining bounded retry budget, even if the same schema error
+    # occurs twice. Non-progressing valid responses still stop early.
+    if correctable and not budget_exhausted(state) and (parse_error or not repeated):
+        previous = state.get("routing_decision") if parse_error else None
+        if previous:
+            repair_ids = sorted(set(repair_ids) | set(previous.targeted_criterion_ids))
+        target_findings = {issue.finding_id for issue in invalid if issue.finding_id}
+        if previous:
+            target_findings.update(previous.targeted_finding_ids)
         return RoutingDecision(
             action=RoutingAction.REPAIR_RESPONSE,
-            reason_codes=["CORRECTABLE_DEFICIENCY"],
-            targeted_criterion_ids=missing,
-            targeted_finding_ids=sorted({issue.finding_id for issue in invalid if issue.finding_id}),
+            reason_codes=["CORRECTABLE_DEFICIENCY"]
+                + (["STRUCTURED_OUTPUT_PARSE_ERROR"] if parse_error else [])
+                + (["MANDATORY_RULE_EXCLUSION"] if blocked_rules else []),
+            targeted_criterion_ids=repair_ids,
+            targeted_finding_ids=sorted(target_findings),
             repair_history=[*history, signature],
-            remaining_unresolved_issues=[issue.explanation for issue in invalid],
+            remaining_unresolved_issues=[issue.explanation for issue in invalid] + (["Open-ended review incomplete"] if open_gap else []),
         )
 
     authorized_questions = []
@@ -164,11 +199,16 @@ def choose_route(state: ReviewState) -> RoutingDecision:
                     for cid in (request.related_criterion_ids or [])
                 }
             ),
+            targeted_finding_ids=sorted({
+                fid for fid, record in (state.get("findings") or {}).items()
+                if any(ref in {fid, record.current.local_finding_reference}
+                       for request in authorized_questions for ref in request.related_finding_references)
+            }),
             repair_history=[*history, signature],
         )
 
     escalation = evaluate_escalation(state)
-    if escalation.required or pending_review_items(state) or human_source_questions:
+    if escalation.required or pending_review_items(state):
         return RoutingDecision(
             action=RoutingAction.REQUEST_HUMAN_REVIEW,
             reason_codes=escalation.reason_codes or ["PENDING_HUMAN_REVIEW"],
@@ -179,23 +219,31 @@ def choose_route(state: ReviewState) -> RoutingDecision:
 
     incomplete = bool(
         missing
+        or open_gap
         or mandatory_rule_marked_inapplicable(coverage)
         or evidence_failures
-        or budget_exhausted(state)
-        or repeated
         or correctable
+        or bool(authorized_questions)
+        or bool(human_source_questions)
     )
     reasons = ["INCOMPLETE_RECORDED"] if incomplete else ["REVIEW_PROCESSED"]
-    if repeated:
+    if parse_error:
+        reasons.append("STRUCTURED_OUTPUT_PARSE_ERROR")
+    if blocked_rules:
+        reasons.append("MANDATORY_RULE_EXCLUSION")
+    if repeated and incomplete:
         reasons.append("REPEATED_DEFICIENCY_SIGNATURE")
     if budget_exhausted(state) and incomplete:
         reasons.append("TARGETED_BUDGET_EXHAUSTED")
     return RoutingDecision(
         action=RoutingAction.GENERATE_REPORT,
         reason_codes=reasons,
-        targeted_criterion_ids=missing,
+        targeted_criterion_ids=sorted(set(missing) | blocked_criteria),
         repair_history=history,
-        remaining_unresolved_issues=missing,
+        remaining_unresolved_issues=sorted(set(missing) | blocked_criteria)
+            + [issue.explanation for issue in invalid if issue.issue_type.value == "INVALID_CITATION"]
+            + (["Structured review response could not be parsed"] if parse_error else [])
+            + (["Open-ended review incomplete"] if open_gap else []),
     )
 
 

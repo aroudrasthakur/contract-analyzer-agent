@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from typing import Any
 
 from contract_analysis.agents.review_context import prepare_review_messages
@@ -39,7 +40,7 @@ def _purpose_for_state(state: ReviewState) -> str:
     if schema == "TargetedReviewResponse":
         return "repair"
     if schema == "InvestigationResponse":
-        if state.get("human_decisions"):
+        if (state.get("observability_context") or {}).get("human_requires_reassessment"):
             return "human_clarification"
         return "investigation"
     if (state.get("validation_feedback") or "").strip():
@@ -66,11 +67,14 @@ async def _complete_once(
     model_name: str,
     tools: list[dict[str, object]],
     purpose: str,
+    schema_name: str,
     iteration: int | None,
 ) -> ReviewTurn:
     kwargs: dict[str, Any] = {"model": model_name, "tools": tools}
     try:
         signature = inspect.signature(model.complete)
+        if "schema_name" in signature.parameters:
+            kwargs["schema_name"] = schema_name
         if "purpose" in signature.parameters:
             kwargs["purpose"] = purpose
         if "iteration" in signature.parameters:
@@ -128,6 +132,7 @@ class ReviewAgent:
                 model_name=self._model_name,
                 tools=review_tool_schemas(),
                 purpose=purpose,
+                schema_name=schema_name,
                 iteration=resolved_iteration,
             )
         except Exception as exc:  # noqa: BLE001 - graph needs a structured model failure
@@ -170,7 +175,10 @@ class ReviewAgent:
                 response_schema=schema_name,
             )
 
-        parsed, parse_error = parse_structured_response(assistant.content, schema_name=schema_name)
+        if turn.response_problem:
+            parsed, parse_error = None, turn.response_problem
+        else:
+            parsed, parse_error = parse_structured_response(assistant.content, schema_name=schema_name)
         if parsed is None:
             feedback = (
                 "STRUCTURED OUTPUT PARSING FAILURE\n"
@@ -212,10 +220,31 @@ class ReviewAgent:
             },
             "validation_errors": list(materialized.get("validation_errors") or []),
         }
+        stored = ConversationMessage(
+            role="assistant",
+            content=json.dumps(
+                {
+                    "status": "recorded",
+                    "schema": schema_name,
+                    "assessment_count": len(materialized.get("criterion_assessments") or []),
+                    "finding_count": len(materialized.get("findings") or []),
+                    "validation_error_count": len(materialized.get("validation_errors") or []),
+                },
+                separators=(",", ":"),
+            ),
+        )
+        # #region agent log
+        try:
+            import time as _time_dbg
+            with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+                _f.write(json.dumps({"sessionId": "ad57b3", "hypothesisId": "A", "location": "reviewer.py:invoke", "message": "assistant message compaction", "data": {"schema": schema_name, "raw_chars": len(assistant.content or ""), "stored_chars": len(stored.content or ""), "assessment_count": len(materialized.get("criterion_assessments") or []), "finding_count": len(materialized.get("findings") or [])}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+        except Exception:
+            pass
+        # #endregion
         return ReviewAgentResult(
             kind=kind,
-            message=assistant,
-            messages=full_messages,
+            message=stored,
+            messages=[*messages, stored],
             findings=list(materialized.get("findings") or []),
             classification=materialized.get("classification"),
             rule_applicability=list(materialized.get("rule_applicability") or []),

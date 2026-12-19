@@ -16,6 +16,8 @@ from contract_analysis.validation.coverage import compute_coverage_metrics
 from contract_analysis.validation.criterion_coverage import (
     criterion_coverage_complete,
     missing_criterion_ids,
+    incomplete_criterion_ids,
+    open_ended_incomplete,
 )
 
 
@@ -76,9 +78,9 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
     )
     criterion_coverage = state.get("criterion_coverage") or {}
     if criterion_coverage:
-        coverage_gap = not criterion_coverage_complete(criterion_coverage) or bool(
-            missing_criterion_ids(criterion_coverage)
-        )
+        coverage_gap = (not criterion_coverage_complete(criterion_coverage)
+                        or bool(incomplete_criterion_ids(state))
+                        or open_ended_incomplete(state))
     else:
         coverage_gap = metrics.missing_evaluations > 0 or (
             metrics.applicable_rules > 0 and metrics.pct_applicable_evaluated < 100.0

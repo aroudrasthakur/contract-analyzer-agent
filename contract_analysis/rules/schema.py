@@ -145,8 +145,16 @@ class OperationalRule(BaseModel):
         return [item.description for item in self.review_criteria]
 
     def reviewer_payload(self) -> dict[str, object]:
-        """Structured form passed to the single review agent."""
-        return self.model_dump(mode="json")
+        """Compact operational form passed to the single review agent."""
+        return {
+            "rule_id": self.rule_id,
+            "name": self.name,
+            "mandatory": self.mandatory,
+            "criteria": [
+                {"criterion_id": item.criterion_id, "description": item.description}
+                for item in self.review_criteria
+            ],
+        }
 
 
 class GeneralFindingRequirements(BaseModel):

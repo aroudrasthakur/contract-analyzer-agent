@@ -26,7 +26,7 @@ from contract_analysis.core.models import (
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.validation.citations import validate_review_citations
-from contract_analysis.validation.criterion_coverage import criterion_coverage_complete
+from contract_analysis.validation.criterion_coverage import criterion_coverage_complete, incomplete_criterion_ids
 
 CACHE_FILENAME = "validated_analyses.sqlite"
 
@@ -146,7 +146,12 @@ def cache_eligible(state: ReviewState) -> bool:
     if str(state.get("open_ended_review_status") or "") != "ASSESSED":
         return False
     coverage = state.get("criterion_coverage") or {}
-    if not coverage or not criterion_coverage_complete(coverage):
+    if not coverage or not criterion_coverage_complete(coverage) or incomplete_criterion_ids(state):
+        return False
+    if (state.get("observability_context") or {}).get("validation_errors"):
+        return False
+    decision = state.get("routing_decision")
+    if decision and ("INCOMPLETE_RECORDED" in decision.reason_codes or "MODEL_CALL_BUDGET_EXHAUSTED" in decision.reason_codes):
         return False
     document = state.get("document")
     if document is None or not document.pages:

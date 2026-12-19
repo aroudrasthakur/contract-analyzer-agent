@@ -10,6 +10,8 @@ from typing import Any
 
 from openai import AsyncOpenAI, AuthenticationError
 
+from contract_analysis.agents.provider_schema import provider_response_format
+from contract_analysis.agents.review_parse import parse_structured_response
 from contract_analysis.core.config import Settings
 from contract_analysis.core.models import ConversationMessage, ReviewTurn, ToolCall
 from contract_analysis.observability.cost import COST_SOURCE, estimate_cost_usd, price_assumptions
@@ -59,7 +61,7 @@ def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def review_turn_from_completion(completion: Any) -> tuple[ReviewTurn, str]:
+def review_turn_from_completion(completion: Any, *, schema_name: str | None = None) -> tuple[ReviewTurn, str]:
     """Map one OpenAI chat completion onto a ReviewTurn.
 
     Tool calls take priority. Structured findings are parsed only when the
@@ -88,6 +90,19 @@ def review_turn_from_completion(completion: Any) -> tuple[ReviewTurn, str]:
     assistant = ConversationMessage(role="assistant", content=content or "", tool_calls=tool_calls)
     if tool_calls:
         return ReviewTurn(message=assistant, tool_calls=tool_calls), "tool_calls"
+    if schema_name is not None:
+        # Only transport-level tool calls can execute. A JSON body must be
+        # reviewed against the selected response schema, not legacy ReviewTurn.
+        finish_reason = getattr(choice, "finish_reason", None)
+        problem = None
+        if finish_reason == "length":
+            problem = "Provider truncated the response. Use concise criterion reasoning and shared evidence."
+        elif getattr(message, "refusal", None) or finish_reason == "content_filter":
+            problem = "Provider did not return a review response."
+        if problem:
+            return ReviewTurn(message=assistant, response_problem=problem), "schema_failed"
+        parsed, _ = parse_structured_response(content, schema_name=schema_name)
+        return ReviewTurn(message=assistant), "parsed" if parsed is not None else "schema_failed"
     if not (content or "").strip():
         return ReviewTurn(message=assistant), "empty"
     try:
@@ -159,6 +174,7 @@ class OpenAIReviewModel:
         purpose: str = "review_agent",
         iteration: int | None = None,
         request_kind: str = "initial",
+        schema_name: str | None = None,
     ) -> ReviewTurn:
         requested = (model or "").strip() or self._model
         if requested != self._model:
@@ -171,8 +187,9 @@ class OpenAIReviewModel:
             purpose=purpose,
             iteration=iteration,
             request_kind=request_kind,
+            schema_name=schema_name,
         )
-        turn, outcome = review_turn_from_completion(completion)
+        turn, outcome = review_turn_from_completion(completion, schema_name=schema_name)
         instrumentation = self._instrumentation
         if instrumentation is not None:
             with instrumentation.structured_output_validation(iteration=iteration) as span:
@@ -191,6 +208,7 @@ class OpenAIReviewModel:
         purpose: str = "review_agent",
         iteration: int | None = None,
         request_kind: str = "initial",
+        schema_name: str | None = None,
     ) -> Any:
         openai_messages = conversation_to_openai_messages(messages)
         estimated_input = estimate_tokens_from_messages(messages)
@@ -239,8 +257,12 @@ class OpenAIReviewModel:
                     "messages": openai_messages,
                     "temperature": 0,
                 }
+                if schema_name is not None:
+                    kwargs["response_format"] = provider_response_format(schema_name)
                 if tools:
                     kwargs["tools"] = tools
+                    if schema_name is not None:
+                        kwargs["parallel_tool_calls"] = False
                 completion = await self._client.chat.completions.create(**kwargs)
                 ended_wall = datetime.now(timezone.utc)
                 duration = time.perf_counter() - started

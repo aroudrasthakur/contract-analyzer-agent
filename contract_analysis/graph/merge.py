@@ -68,6 +68,8 @@ def merge_materialized_review(
     if initial:
         if materialized.get("classification") is not None:
             updates["classification"] = materialized["classification"]
+        if materialized.get("contracting_parties") is not None:
+            updates["contracting_parties"] = list(materialized.get("contracting_parties") or [])
         if materialized.get("rule_applicability"):
             updates["rule_applicability"] = {
                 item.rule_id: item for item in materialized["rule_applicability"]
@@ -82,6 +84,8 @@ def merge_materialized_review(
             updates["open_ended_review_status"] = materialized["open_ended_review_status"]
         updates["investigation_requests"] = list(materialized.get("investigation_requests") or [])
     else:
+        if state.get("open_ended_review_status") != "ASSESSED" and materialized.get("open_ended_review_status"):
+            updates["open_ended_review_status"] = materialized["open_ended_review_status"]
         if materialized.get("investigation_requests") is not None:
             updates["investigation_requests"] = list(materialized.get("investigation_requests") or [])
         elif materialized.get("remaining_uncertainty") or materialized.get("missing_external_information"):
@@ -98,3 +102,65 @@ def merge_materialized_review(
 
 def evidence_by_id(state: ReviewState) -> dict[str, VerifiedEvidence]:
     return dict(state.get("verified_evidence") or {})
+
+
+def restrict_targeted_review(state: ReviewState, materialized: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Reject unauthorized modifications before they reach LangGraph reducers."""
+    decision = state.get("routing_decision")
+    criteria = set(decision.targeted_criterion_ids if decision else [])
+    finding_ids = set(decision.targeted_finding_ids if decision else [])
+    existing = state.get("findings") or {}
+    # Human clarification has an explicit scope derived from the answered item.
+    ctx = state.get("observability_context") or {}
+    if ctx.get("human_requires_reassessment"):
+        # Earlier decisions are context, not permission to rewrite their findings.
+        finding_ids.clear()
+        criteria.clear()
+        for rid in ctx.get("human_updated_review_ids") or []:
+            item = (state.get("human_review_items") or {}).get(rid)
+            if item:
+                finding_ids.update(item.related_finding_ids)
+                criteria.update(getattr(item, "related_criterion_ids", []))
+    for fid in finding_ids:
+        if fid in existing:
+            criteria.update(existing[fid].current.related_criterion_ids)
+    allowed_findings = finding_ids | {
+        fid for fid, record in existing.items()
+        if criteria.intersection(record.current.related_criterion_ids)
+    }
+    open_gap = state.get("open_ended_review_status") != "ASSESSED"
+    result = dict(materialized)
+    errors: list[str] = []
+    result["criterion_assessments"] = []
+    for assessment in materialized.get("criterion_assessments") or []:
+        if assessment.criterion_id not in criteria:
+            errors.append(f"Out-of-scope criterion correction rejected: {assessment.criterion_id}")
+        else:
+            result["criterion_assessments"].append(assessment)
+    accepted = []
+    for finding in materialized.get("findings") or []:
+        fid = finding.finding_id
+        related = bool(criteria.intersection(finding.related_criterion_ids))
+        if fid in existing:
+            allowed = fid in allowed_findings
+        else:
+            # New independent discoveries may be returned as requested open-ended
+            # review, or when they cite the same span as a targeted finding.
+            span = lambda ev: (ev.page_number, ev.start_offset, ev.end_offset)
+            known_spans = {span(ev) for key in allowed_findings if key in existing
+                           for ev in existing[key].current.evidence}
+            allowed = related or (finding.finding_source.value in {"OPEN_ENDED", "BOTH"}
+                                  and (open_gap or any(span(ev) in known_spans for ev in finding.evidence)))
+        if allowed:
+            accepted.append(finding)
+        else:
+            errors.append(f"Out-of-scope finding modification rejected: {fid}")
+    result["findings"] = accepted
+    result["retractions"] = [fid for fid in materialized.get("retractions") or [] if fid in allowed_findings]
+    for fid in materialized.get("retractions") or []:
+        if fid not in allowed_findings:
+            errors.append(f"Out-of-scope finding retraction rejected: {fid}")
+    accepted_ids = {finding.finding_id for finding in accepted}
+    result["verification_results"] = [item for item in materialized.get("verification_results") or []
+                                      if item.finding_id in accepted_ids]
+    return result, errors

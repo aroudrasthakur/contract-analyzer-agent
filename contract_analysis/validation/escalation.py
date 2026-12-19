@@ -10,6 +10,7 @@ from contract_analysis.core.models import (
     Materiality,
 )
 from contract_analysis.core.state import ReviewState
+from contract_analysis.core.ids import stable_id
 
 GENERIC_INVESTIGATION = (
     "review the contract again",
@@ -23,6 +24,14 @@ def _finding_list(state: ReviewState) -> list[Finding]:
     return [record.current for record in (state.get("findings") or {}).values() if not record.current.retracted]
 
 
+def criterion_review_id(state: ReviewState, criterion_id: str) -> str:
+    return stable_id("review", state["document"].document_id if state.get("document") else "", "criterion", criterion_id)
+
+
+def policy_review_id(state: ReviewState, policy_id: str) -> str:
+    return stable_id("review", state["document"].document_id if state.get("document") else "", "policy", policy_id)
+
+
 def evaluate_escalation(state: ReviewState) -> EscalationDecision:
     """Return whether validated analytical results require human review."""
     findings = _finding_list(state)
@@ -31,6 +40,7 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
     reasons: list[str] = []
     finding_ids: list[str] = []
     criterion_ids: list[str] = []
+    policy_ids: list[str] = []
     information: list[str] = []
     evidence_ids: list[str] = []
     materiality_basis = ""
@@ -46,6 +56,13 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
             HumanResolutionStatus.PROVIDED,
             HumanResolutionStatus.UNRESOLVED,
         }:
+            continue
+        verdict = finding.verification_status
+        stored = (state.get("verification_results") or {}).get(finding.finding_id)
+        if stored is not None:
+            verdict = stored.verdict
+        repair_exhausted = int(state.get("targeted_rounds") or 0) >= 2
+        if verdict is not None and verdict.value == "UNSUPPORTED" and not repair_exhausted:
             continue
         material = finding.materiality == Materiality.MATERIAL
         unknown_materiality = finding.materiality == Materiality.UNKNOWN
@@ -72,7 +89,8 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
             information.extend(finding.missing_information)
 
     for assessment in assessments:
-        if assessment.applicability.value == "UNKNOWN" and assessment.materiality == Materiality.MATERIAL:
+        if (assessment.applicability.value == "UNKNOWN" and assessment.materiality == Materiality.MATERIAL
+                and criterion_review_id(state, assessment.criterion_id) not in decided):
             reasons.append("UNRESOLVED_MATERIAL_APPLICABILITY")
             criterion_ids.append(assessment.criterion_id)
             information.append(
@@ -81,8 +99,9 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
 
     for policy in policies:
         guidance = (policy.applicability_guidance or "").lower()
-        if "human approval" in guidance or "requires approval" in guidance:
+        if ("human approval" in guidance or "requires approval" in guidance) and policy_review_id(state, policy.policy_id) not in decided:
             reasons.append("EXPLICIT_COMPANY_APPROVAL")
+            policy_ids.append(policy.policy_id)
             information.append(f"Company policy {policy.policy_id} requires human approval.")
 
     repair_exhausted = int(state.get("targeted_rounds") or 0) >= 2
@@ -96,6 +115,7 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
             finding
             for finding in findings
             if finding.materiality in {Materiality.MATERIAL, Materiality.UNKNOWN}
+            and finding.human_resolution not in {HumanResolutionStatus.ACCEPTED, HumanResolutionStatus.PROVIDED, HumanResolutionStatus.UNRESOLVED}
             and (finding.missing_information or finding.alternative_interpretations)
         ]
         if answerable:
@@ -105,9 +125,7 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
 
     # HIGH/CRITICAL severity alone is not an escalation reason.
     unique_reasons = list(dict.fromkeys(reasons))
-    required = bool(unique_reasons) and not (
-        decided and not finding_ids and not criterion_ids
-    )
+    required = bool(unique_reasons) and bool(finding_ids or criterion_ids or policy_ids)
     if unique_reasons and not information:
         required = False
         unique_reasons.append("VALIDATION_DEFICIENCY_NO_ANSWERABLE_QUESTION")
@@ -116,6 +134,7 @@ def evaluate_escalation(state: ReviewState) -> EscalationDecision:
         reason_codes=unique_reasons,
         related_finding_ids=sorted(set(finding_ids)),
         related_criterion_ids=sorted(set(criterion_ids)),
+        related_policy_ids=sorted(set(policy_ids)),
         information_required=list(dict.fromkeys(information)),
         evidence_ids=evidence_ids,
         materiality_basis=materiality_basis,

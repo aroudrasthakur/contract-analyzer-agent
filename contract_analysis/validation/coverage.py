@@ -17,9 +17,12 @@ from contract_analysis.core.state import ReviewState
 from contract_analysis.rules.registry import MANDATORY_RULE_IDS
 from contract_analysis.validation.criterion_coverage import (
     criterion_coverage_complete,
+    incomplete_criterion_ids,
     initialize_criterion_coverage,
     mandatory_rule_marked_inapplicable,
     missing_criterion_ids,
+    unmatched_adverse_criteria,
+    open_ended_incomplete,
 )
 from contract_analysis.validation.metrics import CoverageMetrics, _pct
 from contract_analysis.validation.policy import PolicyOutcome, evaluate_company_policies
@@ -28,6 +31,8 @@ from contract_analysis.validation.policy import PolicyOutcome, evaluate_company_
 def _findings_by_rule(state: ReviewState) -> dict[str, list[str]]:
     grouped: dict[str, list[str]] = defaultdict(list)
     for fid, record in (state.get("findings") or {}).items():
+        if record.current.retracted:
+            continue
         rule_ids = [record.current.rule_id, *record.current.rule_ids]
         for rule_id in dict.fromkeys(rid for rid in rule_ids if rid):
             grouped[rule_id].append(fid)
@@ -82,6 +87,7 @@ def _compute_review_coverage_metrics(state: ReviewState) -> CoverageMetrics:
     verdicts.update(_verification_map(state))
 
     entries: list[RuleCoverageEntry] = []
+    incomplete_ids = set(incomplete_criterion_ids(state))
     applicable = 0
     not_applicable = 0
     evaluated = 0
@@ -112,16 +118,18 @@ def _compute_review_coverage_metrics(state: ReviewState) -> CoverageMetrics:
         has_finding = bool(finding_ids)
         has_outcome = outcome is not None
         criterion_coverage = state.get("criterion_coverage") or {}
+        rule_entries = []
         rule_criteria_assessed = False
         if criterion_coverage:
             rule_entries = [
                 entry for entry in criterion_coverage.values() if entry.rule_id == rule_id
             ]
             rule_criteria_assessed = bool(rule_entries) and all(
-                entry.coverage_state.value in {"ASSESSED", "NOT_APPLICABLE", "UNVERIFIED"}
+                entry.coverage_state.value in {"ASSESSED", "NOT_APPLICABLE"}
+                and entry.criterion_id not in incomplete_ids
                 for entry in rule_entries
             )
-        is_evaluated = has_finding or has_outcome or rule_criteria_assessed
+        is_evaluated = rule_criteria_assessed if rule_entries else (has_finding or has_outcome)
         needs_evaluation = (
             assignment is None
             or is_applicable
@@ -145,6 +153,7 @@ def _compute_review_coverage_metrics(state: ReviewState) -> CoverageMetrics:
                 unresolved += 1
         elif has_outcome and outcome is not None:
             is_verified = outcome.classification != FindingStatus.UNVERIFIED
+        is_verified = is_verified and is_evaluated
         if needs_evaluation and is_verified:
             verified_count += 1
 
@@ -240,6 +249,24 @@ def _validate_review_coverage(state: ReviewState) -> list[ValidationIssue]:
                     requires_human_review=False,
                 )
             )
+        for criterion_id in unmatched_adverse_criteria(state):
+            assessment = state["criterion_assessments"][criterion_id]
+            issues.append(ValidationIssue(
+                issue_id=stable_id("issue", "unmatched_adverse_criterion", criterion_id),
+                rule_id=assessment.rule_id,
+                issue_type=IssueType.INCOMPLETE_ANALYSIS,
+                explanation=f"Criterion {criterion_id} proposes {assessment.proposed_outcome.value} without a matching active finding.",
+                suggested_followup=f"Provide an evidence-supported finding or correct criterion {criterion_id}.",
+                requires_human_review=False,
+            ))
+        if open_ended_incomplete(state):
+            issues.append(ValidationIssue(
+                issue_id=stable_id("issue", "open_ended_incomplete"),
+                issue_type=IssueType.INCOMPLETE_ANALYSIS,
+                explanation="Open-ended review has not been completed.",
+                suggested_followup="Complete the independent review beyond the rulebook.",
+                requires_human_review=False,
+            ))
         for rule_id in mandatory_rule_marked_inapplicable(coverage):
             issues.append(
                 ValidationIssue(

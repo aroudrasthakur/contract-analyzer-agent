@@ -228,6 +228,8 @@ class TargetedReviewResponse(BaseModel):
     evidence: list[SharedEvidenceEntry] = Field(default_factory=list)
     existing_evidence_ids: list[str] = Field(default_factory=list)
     remaining_unresolved_deficiencies: list[str] = Field(default_factory=list)
+    open_ended_review_status: OpenEndedReviewStatus | None = None
+    open_ended_review_summary: str = ""
 
 
 class InvestigationResponse(BaseModel):

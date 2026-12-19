@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from contract_analysis.core.models import AnalysisFingerprint, CompanyPolicy, Document
 
-VALIDATION_IMPLEMENTATION_ID = "deterministic-review-validation-1"
+VALIDATION_IMPLEMENTATION_ID = "deterministic-review-validation-3"
 SCHEMA_VERSION = "review-response-1"
 
 
@@ -51,7 +51,14 @@ def build_analysis_fingerprint(
         [{"page_number": page.page_number, "text": page.text} for page in document.pages]
     )
     rulebook_hash = hash_mapping(rulebook_payload)
-    schema_hash = sha256_text(SCHEMA_VERSION)
+    from contract_analysis.agents.review_schemas import ReviewResponse, TargetedReviewResponse, InvestigationResponse
+    from contract_analysis.agents.provider_schema import provider_response_format, WIRE_SCHEMA_VERSION
+    schema_hash = hash_mapping({
+        "version": SCHEMA_VERSION,
+        "wire_version": WIRE_SCHEMA_VERSION,
+        "provider_formats": {cls.__name__: provider_response_format(cls.__name__) for cls in (ReviewResponse, TargetedReviewResponse, InvestigationResponse)},
+        **{cls.__name__: cls.model_json_schema() for cls in (ReviewResponse, TargetedReviewResponse, InvestigationResponse)},
+    })
     prompt_hash = sha256_text(prompt_text)
     tool_hash = hash_mapping(tool_definitions)
     payload = {

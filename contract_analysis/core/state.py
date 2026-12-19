@@ -104,6 +104,7 @@ class ReviewState(TypedDict, total=False):
     rulebook_version: str
     company_policies: list[CompanyPolicy] | None
     classification: ContractClassification | None
+    contracting_parties: list[str]
     review_rules: list[ReviewRule]
     rule_applicability: Annotated[dict[str, RuleAssignment], merge_rule_assignments]
     rule_outcomes: Annotated[dict[str, RuleOutcome], merge_rule_outcomes]
@@ -161,6 +162,7 @@ def initial_review_state(
         "rulebook_version": rulebook_version,
         "company_policies": company_policies,
         "classification": None,
+        "contracting_parties": [],
         "review_rules": review_rules or [],
         "rule_applicability": {},
         "rule_outcomes": {},

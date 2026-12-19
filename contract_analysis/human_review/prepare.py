@@ -603,7 +603,7 @@ def _decision_covers_same_issue(
 
 
 def _prepare_review_state_items(state: ReviewState) -> list[HumanReviewItem]:
-    from contract_analysis.validation.escalation import evaluate_escalation
+    from contract_analysis.validation.escalation import evaluate_escalation, criterion_review_id, policy_review_id
 
     packages: list[ReviewPackage] = []
     escalation = evaluate_escalation(state)
@@ -630,6 +630,43 @@ def _prepare_review_state_items(state: ReviewState) -> list[HumanReviewItem]:
 
     clustered = _cluster_packages(packages)
     items = [package.to_review_item() for package in clustered]
+    # Criterion-only and policy-only escalations are first-class interrupt items.
+    # They must not disappear just because no finding was produced.
+    if escalation.required:
+        for cid in escalation.related_criterion_ids:
+            assessment = (state.get("criterion_assessments") or {}).get(cid)
+            if assessment is None or assessment.applicability.value != "UNKNOWN":
+                continue
+            if assessment.materiality.value != "MATERIAL":
+                continue
+            question = f"What business information determines whether {cid} applies?"
+            items.append(HumanReviewItem(
+                review_id=criterion_review_id(state, cid),
+                related_criterion_ids=[cid], related_rule_ids=[assessment.rule_id],
+                issue_type=IssueType.AMBIGUITY, title=f"Unresolved applicability: {cid}",
+                explanation=f"{assessment.criterion_text}\n{assessment.reasoning or assessment.explanation}".strip(),
+                evidence=list(assessment.supporting_evidence),
+                investigations_performed=[f"severity:{(assessment.severity or Severity.MEDIUM).value}",
+                                         f"question:{question}",
+                                         *[f"additional:{info}" for info in assessment.missing_information]],
+                recommended_action=question,
+                implications="The relevant criterion remains incomplete until the required context is established.",
+            ))
+        for policy in state.get("company_policies") or []:
+            if policy.policy_id not in escalation.related_policy_ids:
+                continue
+            question = f"Does the reviewer approve proceeding under company policy {policy.policy_id}?"
+            items.append(HumanReviewItem(
+                review_id=policy_review_id(state, policy.policy_id),
+                related_policy_ids=[policy.policy_id],
+                issue_type=IssueType.AMBIGUITY,
+                title=f"Company approval: {policy.name}",
+                explanation=policy.applicability_guidance,
+                alternative_interpretations=[f"Approve proceeding under company policy {policy.policy_id}."],
+                investigations_performed=[f"severity:{policy.severity_if_unmet.value}", f"question:{question}"],
+                recommended_action=question,
+                implications="Leaving this approval unresolved does not waive the company policy.",
+            ))
 
     existing_items = state.get("human_review_items") or {}
     decisions = state.get("human_decisions") or {}

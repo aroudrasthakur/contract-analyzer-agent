@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contract_analysis.agents.prompts import HUMAN_CLARIFICATION_PROMPT, INVESTIGATION_PROMPT, REPAIR_PROMPT
 from contract_analysis.core.models import RoutingAction, ValidationIssue
 from contract_analysis.core.state import ReviewState
 
@@ -34,20 +35,40 @@ class StructuredReviewFeedback:
             lines.append(" ".join(parts))
         return "\n".join(lines)
 
-    def feedback_for_route(self, state: ReviewState, issues: list[ValidationIssue]) -> str:
+    def feedback_for_route(
+        self, state: ReviewState, issues: list[ValidationIssue], *, schema_name: str | None = None
+    ) -> str:
         decision = state.get("routing_decision")
         action = getattr(decision, "action", None)
+        ctx = state.get("observability_context") or {}
+        if schema_name is None:
+            schema_name = "TargetedReviewResponse" if action == RoutingAction.REPAIR_RESPONSE else "InvestigationResponse"
+        # Do not tell a model to patch a review that was never parsed.
+        if action == RoutingAction.REPAIR_RESPONSE and schema_name == "ReviewResponse":
+            return "\n".join([
+                "STRUCTURED OUTPUT PARSING FAILURE",
+                str(ctx.get("parse_error") or "The preceding response could not be accepted."),
+                "Return a ReviewResponse with all rulebook criteria, grounded evidence, and completed open-ended review.",
+                "Return a complete replacement response, not a targeted correction.",
+            ])
         lines = [self.feedback_for_issues(issues)] if issues else []
         if action == RoutingAction.REPAIR_RESPONSE:
+            if ctx.get("parse_error"):
+                lines.extend(["STRUCTURED OUTPUT PARSING FAILURE", str(ctx["parse_error"])])
             criteria = list(getattr(decision, "targeted_criterion_ids", []) or [])
             findings = list(getattr(decision, "targeted_finding_ids", []) or [])
             lines.extend(
                 [
                     "TARGETED REPAIR REQUEST",
-                    "Return a TargetedReviewResponse covering only the requested scope.",
+                    (HUMAN_CLARIFICATION_PROMPT if ctx.get("human_requires_reassessment") else INVESTIGATION_PROMPT)
+                        if schema_name == "InvestigationResponse" else REPAIR_PROMPT,
+                    f"Return a {schema_name} covering only the requested scope.",
                     f"affected_criterion_ids={criteria}",
                     f"affected_finding_ids={findings}",
                     "Preserve previously validated unrelated assessments.",
+                    *[f"Validation error: {error}" for error in (state.get("observability_context") or {}).get("validation_errors", [])],
+                    *(["Complete open-ended review and return open_ended_review_status."]
+                      if schema_name == "TargetedReviewResponse" and state.get("open_ended_review_status") != "ASSESSED" else []),
                 ]
             )
         elif action == RoutingAction.INVESTIGATE_TARGETED:
@@ -58,6 +79,7 @@ class StructuredReviewFeedback:
             lines.extend(
                 [
                     "TARGETED INVESTIGATION REQUEST",
+                    INVESTIGATION_PROMPT,
                     "Return an InvestigationResponse for the authorized question.",
                     *[f"- {question}" for question in questions],
                 ]

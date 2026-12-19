@@ -28,7 +28,7 @@ def initialize_criterion_coverage() -> dict[str, CriterionCoverageEntry]:
 def coverage_state_for(assessment: CriterionAssessment) -> CoverageState:
     if assessment.assessment_status == AssessmentStatus.NOT_EXAMINED:
         return CoverageState.NOT_EXAMINED
-    if assessment.proposed_outcome == FindingStatus.UNVERIFIED:
+    if assessment.proposed_outcome == FindingStatus.UNVERIFIED or assessment.applicability == Applicability.UNKNOWN:
         return CoverageState.UNVERIFIED
     if (
         assessment.applicability == Applicability.NOT_APPLICABLE
@@ -74,6 +74,7 @@ def missing_criterion_ids(coverage: dict[str, CriterionCoverageEntry]) -> list[s
             CoverageState.NOT_EXAMINED,
             CoverageState.ASSESSMENT_RECEIVED,
             CoverageState.VALIDATION_FAILED,
+            CoverageState.UNVERIFIED,
         }:
             missing.append(criterion_id)
     return missing
@@ -99,3 +100,28 @@ def mandatory_rule_marked_inapplicable(
 
 def criterion_coverage_complete(coverage: dict[str, CriterionCoverageEntry]) -> bool:
     return not missing_criterion_ids(coverage) and not mandatory_rule_marked_inapplicable(coverage)
+
+
+def unmatched_adverse_criteria(state) -> list[str]:
+    """Adverse assessments must be represented by active, compatible findings."""
+    findings = [record.current for record in (state.get("findings") or {}).values()
+                if not record.current.retracted]
+    adverse = {FindingStatus.RISK_IDENTIFIED, FindingStatus.AMBIGUOUS, FindingStatus.MISSING}
+    return sorted(
+        cid for cid, assessment in (state.get("criterion_assessments") or {}).items()
+        if assessment.proposed_outcome in adverse
+        and not any(cid in finding.related_criterion_ids
+                    and finding.status == assessment.proposed_outcome
+                    for finding in findings)
+    )
+
+
+def incomplete_criterion_ids(state) -> list[str]:
+    coverage = state.get("criterion_coverage") or {}
+    if not coverage:
+        return []
+    return sorted(set(missing_criterion_ids(coverage)) | set(unmatched_adverse_criteria(state)))
+
+
+def open_ended_incomplete(state) -> bool:
+    return bool(state.get("criterion_coverage")) and state.get("open_ended_review_status") != "ASSESSED"

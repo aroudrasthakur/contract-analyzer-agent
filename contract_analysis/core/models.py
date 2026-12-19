@@ -464,7 +464,6 @@ class Finding(BaseModel):
         elif self.status in (
             FindingStatus.CLEAR,
             FindingStatus.NOT_APPLICABLE,
-            FindingStatus.MISSING,
         ):
             if self.severity not in (Severity.NONE, Severity.LOW):
                 raise ValueError(
@@ -529,6 +528,8 @@ class HumanReviewItem(BaseModel):
     model_config = _BASE
 
     review_id: str
+    related_criterion_ids: list[str] = Field(default_factory=list)
+    related_policy_ids: list[str] = Field(default_factory=list)
     related_finding_ids: list[str] = Field(default_factory=list)
     related_rule_ids: list[str] = Field(default_factory=list)
     issue_type: IssueType
@@ -777,6 +778,7 @@ class ReviewTurn(BaseModel):
     model_config = _BASE
 
     message: ConversationMessage
+    response_problem: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     classification: ContractClassification | None = None
@@ -882,6 +884,7 @@ class EscalationDecision(BaseModel):
     model_config = _BASE
 
     required: bool
+    related_policy_ids: list[str] = Field(default_factory=list)
     reason_codes: list[str] = Field(default_factory=list)
     related_finding_ids: list[str] = Field(default_factory=list)
     related_criterion_ids: list[str] = Field(default_factory=list)

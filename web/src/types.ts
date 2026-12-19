@@ -181,6 +181,11 @@ export interface AnalysisState {
   execution_metrics?: Record<string, unknown> | null;
   final_report?: Record<string, unknown> | null;
   errors?: string[];
+  analysis_diagnostics?: {
+    reason_codes: string[];
+    incomplete_criterion_ids: string[];
+    targeted_rounds: number;
+  };
   interrupted?: boolean;
   document_available?: boolean;
   upload?: {

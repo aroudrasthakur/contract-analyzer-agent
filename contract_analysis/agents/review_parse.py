@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from contract_analysis.agents.provider_schema import RESPONSE_MODELS, normalize_wire_payload
 from contract_analysis.agents.review_schemas import (
     CriterionAssessmentDraft,
     FindingDraft,
@@ -75,14 +76,23 @@ def parse_structured_response(
     payload = extract_json_object(content)
     if payload is None:
         return None, "response is not valid JSON"
+    if schema_name not in RESPONSE_MODELS:
+        return None, "unknown response schema"
     try:
-        if schema_name == "TargetedReviewResponse":
-            return TargetedReviewResponse.model_validate(payload), None
-        if schema_name == "InvestigationResponse":
-            return InvestigationResponse.model_validate(payload), None
-        return ReviewResponse.model_validate(payload), None
+        normalized = normalize_wire_payload(schema_name, payload)
+        return RESPONSE_MODELS[schema_name].model_validate(normalized), None
     except ValidationError as exc:
-        return None, str(exc)
+        # Include field paths and error types, never provider payload values.
+        errors = exc.errors(include_input=False, include_context=False, include_url=False)
+        details = [
+            f"{'.'.join(str(part) for part in item['loc']) or 'response'}: {item['msg']}"
+            for item in errors[:20]
+        ]
+        if len(errors) > 20:
+            details.append(f"{len(errors) - 20} additional validation errors")
+        return None, "\n".join(details)
+    except ValueError:
+        return None, "invalid calculation input_values: expected unique string key/value pairs"
 
 
 def parse_review_draft(content: str) -> tuple[ReviewResponse | None, str | None]:
@@ -170,6 +180,16 @@ def resolve_shared_evidence(
             end_offset=end,
             citation_match=CitationMatchStatus.EXACT,
         )
+    # #region agent log
+    try:
+        import json as _json_dbg, time as _time_dbg
+        _pages = {page.page_number: len(page.text) for page in document.pages}
+        _quotes = [{"ref": getattr(entry, "local_evidence_ref", None), "page": getattr(entry, "page_number", None), "quote_len": len(getattr(entry, "exact_quote", "") or ""), "page_len": _pages.get(getattr(entry, "page_number", None))} for entry in entries]
+        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "B", "location": "review_parse.py:resolve_shared_evidence", "message": "evidence grounding result", "data": {"entry_count": len(entries), "grounded": sorted(grounded), "error_count": len(errors), "errors": errors[:12], "quotes": _quotes}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
     return verified, grounded, errors
 
 
@@ -257,9 +277,9 @@ def materialize_criterion(
         materiality_justification=draft.materiality_justification,
         severity=draft.severity,
         severity_justification=draft.severity_justification,
-        coverage_state=CoverageState.ASSESSED
-        if draft.assessment_status == AssessmentStatus.ASSESSED
-        else CoverageState.NOT_EXAMINED,
+        coverage_state=(CoverageState.VALIDATION_FAILED if errors else
+                        CoverageState.ASSESSED if draft.assessment_status == AssessmentStatus.ASSESSED
+                        else CoverageState.NOT_EXAMINED),
     )
     if draft.applicability == Applicability.NOT_APPLICABLE and draft.rule_id in MANDATORY_RULE_IDS:
         # Individual conditional criteria may still be inapplicable; rule-level ban is checked later.
@@ -293,15 +313,16 @@ def materialize_finding(
     if status == FindingStatus.RISK_IDENTIFIED and not evidence:
         status = FindingStatus.UNVERIFIED
     severity = draft.proposed_severity
-    if status != FindingStatus.RISK_IDENTIFIED and severity not in {Severity.NONE, Severity.LOW}:
-        severity = Severity.LOW if status != FindingStatus.CLEAR else Severity.NONE
-    if status == FindingStatus.CLEAR:
+    if status in {FindingStatus.CLEAR, FindingStatus.NOT_APPLICABLE}:
         severity = Severity.NONE
-    finding_id = stable_id(
-        "finding",
+    finding_id = canonical_finding_id(
         document.document_id,
-        draft.finding_source.value,
-        draft.local_finding_reference,
+        rule_ids=list(draft.related_rule_ids),
+        criterion_ids=list(draft.related_criterion_ids),
+        status=status.value,
+        title=draft.title,
+        observation=draft.description,
+        missing_information=list(draft.missing_information),
     )
     rule_id = draft.related_rule_ids[0] if draft.related_rule_ids else "OPEN"
     try:
@@ -311,10 +332,8 @@ def materialize_finding(
             rule_ids=list(draft.related_rule_ids),
             title=draft.title,
             observation=draft.description,
-            status=status if status != FindingStatus.CLEAR or evidence or True else status,
-            severity=severity if status == FindingStatus.RISK_IDENTIFIED else (
-                Severity.NONE if status in {FindingStatus.CLEAR, FindingStatus.NOT_APPLICABLE, FindingStatus.MISSING} else severity
-            ),
+            status=status,
+            severity=severity,
             reasoning=draft.description,
             evidence=evidence,
             related_evidence=related,
@@ -331,25 +350,96 @@ def materialize_finding(
             related_criterion_ids=list(draft.related_criterion_ids),
             local_finding_reference=draft.local_finding_reference,
             confidence=Confidence.MEDIUM,
-            verification_status=Verdict.SUPPORTED if evidence else None,
+            verification_status=None,
         )
     except Exception as exc:  # noqa: BLE001
         return None, [str(exc)]
     return finding, errors
 
 
+_TOKEN = re.compile(r"[a-z0-9]{4,}")
+
+
+def canonical_finding_id(
+    document_id: str,
+    *,
+    rule_ids: list[str],
+    criterion_ids: list[str],
+    status: str,
+    title: str,
+    observation: str,
+    missing_information: list[str] | None = None,
+) -> str:
+    blob = " ".join([title, observation, *(missing_information or [])]).lower()
+    exhibit = ""
+    match = re.search(r"exhibit\s+[a-z0-9]+", blob)
+    if match:
+        exhibit = match.group(0)
+    if exhibit:
+        subject = exhibit
+    elif criterion_ids:
+        subject = ",".join(sorted(criterion_ids))
+    else:
+        subject = " ".join(sorted(set(_TOKEN.findall(title.lower())))[:8])
+    return stable_id(
+        "finding",
+        document_id,
+        ",".join(sorted(rule_ids or ["OPEN"])),
+        subject,
+    )
+
+
+def _quote_blob(finding: Finding) -> str:
+    parts = [item.exact_quote for item in [*finding.evidence, *finding.related_evidence, *finding.conflicting_evidence]]
+    return " ".join(parts).lower()
+
+
+def _claim_tokens(finding: Finding) -> set[str]:
+    blob = " ".join(
+        [finding.title, finding.observation, *finding.missing_information]
+    ).lower()
+    return set(_TOKEN.findall(blob))
+
+
+def semantic_verdict(finding: Finding) -> tuple[Verdict, str]:
+    """Citation existence is not semantic support."""
+    if not finding.evidence and not finding.conflicting_evidence:
+        if finding.status == FindingStatus.AMBIGUOUS:
+            return Verdict.AMBIGUOUS, "The finding remains ambiguous and has no grounded quotation."
+        return Verdict.UNSUPPORTED, "No verified quotation was attached to the finding."
+    quotes = _quote_blob(finding)
+    claim = _claim_tokens(finding)
+    overlap = {token for token in claim if token in quotes}
+    if finding.status == FindingStatus.MISSING:
+        needed = [item.lower() for item in finding.missing_information if item.strip()]
+        referenced = any(token in quotes for token in ("exhibit", "schedule", "appendix", "annex"))
+        named = any(any(part in quotes for part in _TOKEN.findall(item)) for item in needed) if needed else referenced
+        if not (referenced or named or overlap):
+            return (
+                Verdict.UNSUPPORTED,
+                "Cited quotations do not establish that the contract references the missing information.",
+            )
+        return Verdict.SUPPORTED, "Grounded quotations establish the missing reference."
+    if finding.status == FindingStatus.AMBIGUOUS or finding.conflicting_evidence:
+        distinct = {(item.page_number, item.start_offset, item.end_offset) for item in [*finding.evidence, *finding.conflicting_evidence]}
+        if len(distinct) < 2:
+            return (
+                Verdict.PARTIALLY_SUPPORTED,
+                "A contradiction or ambiguity requires grounded evidence from both provisions.",
+            )
+        return Verdict.SUPPORTED, "Grounded quotations cover both sides of the disputed provisions."
+    if claim and len(overlap) < max(1, min(3, len(claim) // 4)):
+        return (
+            Verdict.UNSUPPORTED,
+            "Cited quotations exist but do not semantically support the finding.",
+        )
+    return Verdict.SUPPORTED, "Grounded quotations support the finding claim."
+
+
 def _verification_for(findings: list[Finding]) -> list[VerificationResult]:
     results: list[VerificationResult] = []
     for finding in findings:
-        if finding.evidence:
-            verdict = Verdict.SUPPORTED
-            explanation = "Cited quotations were resolved against extracted page text."
-        elif finding.status == FindingStatus.AMBIGUOUS:
-            verdict = Verdict.AMBIGUOUS
-            explanation = "The finding remains ambiguous."
-        else:
-            verdict = Verdict.UNSUPPORTED
-            explanation = "No verified quotation was attached to the finding."
+        verdict, explanation = semantic_verdict(finding)
         results.append(
             VerificationResult(
                 finding_id=finding.finding_id,
@@ -360,9 +450,41 @@ def _verification_for(findings: list[Finding]) -> list[VerificationResult]:
     return results
 
 
+def apply_verification(findings: list[Finding]) -> list[Finding]:
+    updated: list[Finding] = []
+    for finding in findings:
+        verdict, _explanation = semantic_verdict(finding)
+        updated.append(finding.model_copy(update={"verification_status": verdict}))
+    return updated
+
+
+_CONTRACT_TYPE_ALIASES = {
+    "SERVICE AGREEMENT": ContractType.SERVICE_AGREEMENT,
+    "SERVICES AGREEMENT": ContractType.SERVICE_AGREEMENT,
+    "TECHNOLOGY SERVICES AGREEMENT": ContractType.SERVICE_AGREEMENT,
+    "MASTER SERVICE AGREEMENT": ContractType.MASTER_SERVICE_AGREEMENT,
+    "MASTER SERVICES AGREEMENT": ContractType.MASTER_SERVICE_AGREEMENT,
+    "MSA": ContractType.MASTER_SERVICE_AGREEMENT,
+    "NDA": ContractType.NON_DISCLOSURE_AGREEMENT,
+    "NON DISCLOSURE AGREEMENT": ContractType.NON_DISCLOSURE_AGREEMENT,
+    "NON-DISCLOSURE AGREEMENT": ContractType.NON_DISCLOSURE_AGREEMENT,
+    "SAAS": ContractType.SOFTWARE_AS_A_SERVICE_AGREEMENT,
+    "SOFTWARE AS A SERVICE AGREEMENT": ContractType.SOFTWARE_AS_A_SERVICE_AGREEMENT,
+}
+
+
 def _contract_type(value: str) -> ContractType:
+    raw = (value or "").strip()
     try:
-        return ContractType(value)
+        return ContractType(raw)
+    except ValueError:
+        pass
+    normalized = re.sub(r"[^A-Z0-9]+", " ", raw.upper()).strip()
+    if normalized in _CONTRACT_TYPE_ALIASES:
+        return _CONTRACT_TYPE_ALIASES[normalized]
+    underscored = normalized.replace(" ", "_")
+    try:
+        return ContractType(underscored)
     except ValueError:
         return ContractType.UNKNOWN
 
@@ -393,8 +515,8 @@ def materialize_review(
     missing = sorted(expected - received)
     if missing:
         errors.append("missing criterion assessments: " + ", ".join(missing))
-    if draft.open_ended_review_status.value == "NOT_EXAMINED":
-        errors.append("open-ended review was not examined")
+    if draft.open_ended_review_status.value != "ASSESSED":
+        errors.append("open-ended review was not completed")
 
     findings: list[Finding] = []
     for item in [*draft.findings, *draft.open_ended_findings]:
@@ -402,6 +524,7 @@ def materialize_review(
         errors.extend(item_errors)
         if finding is not None:
             findings.append(finding)
+    findings = apply_verification(findings)
 
     applicability: list[RuleAssignment] = []
     outcomes: list[RuleOutcome] = []
@@ -441,12 +564,25 @@ def materialize_review(
             )
         )
 
+    mapped_type = _contract_type(draft.contract_type)
     classification = ContractClassification(
-        primary_type=_contract_type(draft.contract_type),
-        confidence=Confidence.MEDIUM,
-        explanation="Contract type identified by the review agent.",
+        primary_type=mapped_type,
+        confidence=Confidence.HIGH if mapped_type != ContractType.UNKNOWN else Confidence.LOW,
+        explanation=(
+            f"Contract type identified by the review agent as {draft.contract_type}."
+            if mapped_type != ContractType.UNKNOWN
+            else f"Contract type {draft.contract_type!r} could not be mapped to a canonical type."
+        ),
         evidence=[],
     )
+    # #region agent log
+    try:
+        import json as _json_dbg, time as _time_dbg
+        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "C", "location": "review_parse.py:materialize_review", "message": "classification and coverage after initial parse", "data": {"raw_contract_type": draft.contract_type, "mapped_contract_type": classification.primary_type.value, "party_count": len(draft.contracting_parties), "assessment_count": len(assessments), "finding_count": len(findings), "error_count": len(errors), "missing_preview": missing[:12], "missing_count": len(missing)}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
     return {
         "findings": findings,
         "classification": classification,
@@ -483,6 +619,7 @@ def materialize_targeted(
         errors.extend(item_errors)
         if finding is not None:
             findings.append(finding)
+    findings = apply_verification(findings)
     return {
         "findings": findings,
         "criterion_assessments": assessments,
@@ -491,6 +628,7 @@ def materialize_targeted(
         "retractions": [item.finding_id for item in draft.finding_retractions],
         "validation_errors": errors,
         "remaining_unresolved_deficiencies": list(draft.remaining_unresolved_deficiencies),
+        "open_ended_review_status": draft.open_ended_review_status.value if draft.open_ended_review_status else None,
     }
 
 
@@ -513,6 +651,7 @@ def materialize_investigation(
         errors.extend(item_errors)
         if finding is not None:
             findings.append(finding)
+    findings = apply_verification(findings)
     return {
         "findings": findings,
         "criterion_assessments": assessments,

@@ -282,6 +282,10 @@ def repair_omitted_rules(*rule_ids: str) -> dict[str, Any]:
 
 def citation_repair_payload() -> dict[str, Any]:
     return targeted_repair_payload(
+        corrected_criterion_assessments=[
+            row for group in complete_review_payload()["rulebook_assessments"]
+            for row in group["criterion_assessments"] if "E1" in row["evidence_refs"]
+        ],
         corrected_findings=[
             finding_draft(
                 local_ref="F1",

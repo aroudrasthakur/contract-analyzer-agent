@@ -16,7 +16,7 @@ Second, independently examine the contract for material concerns that are not ex
 
 The rulebook is a minimum standard for review coverage. It is not a restriction on what you may identify.
 
-Return explicit criterion-level assessments, including criteria for which no issue was identified.
+Return explicit criterion-level assessments, including criteria for which no issue was identified. Every RISK_IDENTIFIED, AMBIGUOUS, or MISSING criterion must reference a corresponding finding with the same outcome and that criterion ID.
 
 Do not omit criteria merely because they appear irrelevant. Provide an applicability assessment and explanation.
 
@@ -78,7 +78,7 @@ The surrounding application has supplied the affected criteria, findings, valida
 
 Review the identified items and their relevant contractual dependencies.
 
-Preserve previously validated unrelated assessments.
+Preserve previously validated unrelated assessments. If open-ended review was incomplete, complete that review and return its explicit open_ended_review_status and any additional findings.
 
 Correct invalid schema fields, omitted assessments, unsupported factual claims, invalid citations, or incomplete evidence as instructed.
 

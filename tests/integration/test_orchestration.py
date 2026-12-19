@@ -163,6 +163,10 @@ async def test_compatible_deficiencies_are_consolidated_into_one_followup(tmp_pa
     incomplete["evidence"][0]["exact_quote"] = "this quotation is not in the contract"
     repair = repair_omitted_rules("CMP-04", "CMP-05")
     repair["corrected_findings"] = complete_review_payload()["findings"]
+    repair["corrected_criterion_assessments"] = [
+        row for group in incomplete["rulebook_assessments"]
+        for row in group["criterion_assessments"] if "E1" in row["evidence_refs"]
+    ]
     model = FakeReviewModel([assistant_json(incomplete), assistant_json(repair)])
     result = await start_review(
         pdf_path=pdf_path,

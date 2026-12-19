@@ -26,7 +26,7 @@ from contract_analysis.reporting.summary import (
 )
 from contract_analysis.reporting.view import ReportView
 from contract_analysis.validation.coverage import compute_coverage_metrics
-from contract_analysis.validation.criterion_coverage import criterion_coverage_complete
+from contract_analysis.validation.criterion_coverage import criterion_coverage_complete, incomplete_criterion_ids, open_ended_incomplete
 from contract_analysis.validation.policy import evaluate_company_policies
 
 
@@ -48,7 +48,7 @@ def resolve_classification(state: ReviewState) -> ContractClassification:
 def _incomplete_coverage(state: ReviewState) -> bool:
     coverage = state.get("criterion_coverage") or {}
     if coverage:
-        return not criterion_coverage_complete(coverage)
+        return not criterion_coverage_complete(coverage) or bool(incomplete_criterion_ids(state)) or open_ended_incomplete(state)
     metrics = compute_coverage_metrics(state)
     return metrics.missing_evaluations > 0
 
@@ -106,9 +106,12 @@ def build_report(state: ReviewState) -> ContractReport:
         overall_analysis_status=determine_overall_status(state),
         contracting_parties=sorted(
             {
-                party
-                for finding in all_findings
-                for party in finding.affected_parties
+                *(state.get("contracting_parties") or []),
+                *(
+                    party
+                    for finding in all_findings
+                    for party in finding.affected_parties
+                ),
             }
         ),
         criterion_coverage=sorted(
@@ -133,6 +136,14 @@ def build_report(state: ReviewState) -> ContractReport:
             finding.status == FindingStatus.UNVERIFIED for finding in all_findings
         ),
     )
+    # #region agent log
+    try:
+        import json as _json_dbg, time as _time_dbg
+        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "D", "location": "report.py:build_report", "message": "report metadata and findings", "data": {"classification": classification.primary_type.value, "classification_explanation": classification.explanation, "report_parties": report.contracting_parties, "state_has_parties_field": "contracting_parties" in state, "finding_count": len(all_findings), "finding_titles": [item.title for item in all_findings], "verified_count": len(verified), "unresolved_count": len(unresolved), "overall_status": report.overall_analysis_status.value, "coverage_pct": getattr(metrics, "pct_applicable_evaluated", None)}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
     _observe_report(report)
     return report
 
@@ -141,7 +152,7 @@ def build_report_view(state: ReviewState) -> ReportView:
     report = build_report(state)
     document = state.get("document")
     findings = [rec.current for rec in (state.get("findings") or {}).values()]
-    parties: list[str] = []
+    parties: list[str] = list(report.contracting_parties)
     calculations: list[str] = []
     evidence_refs: list[str] = []
     findings_by_category: dict[str, list[Finding]] = {}

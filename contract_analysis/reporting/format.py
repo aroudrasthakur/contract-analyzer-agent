@@ -194,9 +194,13 @@ def format_report_view_terminal(view: ReportView) -> str:
     if view.risk_detail is not None:
         detail = view.risk_detail
         lines.append("Risk aggregation")
-        lines.append(
-            f"  overall substantiated level: {detail.aggregation.overall_level.value}"
-        )
+        if report.incomplete_coverage or report.overall_analysis_status.value in {"INCOMPLETE", "FAILED"}:
+            lines.append("  overall substantiated level: UNDETERMINED")
+            lines.append("  note: incomplete rulebook evaluation cannot support a risk-free conclusion")
+        else:
+            lines.append(
+                f"  overall substantiated level: {detail.aggregation.overall_level.value}"
+            )
         if detail.overall_level_finding_ids:
             lines.append(
                 "  contributing findings: " + ", ".join(detail.overall_level_finding_ids)

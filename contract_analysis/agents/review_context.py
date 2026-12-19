@@ -42,6 +42,10 @@ def _json(value: Any) -> str:
     return json.dumps(value, default=str, indent=2, sort_keys=True)
 
 
+def _json_compact(value: Any) -> str:
+    return json.dumps(value, default=str, separators=(",", ":"), sort_keys=True)
+
+
 def document_metadata_for(
     document: Document,
     override: Mapping[str, str] | None = None,
@@ -83,23 +87,35 @@ def build_document_prefix(
         "Complete extracted contract with one-based page markers:",
         full_contract_text(document),
         "Operational review rules:",
-        _json(
+        _json_compact(
             {
                 "rulebook_version": book.rulebook_version,
-                "categories": book.categories,
-                "general_finding_requirements": book.general_finding_requirements.model_dump(
-                    mode="json"
-                ),
-                "company_policy_evaluation": book.company_policy_evaluation.model_dump(
-                    mode="json"
-                ),
+                "financial_arithmetic": book.general_finding_requirements.financial_arithmetic,
+                "citation_requirements": book.general_finding_requirements.citation_requirements,
                 "rules": operational_rules_for_reviewer(),
             }
         ),
         "Optional company policy:",
         _json(policies) if policies else "(none supplied)",
     ]
-    return "\n\n".join(parts)
+    prefix = "\n\n".join(parts)
+    # #region agent log
+    try:
+        import json as _json_dbg, time as _time_dbg
+        _rules = _json_compact(
+            {
+                "rulebook_version": book.rulebook_version,
+                "financial_arithmetic": book.general_finding_requirements.financial_arithmetic,
+                "citation_requirements": book.general_finding_requirements.citation_requirements,
+                "rules": operational_rules_for_reviewer(),
+            }
+        )
+        with open(r"c:\Users\aroud\OneDrive\Documents\GitHub\Website\contract-analyzer-agent\.cursor\debug-ad57b3.log", "a", encoding="utf-8") as _f:
+            _f.write(_json_dbg.dumps({"sessionId": "ad57b3", "hypothesisId": "A", "location": "review_context.py:build_document_prefix", "message": "prompt prefix sizes", "data": {"prefix_chars": len(prefix), "contract_chars": len(full_contract_text(document)), "rulebook_chars": len(_rules), "page_count": document.page_count, "system_prompt_chars": len(REVIEWER_SYSTEM_PROMPT)}, "timestamp": int(_time_dbg.time() * 1000)}) + "\n")
+    except Exception:
+        pass
+    # #endregion
+    return prefix
 
 
 def _finding_summaries(findings: Mapping[str, FindingRecord] | None) -> list[dict[str, Any]]:
@@ -136,45 +152,58 @@ def _finding_summaries(findings: Mapping[str, FindingRecord] | None) -> list[dic
 def build_analysis_context(state: ReviewState) -> str:
     """Current review state excluding the original contract text."""
     classification = state.get("classification")
-    applicability = state.get("rule_applicability") or {}
-    outcomes = state.get("rule_outcomes") or {}
-    issues = state.get("validation_issues") or {}
+    issues = {
+        key: value
+        for key, value in (state.get("validation_issues") or {}).items()
+        if not str(value.explanation).startswith("Resolved:")
+    }
     verification = state.get("verification_results") or {}
     decisions = state.get("human_decisions") or {}
+    coverage = state.get("criterion_coverage") or {}
+    outstanding = [
+        criterion_id
+        for criterion_id, entry in sorted(coverage.items())
+        if getattr(entry.coverage_state, "value", str(entry.coverage_state))
+        not in {"ASSESSED", "NOT_APPLICABLE"}
+    ]
+    schema = (state.get("observability_context") or {}).get("response_schema", "ReviewResponse")
     parts = [
         CONTEXT_HEADER,
         f"phase: {getattr(state.get('phase'), 'value', state.get('phase'))}",
-        f"response_schema: {(state.get('observability_context') or {}).get('response_schema', 'ReviewResponse')}",
+        f"response_schema: {schema}",
         "classification:",
-        classification.model_dump_json(indent=2) if classification is not None else "(none)",
-        "rule applicability:",
-        _json({key: value.model_dump(mode="json") for key, value in applicability.items()}),
-        "rule outcomes:",
-        _json({key: value.model_dump(mode="json") for key, value in outcomes.items()}),
+        classification.model_dump_json() if classification is not None else "(none)",
+        "contracting_parties:",
+        _json_compact(list(state.get("contracting_parties") or [])),
+        "outstanding_criterion_ids:",
+        _json_compact(outstanding) if outstanding else "(none)",
         "current findings:",
-        _json(_finding_summaries(state.get("findings"))),
-        "validation issues:",
-        _json(
+        _json_compact(_finding_summaries(state.get("findings"))),
+        "open validation issues:",
+        _json_compact(
             {
-                key: value.model_dump(mode="json")
+                key: {
+                    "type": value.issue_type.value,
+                    "finding_id": value.finding_id,
+                    "rule_id": value.rule_id,
+                    "explanation": value.explanation,
+                }
                 for key, value in issues.items()
             }
         )
         if issues
         else "(none)",
         "verification outcomes:",
-        _json(
-            {
-                key: value.model_dump(mode="json")
-                for key, value in verification.items()
-            }
+        _json_compact(
+            {key: value.verdict.value for key, value in verification.items()}
         )
         if verification
         else "(none)",
         HUMAN_HEADER + ":",
-        _json({key: value.model_dump(mode="json") for key, value in decisions.items()})
+        _json_compact({key: value.model_dump(mode="json") for key, value in decisions.items()})
         if decisions
         else "(none)",
+        "Do not repeat assessments that are already validated.",
         "Distinguish any human-provided interpretation from original contractual evidence.",
     ]
     feedback = (state.get("validation_feedback") or "").strip()
@@ -202,7 +231,7 @@ def seed_review_messages(
     if schema == "TargetedReviewResponse":
         purpose_prompt = REVIEWER_SYSTEM_PROMPT + "\n\n" + REPAIR_PROMPT
     elif schema == "InvestigationResponse":
-        human = bool((state.get("human_decisions") or {}))
+        human = bool((state.get("observability_context") or {}).get("human_requires_reassessment"))
         purpose_prompt = REVIEWER_SYSTEM_PROMPT + "\n\n" + (
             HUMAN_CLARIFICATION_PROMPT if human else INVESTIGATION_PROMPT
         )
@@ -260,7 +289,8 @@ def append_pending_context(
 
     feedback = (state.get("validation_feedback") or "").strip()
     if feedback:
-        already = any(feedback in (message.content or "") for message in updated)
+        last_assistant = max((i for i, message in enumerate(updated) if message.role == "assistant"), default=-1)
+        already = any(feedback in (message.content or "") for message in updated[last_assistant + 1:])
         if not already:
             body = feedback if feedback.startswith(FEEDBACK_HEADER) else f"{FEEDBACK_HEADER}\n{feedback}"
             updated.append(
@@ -286,6 +316,7 @@ def append_pending_context(
                     role="user",
                     content=(
                         f"{HUMAN_HEADER}\n{serialized}\n\n"
+                        f"{HUMAN_CLARIFICATION_PROMPT}\n\n"
                         "Distinguish the human-provided interpretation from original "
                         "contractual evidence. Do not treat a human decision as an amendment "
                         "to the contract."

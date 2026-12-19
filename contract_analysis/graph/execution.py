@@ -66,10 +66,8 @@ def _lookup_config(thread_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": thread_id}}
 
 
-def _interrupted(snapshot: Any, values: dict[str, Any]) -> bool:
+def _interrupted(snapshot: Any) -> bool:
     if getattr(snapshot, "interrupts", None):
-        return True
-    if values.get("run_status") == AnalysisRunStatus.AWAITING_HUMAN:
         return True
     tasks = getattr(snapshot, "tasks", ()) or ()
     for task in tasks:
@@ -267,8 +265,7 @@ async def is_review_interrupted(analysis_id: str, *, settings: Settings) -> bool
         compiled = compile_review_graph(checkpointer=checkpointer)
         lookup = _lookup_config(analysis_id)
         snapshot = await compiled.aget_state(lookup)
-        values = dict(snapshot.values or {})
-        return _interrupted(snapshot, values)
+        return _interrupted(snapshot)
 
 
 async def get_pending_human_review_items(

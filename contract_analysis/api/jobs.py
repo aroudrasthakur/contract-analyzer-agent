@@ -19,6 +19,7 @@ class JobRecord:
     status: str = "IN_PROGRESS"
     error: str | None = None
     task: asyncio.Task[Any] | None = None
+    submission_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     resume_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

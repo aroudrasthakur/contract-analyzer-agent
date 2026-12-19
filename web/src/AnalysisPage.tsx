@@ -7,6 +7,8 @@ import {
   getReport,
   getTextReport,
   subscribeEvents,
+  resumeAnalysis,
+  type ResumeDecision,
 } from "./api";
 import CoverageView from "./CoverageView";
 import FindingsPanel from "./FindingsPanel";
@@ -27,6 +29,10 @@ export default function AnalysisPage() {
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [streamRevision, setStreamRevision] = useState(0);
+  const resumeLock = useRef(false);
+  const refreshSequence = useRef(0);
   const [view, setView] = useState<View>("findings");
   const [page, setPage] = useState(1);
   const [pageCount, setPageCount] = useState(0);
@@ -52,17 +58,20 @@ export default function AnalysisPage() {
   }, []);
 
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     const next = await getAnalysis(analysisId);
+    if (refreshSequence.current !== sequence) return;
     setState(next);
     setOffline(false);
     setError(null);
-    if (next.final_report) {
+    if (next.final_report && ["COMPLETE", "INCOMPLETE", "FAILED"].includes(next.run_status || "")) {
       try {
         const payload = await getReport(analysisId);
+        if (refreshSequence.current !== sequence) return;
         setReport(payload.view);
         setReportJson(payload.json);
         const readable = await getTextReport(analysisId);
-        setReportText(readable.text);
+        if (refreshSequence.current === sequence) setReportText(readable.text);
       } catch {
         /* report may still be assembling */
       }
@@ -76,16 +85,10 @@ export default function AnalysisPage() {
     });
     const stop = subscribeEvents(
       analysisId,
-      (events, snapshot) => {
+      (events) => {
+        // Poll the authoritative status endpoint for checkpoint and job state.
+        // A queued event snapshot from before resume must not re-enable forms.
         setActivity((current) => mergeActivity(current, events));
-        setState((current) => ({
-          ...(current || snapshot),
-          ...snapshot,
-          findings: snapshot.findings ?? current?.findings ?? [],
-          document_available: snapshot.document_available ?? current?.document_available,
-          upload: snapshot.upload ?? current?.upload,
-        }));
-        setOffline(false);
       },
       () => {
         void refresh().catch(() => setOffline(true));
@@ -94,13 +97,14 @@ export default function AnalysisPage() {
     );
     const poll = window.setInterval(() => {
       refresh().catch(() => setOffline(true));
-    }, 4000);
+    }, 2000);
     return () => {
       cancelled = true;
+      ++refreshSequence.current;
       stop();
       window.clearInterval(poll);
     };
-  }, [analysisId, refresh]);
+  }, [analysisId, refresh, streamRevision]);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
@@ -121,12 +125,38 @@ export default function AnalysisPage() {
     };
   }, []);
 
+  const reviewReady = state?.run_status === "AWAITING_HUMAN" && state.interrupted === true;
+  const canSubmit = reviewReady && !submitting && !offline;
+
   useEffect(() => {
-    if (state?.run_status === "AWAITING_HUMAN") {
+    if (reviewReady) {
       setView("review");
       setMobile("findings");
     }
-  }, [state?.run_status]);
+  }, [reviewReady]);
+
+  const submitHumanDecision = async (decision: ResumeDecision) => {
+    if (!canSubmit || resumeLock.current) throw new Error("An analysis or decision is already in progress.");
+    resumeLock.current = true;
+    setSubmitting(true);
+    try {
+      await resumeAnalysis(analysisId, decision);
+      // Invalidate any status request started before the successful POST.
+      ++refreshSequence.current;
+      setState((current) => current ? { ...current, run_status: "IN_PROGRESS", interrupted: false } : current);
+      setReport(null);
+      setReportJson(null);
+      setReportText(null);
+      // The original SSE stream closes at the human interrupt.
+      setStreamRevision((value) => value + 1);
+    } catch (err) {
+      void refresh().catch(() => setOffline(true));
+      throw err;
+    } finally {
+      resumeLock.current = false;
+      setSubmitting(false);
+    }
+  };
 
   const concerns = useMemo(
     () =>
@@ -338,13 +368,13 @@ export default function AnalysisPage() {
           ) : null}
           {view === "review" ? (
             <HumanReview
-              analysisId={analysisId}
               items={state.pending_review_items || []}
               decisions={state.human_decisions || []}
+              allItems={state.human_review_items || []}
               onOpenPage={openPage}
-              onSubmitted={() => {
-                void refresh().catch(() => setOffline(true));
-              }}
+              canSubmit={canSubmit}
+              submitting={submitting}
+              onSubmitDecision={submitHumanDecision}
             />
           ) : null}
           {view === "report" ? (

@@ -120,6 +120,35 @@ def create_app(
         state = await get_review_state(analysis_id, settings=settings_obj)
         return dict(state) if state is not None else None
 
+    async def apply_execution_status(
+        analysis_id: str,
+        state: dict[str, Any] | None,
+        payload: dict[str, Any],
+        settings_obj: Settings,
+    ) -> None:
+        # A prepared review package is not proof that LangGraph has interrupted.
+        # Check the persisted interrupt before exposing actionable review controls.
+        interrupted = False
+        if state is not None and not jobs.running(analysis_id):
+            try:
+                interrupted = await is_review_interrupted(analysis_id, settings=settings_obj)
+            except Exception:
+                # Fail closed; a subsequent status refresh can confirm the pause.
+                payload.setdefault("errors", []).append("Could not confirm the human review checkpoint.")
+        job = jobs.get(analysis_id)
+        if jobs.running(analysis_id):
+            payload["run_status"] = AnalysisRunStatus.IN_PROGRESS.value
+            interrupted = False
+        elif job and job.error:
+            payload.setdefault("errors", []).append(job.error)
+            payload["run_status"] = (
+                AnalysisRunStatus.AWAITING_HUMAN.value
+                if interrupted else AnalysisRunStatus.FAILED.value
+            )
+        elif interrupted:
+            payload["run_status"] = AnalysisRunStatus.AWAITING_HUMAN.value
+        payload["interrupted"] = interrupted
+
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -237,19 +266,7 @@ def create_app(
         if state is None and job is None and read_upload_meta(settings_obj, analysis_id) is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
         payload = serialize_analysis(state, analysis_id=analysis_id)
-        if job and jobs.running(analysis_id):
-            payload["run_status"] = AnalysisRunStatus.IN_PROGRESS.value
-        if job and job.error:
-            payload.setdefault("errors", []).append(job.error)
-            if payload.get("run_status") in {None, "IN_PROGRESS"}:
-                payload["run_status"] = job.status
-        interrupted = False
-        if state is not None:
-            try:
-                interrupted = await is_review_interrupted(analysis_id, settings=settings_obj)
-            except Exception:
-                interrupted = payload.get("run_status") == AnalysisRunStatus.AWAITING_HUMAN.value
-        payload["interrupted"] = interrupted
+        await apply_execution_status(analysis_id, state, payload, settings_obj)
         payload["document_available"] = contract_pdf_path(settings_obj, analysis_id).is_file()
         meta = read_upload_meta(settings_obj, analysis_id)
         if meta:
@@ -290,21 +307,17 @@ def create_app(
                         "created_at": meta.get("created_at"),
                         "policy_filename": meta.get("policy_filename"),
                     }
+                await apply_execution_status(
+                    analysis_id, dict(state) if state else None, snapshot, settings_obj
+                )
                 job = jobs.get(analysis_id)
-                if job and jobs.running(analysis_id):
-                    snapshot["run_status"] = AnalysisRunStatus.IN_PROGRESS.value
-                if job and job.error:
-                    snapshot.setdefault("errors", []).append(job.error)
-                    if snapshot.get("run_status") in {None, "IN_PROGRESS"}:
-                        snapshot["run_status"] = job.status
                 yield f"event: activity\ndata: {json.dumps({'events': events, 'state': snapshot}, default=str)}\n\n"
                 status = snapshot.get("run_status")
-                if status in {
-                    AnalysisRunStatus.AWAITING_HUMAN.value,
+                if (snapshot["interrupted"] or status in {
                     AnalysisRunStatus.COMPLETE.value,
                     AnalysisRunStatus.FAILED.value,
                     AnalysisRunStatus.INCOMPLETE.value,
-                } and not (job and jobs.running(analysis_id)):
+                }) and not (job and jobs.running(analysis_id)):
                     yield "event: done\ndata: {}\n\n"
                     break
                 await asyncio.sleep(1.0)
@@ -340,14 +353,14 @@ def create_app(
         state = await load_state(analysis_id)
         if state is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
-        items = pending_review_items(state)  # type: ignore[arg-type]
         payload = serialize_analysis(state, analysis_id=analysis_id)
+        await apply_execution_status(analysis_id, state, payload, current_settings())
         return {
             "analysis_id": analysis_id,
             "run_status": payload["run_status"],
             "pending_review_items": payload["pending_review_items"],
             "human_decisions": payload["human_decisions"],
-            "interrupted": payload["run_status"] == AnalysisRunStatus.AWAITING_HUMAN.value or bool(items),
+            "interrupted": payload["interrupted"],
         }
 
     @app.post("/api/analyses/{analysis_id}/resume")
@@ -356,33 +369,45 @@ def create_app(
         state = await load_state(analysis_id)
         if state is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
-        pending = {item.review_id: item for item in pending_review_items(state)}  # type: ignore[arg-type]
-        if not pending:
-            raise HTTPException(status_code=409, detail="This analysis is not awaiting human review.")
-        normalized: list[dict[str, Any]] = []
-        for decision in body.decisions:
-            item = pending.get(decision.review_id)
-            if item is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Review item {decision.review_id!r} is not pending.",
-                )
-            raw = decision.model_dump()
-            raw["timestamp"] = decision.timestamp or datetime.now(timezone.utc).isoformat()
+        record = jobs.ensure(analysis_id)
+        async with record.submission_lock:
+            if jobs.running(analysis_id):
+                raise HTTPException(status_code=409, detail="An analysis or resume is already in progress.")
+            state = await load_state(analysis_id)
+            if state is None:
+                raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
+            if not await is_review_interrupted(analysis_id, settings=settings_obj):
+                raise HTTPException(status_code=409, detail="The analysis has not paused for human review.")
+            pending = {item.review_id: item for item in pending_review_items(state)}  # type: ignore[arg-type]
+            if not pending:
+                raise HTTPException(status_code=409, detail="This analysis is not awaiting human review.")
+            ids = [decision.review_id for decision in body.decisions]
+            if len(ids) != len(set(ids)):
+                raise HTTPException(status_code=400, detail="A review item may only be submitted once.")
+            normalized: list[dict[str, Any]] = []
+            for decision in body.decisions:
+                item = pending.get(decision.review_id)
+                if item is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Review item {decision.review_id!r} is not pending.",
+                    )
+                raw = decision.model_dump()
+                raw["timestamp"] = decision.timestamp or datetime.now(timezone.utc).isoformat()
+                try:
+                    validated = validate_human_decision(raw, item)
+                except (HumanDecisionValidationError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                normalized.append(validated.model_dump(mode="json"))
             try:
-                validated = validate_human_decision(raw, item)
-            except (HumanDecisionValidationError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            normalized.append(validated.model_dump(mode="json"))
-        try:
-            await jobs.resume(
-                analysis_id=analysis_id,
-                decisions=normalized,
-                settings=settings_obj,
-                review_model=app.state.review_model,
-            )
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+                await jobs.resume(
+                    analysis_id=analysis_id,
+                    decisions=normalized,
+                    settings=settings_obj,
+                    review_model=app.state.review_model,
+                )
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {
             "analysis_id": analysis_id,
             "run_status": AnalysisRunStatus.IN_PROGRESS.value,

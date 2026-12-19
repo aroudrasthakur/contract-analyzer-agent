@@ -241,3 +241,24 @@ def test_original_evidence_preserved_after_decision() -> None:
     for finding_id, quotes in original.items():
         current = result["findings"][finding_id].current
         assert [ev.exact_quote for ev in current.evidence] == quotes
+
+
+def test_generic_followup_does_not_merge_unrelated_ambiguities() -> None:
+    state, _ = supported_risk_state()
+    document = state["document"]
+    shared = ["Request human judgment if the ambiguity is material."]
+    first = review_finding(
+        "f_insurance", document=document, quote="commercially reasonable insurance",
+        page_number=2, section_id="6.3", rule_id="RSK-01",
+        title="Insurance interpretation", missing=shared,
+    )
+    second = review_finding(
+        "f_notice", document=document, quote="thirty (30) days",
+        page_number=1, section_id="4.1", rule_id="LIF-01",
+        title="Termination interpretation", missing=shared,
+    )
+    state["findings"] = {f.finding_id: record_for(f) for f in (first, second)}
+    groups = [set(item.related_finding_ids) for item in prepare_review_items(state)]
+    assert len(groups) == 2
+    assert {"f_insurance"} in groups
+    assert {"f_notice"} in groups

@@ -246,3 +246,5 @@ input[type=checkbox], input[type=radio] { accent-color: var(--forest); }
 }
 .finding-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .finding-chevron { color: var(--forest); font-size: 18px; font-weight: 400; flex-shrink: 0; }
+
+.review-decision-fields { border: 0; padding: 12px 0 0; margin: 16px 0 0; min-width: 0; border-top: 1px solid var(--line); }

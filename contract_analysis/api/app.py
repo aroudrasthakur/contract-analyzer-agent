@@ -177,14 +177,29 @@ def create_app(
                 state = None
             job = jobs.get(analysis_id)
             job_status = job.status if job and jobs.running(analysis_id) else None
-            rows.append(
-                history_row(
-                    analysis_id=analysis_id,
-                    state=dict(state) if state else None,
-                    meta=meta,
-                    job_status=job_status,
+            try:
+                rows.append(
+                    history_row(
+                        analysis_id=analysis_id,
+                        state=dict(state) if state else None,
+                        meta=meta,
+                        job_status=job_status,
+                    )
                 )
-            )
+            except Exception:
+                rows.append(
+                    {
+                        "analysis_id": analysis_id,
+                        "filename": (meta or {}).get("filename"),
+                        "created_at": (meta or {}).get("created_at"),
+                        "updated_at": (meta or {}).get("updated_at")
+                        or (meta or {}).get("created_at"),
+                        "run_status": job_status,
+                        "overall_analysis_status": None,
+                        "material_concerns": 0,
+                        "phase": None,
+                    }
+                )
         rows.sort(key=lambda item: item.get("created_at") or "", reverse=True)
         return {"analyses": rows}
 

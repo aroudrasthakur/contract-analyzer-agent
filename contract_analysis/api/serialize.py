@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel
@@ -40,7 +41,17 @@ def _dump(value: Any) -> Any:
 def _enum(value: Any) -> str | None:
     if value is None:
         return None
-    return value.value if hasattr(value, "value") else str(value)
+    if isinstance(value, Enum):
+        return str(value.value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        inner = value.get("value", value.get("name"))
+        return _enum(inner) if inner is not None else None
+    raw = getattr(value, "value", None)
+    if raw is not None and not isinstance(value, (bytes, bytearray)):
+        return str(raw)
+    return str(value)
 
 
 def finding_category(rule_id: str) -> str:
@@ -53,14 +64,29 @@ def finding_category(rule_id: str) -> str:
 def _as_model(value: Any, model: type[BaseModel]) -> Any:
     if value is None:
         return None
+    payload: Any = value
     if isinstance(value, model):
-        return value
-    if isinstance(value, dict):
         try:
-            return model.model_validate(value)
+            payload = value.model_dump()
         except Exception:
-            return None
-    return None
+            return value
+    if isinstance(payload, dict):
+        try:
+            return model.model_validate(payload)
+        except Exception:
+            return value if isinstance(value, model) else None
+    return value if isinstance(value, model) else None
+
+
+def _finding_status(finding: Any) -> str | None:
+    if finding is None:
+        return None
+    if isinstance(finding, dict):
+        return _enum(finding.get("status"))
+    return _enum(getattr(finding, "status", None))
+
+
+_CONCERN_STATUSES = {"RISK_IDENTIFIED", "AMBIGUOUS", "MISSING", "UNVERIFIED"}
 
 
 def serialize_finding_record(record: FindingRecord) -> dict[str, Any]:
@@ -71,26 +97,40 @@ def serialize_finding_record(record: FindingRecord) -> dict[str, Any]:
     return payload
 
 
+def _page_payload(page: Any) -> dict[str, Any] | None:
+    if isinstance(page, dict):
+        return {
+            "page_number": page.get("page_number"),
+            "extraction_status": _enum(page.get("extraction_status")),
+            "text": page.get("text") or "",
+        }
+    if page is None:
+        return None
+    return {
+        "page_number": getattr(page, "page_number", None),
+        "extraction_status": _enum(getattr(page, "extraction_status", None)),
+        "text": getattr(page, "text", "") or "",
+    }
+
+
 def serialize_document(document: Document | None) -> dict[str, Any] | None:
     document = _as_model(document, Document)
     if document is None:
         return None
+    details = []
+    for item in document.extraction_warning_details:
+        if isinstance(item, BaseModel):
+            details.append(item.model_dump(mode="json"))
+        elif isinstance(item, dict):
+            details.append(item)
+    pages = [payload for payload in (_page_payload(page) for page in document.pages) if payload]
     return {
         "document_id": document.document_id,
         "filename": document.filename,
         "page_count": document.page_count,
         "extraction_warnings": list(document.extraction_warnings),
-        "extraction_warning_details": [
-            item.model_dump(mode="json") for item in document.extraction_warning_details
-        ],
-        "pages": [
-            {
-                "page_number": page.page_number,
-                "extraction_status": page.extraction_status.value,
-                "text": page.text,
-            }
-            for page in document.pages
-        ],
+        "extraction_warning_details": details,
+        "pages": pages,
     }
 
 
@@ -109,12 +149,21 @@ def serialize_analysis(state: dict[str, Any] | None, *, analysis_id: str) -> dic
             "errors": [],
         }
     document = _as_model(state.get("document"), Document)
+    normalized = dict(state)
+    if document is not None:
+        normalized["document"] = document
     findings = []
     for record in (state.get("findings") or {}).values():
         parsed = _as_model(record, FindingRecord)
         if parsed is not None:
-            findings.append(serialize_finding_record(parsed))
-    pending = pending_review_items(state)  # type: ignore[arg-type]
+            try:
+                findings.append(serialize_finding_record(parsed))
+            except Exception:
+                continue
+    try:
+        pending = pending_review_items(normalized)  # type: ignore[arg-type]
+    except Exception:
+        pending = []
     report = _as_model(state.get("final_report"), ContractReport)
     metrics = _as_model(state.get("execution_metrics"), ExecutionMetrics)
     classification = state.get("classification")
@@ -148,8 +197,8 @@ def serialize_analysis(state: dict[str, Any] | None, *, analysis_id: str) -> dic
             )
             if decision is not None
         ],
-        "execution_metrics": metrics.model_dump(mode="json") if metrics is not None else None,
-        "final_report": report.model_dump(mode="json") if report is not None else None,
+        "execution_metrics": _dump(metrics) if metrics is not None else None,
+        "final_report": _dump(report) if report is not None else None,
         "errors": list(state.get("errors") or []),
         "observability_context": _public_observability(state.get("observability_context") or {}),
         "recursion_limit": state.get("recursion_limit"),
@@ -234,27 +283,28 @@ def history_row(
         concerns = sum(
             1
             for finding in (
-                report.financial_findings
-                + report.obligations_findings
-                + report.legal_risk_findings
-                + report.lifecycle_findings
-                + report.completeness_findings
+                list(report.financial_findings)
+                + list(report.obligations_findings)
+                + list(report.legal_risk_findings)
+                + list(report.lifecycle_findings)
+                + list(report.completeness_findings)
             )
-            if finding.status.value in {"RISK_IDENTIFIED", "AMBIGUOUS", "MISSING", "UNVERIFIED"}
+            if _finding_status(finding) in _CONCERN_STATUSES
         )
     elif state:
         for record in (state.get("findings") or {}).values():
             parsed = _as_model(record, FindingRecord)
-            if parsed is not None and parsed.current.status.value in {
-                "RISK_IDENTIFIED",
-                "AMBIGUOUS",
-                "MISSING",
-                "UNVERIFIED",
-            }:
+            if parsed is not None:
+                current = parsed.current
+            elif isinstance(record, dict):
+                current = record.get("current")
+            else:
+                current = getattr(record, "current", None)
+            if _finding_status(current) in _CONCERN_STATUSES:
                 concerns += 1
     overall = None
     if report is not None:
-        overall = report.overall_analysis_status.value
+        overall = _enum(report.overall_analysis_status)
     return {
         "analysis_id": analysis_id,
         "filename": filename,

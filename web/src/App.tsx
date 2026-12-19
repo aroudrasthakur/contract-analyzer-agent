@@ -1,33 +1,59 @@
-import { FormEvent, useEffect, useState } from "react";
-import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { createAnalysis, getSettings, listAnalyses } from "./api";
 import AnalysisPage from "./AnalysisPage";
-import { formatBytes, formatWhen, statusLabel } from "./format";
+import { displayStatus, formatBytes, formatWhen, statusLabel } from "./format";
+import StatusLabel from "./StatusLabel";
 import type { HistoryRow, SettingsPayload } from "./types";
 
 export default function App() {
   return (
     <div className="app">
       <aside className="nav">
-        <p className="brand">Contract Analysis</p>
-        <nav>
-          <NavLink to="/" end>
-            New analysis
-          </NavLink>
+        <Link to="/" className="brand" aria-label="Contract Analysis home">
+          <span className="brand-mark" aria-hidden="true">C<span>A</span></span>
+          <span className="brand-name"><span>Contract</span><span>Analysis</span></span>
+        </Link>
+        <nav aria-label="Workspace">
+          <NavLink to="/" end>New analysis</NavLink>
           <NavLink to="/history">Analysis history</NavLink>
           <NavLink to="/settings">Settings</NavLink>
         </nav>
       </aside>
-      <div className="workspace">
+      <main className="workspace">
         <Routes>
           <Route path="/" element={<NewAnalysis />} />
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/analyses/:analysisId" element={<AnalysisPage />} />
         </Routes>
-      </div>
+      </main>
     </div>
   );
+}
+
+function UploadIcon() {
+  return (
+    <svg width="26" height="30" viewBox="0 0 26 30" fill="none" aria-hidden="true">
+      <path d="M5 1.5h10l7 7v18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-23a2 2 0 0 1 2-2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"/>
+      <path d="M15 1.5v7h7M12.5 23V13m-4 4 4-4 4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+    </svg>
+  );
+}
+
+function useHistory() {
+  const [rows, setRows] = useState<HistoryRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    listAnalyses()
+      .then((payload) => { if (live) setRows(payload.analyses); })
+      .catch((err: Error) => { if (live) setError(err.message); });
+    return () => { live = false; };
+  }, [revision]);
+  return { rows, error, retry: () => setRevision((value) => value + 1) };
 }
 
 function NewAnalysis() {
@@ -37,18 +63,14 @@ function NewAnalysis() {
   const [over, setOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [recent, setRecent] = useState<HistoryRow[]>([]);
-
-  useEffect(() => {
-    listAnalyses()
-      .then((payload) => setRecent(payload.analyses.slice(0, 5)))
-      .catch(() => setRecent([]));
-  }, []);
+  const contractInput = useRef<HTMLInputElement>(null);
+  const policyInput = useRef<HTMLInputElement>(null);
+  const history = useHistory();
 
   const choose = (file: File | undefined) => {
-    if (!file) return;
+    if (!file || busy) return;
     if (!file.name.toLowerCase().endsWith(".pdf")) {
-      setError("Upload a PDF contract.");
+      setError("Choose a PDF contract.");
       return;
     }
     setError(null);
@@ -57,10 +79,7 @@ function NewAnalysis() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!contract) {
-      setError("Select a contract PDF before starting.");
-      return;
-    }
+    if (!contract || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -74,120 +93,159 @@ function NewAnalysis() {
   };
 
   return (
-    <div className="page">
-      <h1>Contract Analysis</h1>
-      <form onSubmit={(event) => void submit(event)}>
+    <div className="page landing-page">
+      <header className="page-heading">
+        <h1>New analysis</h1>
+        <p className="muted">Review a contract against the general rulebook and, optionally, your company policy.</p>
+      </header>
+      <form onSubmit={(event) => void submit(event)} className="upload-form">
+        <div className="form-heading">
+          <h2>Contract document</h2>
+          <span className="meta">PDF</span>
+        </div>
         <div
-          className={`dropzone ${over ? "over" : ""}`}
+          className={`dropzone ${over ? "over" : ""} ${contract ? "has-file" : ""}`}
           onDragOver={(event) => {
             event.preventDefault();
-            setOver(true);
+            if (!busy) setOver(true);
           }}
-          onDragLeave={() => setOver(false)}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
+          }}
           onDrop={(event) => {
             event.preventDefault();
             setOver(false);
             choose(event.dataTransfer.files[0]);
           }}
         >
-          <p>Contract PDF</p>
-          <label className="btn">
-            Choose file
-            <input
-              type="file"
-              accept="application/pdf,.pdf"
-              hidden
-              onChange={(event) => choose(event.target.files?.[0])}
-            />
-          </label>
-          {contract ? (
-            <p>
-              {contract.name} · <span className="tabular">{formatBytes(contract.size)}</span>{" "}
-              <button type="button" className="linkish" onClick={() => setContract(null)}>
+          <div className="upload-emblem"><UploadIcon /></div>
+          <div className="upload-copy">
+            <strong>{contract ? contract.name : "Drop your contract here"}</strong>
+            <span className="muted">{contract ? formatBytes(contract.size) : "or browse for a PDF on your device"}</span>
+          </div>
+          <div className="row upload-actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => contractInput.current?.click()}>
+              {contract ? "Replace file" : "Choose PDF"}
+            </button>
+            {contract ? (
+              <button type="button" className="linkish" disabled={busy} onClick={() => { setContract(null); setError(null); }}>
                 Remove
               </button>
-            </p>
-          ) : (
-            <p className="muted">Drop a PDF here, or choose a file.</p>
-          )}
-        </div>
-        <label className="field">
-          Company policy (optional)
+            ) : null}
+          </div>
           <input
+            ref={contractInput}
+            aria-label="Contract PDF"
+            type="file"
+            accept="application/pdf,.pdf"
+            hidden
+            disabled={busy}
+            onChange={(event) => { choose(event.target.files?.[0]); event.target.value = ""; }}
+          />
+        </div>
+        <div className="policy-row">
+          <div className="policy-copy">
+            <span className="field-title">Company policy <span className="meta">(optional)</span></span>
+            <span className="muted">{policy ? policy.name : "Add a YAML policy to check contract terms against your requirements."}</span>
+          </div>
+          <div className="row upload-actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => policyInput.current?.click()}>
+              {policy ? "Replace policy" : "Add policy"}
+            </button>
+            {policy ? <button type="button" className="linkish" disabled={busy} onClick={() => setPolicy(null)}>Remove</button> : null}
+          </div>
+          <input
+            ref={policyInput}
+            aria-label="Company policy"
             type="file"
             accept=".yaml,.yml,text/yaml"
-            onChange={(event) => setPolicy(event.target.files?.[0] || null)}
+            hidden
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) setPolicy(file);
+              event.target.value = "";
+            }}
           />
-        </label>
-        {policy ? (
-          <p className="meta">
-            {policy.name}{" "}
-            <button type="button" className="linkish" onClick={() => setPolicy(null)}>
-              Remove
-            </button>
-          </p>
-        ) : null}
-        {error ? <p className="error">{error}</p> : null}
-        <button className="btn primary" type="submit" disabled={!contract || busy}>
-          {busy ? "Starting analysis…" : "Analyze contract"}
-        </button>
+        </div>
+        {error ? <p className="error notice" role="alert">{error}</p> : null}
+        <div className="form-footer">
+          <button className="btn primary start-button" type="submit" disabled={!contract || busy}>
+            {busy ? <><span className="spinner" aria-hidden="true" /> Starting analysis…</> : <>Analyze contract <span aria-hidden="true">→</span></>}
+          </button>
+        </div>
       </form>
-      <section style={{ marginTop: 36 }}>
-        <h2>Recent analyses</h2>
-        {recent.length === 0 ? (
-          <p className="muted">No analyses yet. Upload a contract to begin.</p>
-        ) : (
-          <HistoryTable rows={recent} />
-        )}
+      <section className="history-section" aria-labelledby="recent-heading">
+        <div className="section-heading">
+          <h2 id="recent-heading">Recent analyses</h2>
+          {!!history.rows?.length && <Link className="text-action" to="/history">View all <span aria-hidden="true">↗</span></Link>}
+        </div>
+        <HistoryContent rows={history.rows?.slice(0, 5) ?? null} error={history.error} retry={history.retry} />
       </section>
     </div>
   );
 }
 
 function HistoryPage() {
-  const [rows, setRows] = useState<HistoryRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    listAnalyses()
-      .then((payload) => setRows(payload.analyses))
-      .catch((err: Error) => setError(err.message));
-  }, []);
+  const history = useHistory();
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const rows = history.rows;
+  const statuses = Array.from(new Set((rows || []).map((row) => displayStatus(row.run_status, row.overall_analysis_status) || "Unknown")));
+  const filtered = rows?.filter((row) =>
+    (row.filename || row.analysis_id).toLowerCase().includes(query.trim().toLowerCase()) &&
+    (status === "all" || (displayStatus(row.run_status, row.overall_analysis_status) || "Unknown") === status)
+  ) ?? null;
   return (
     <div className="page">
-      <h1>Analysis history</h1>
-      {error ? <p className="error">{error}</p> : null}
-      {rows && rows.length === 0 ? <p className="muted">No analyses yet. Upload a contract to begin.</p> : null}
-      {rows && rows.length > 0 ? <HistoryTable rows={rows} /> : null}
+      <header className="page-heading heading-with-action">
+        <div><h1>Analysis history</h1><p className="muted">Open a previous contract or continue a review.</p></div>
+        <Link className="btn primary" to="/">New analysis</Link>
+      </header>
+      {!!rows?.length && (
+        <div className="history-filters">
+          <label className="search-field"><span className="sr-only">Search contracts</span><input type="search" placeholder="Search contracts" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+          <label className="row"><span className="meta">Status</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option>{statuses.map((item) => <option key={item} value={item}>{statusLabel(item)}</option>)}</select></label>
+          <span className="meta results-count">{filtered?.length} of {rows.length} analyses</span>
+        </div>
+      )}
+      <HistoryContent rows={filtered} error={history.error} retry={history.retry} filtered={!!rows?.length} />
     </div>
   );
 }
 
+function HistoryContent({ rows, error, retry, filtered = false }: { rows: HistoryRow[] | null; error: string | null; retry: () => void; filtered?: boolean }) {
+  if (error) return <div className="empty-state" role="alert"><p className="error">{error}</p><button className="btn" type="button" onClick={retry}>Try again</button></div>;
+  if (!rows) return <div className="empty-state row" role="status"><span className="spinner" aria-hidden="true" /> Loading analyses…</div>;
+  if (!rows.length) return <div className="empty-state muted">{filtered ? "No analyses match these filters." : "No analyses yet. Upload a contract to begin."}</div>;
+  return <HistoryTable rows={rows} />;
+}
+
 function HistoryTable({ rows }: { rows: HistoryRow[] }) {
   return (
-    <table className="history">
-      <thead>
-        <tr>
-          <th>Contract</th>
-          <th>Date</th>
-          <th>Status</th>
-          <th>Concerns</th>
-          <th>Updated</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.analysis_id}>
-            <td>
-              <NavLink to={`/analyses/${row.analysis_id}`}>{row.filename || row.analysis_id}</NavLink>
-            </td>
-            <td className="tabular">{formatWhen(row.created_at)}</td>
-            <td>{statusLabel(row.overall_analysis_status || row.run_status)}</td>
-            <td className="tabular">{row.material_concerns}</td>
-            <td className="tabular">{formatWhen(row.updated_at)}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="table-scroll">
+      <table className="history analysis-history">
+        <thead>
+          <tr><th scope="col">Contract</th><th scope="col">Created</th><th scope="col">Status</th><th scope="col">Concerns</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Open analysis</span></th></tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const path = `/analyses/${row.analysis_id}`;
+            const name = row.filename || row.analysis_id;
+            return (
+              <tr key={row.analysis_id}>
+                <td className="contract-cell" data-label="Contract"><Link to={path} title={name}>{name}</Link></td>
+                <td data-label="Created" className="tabular date-cell">{formatWhen(row.created_at)}</td>
+                <td data-label="Status"><StatusLabel status={displayStatus(row.run_status, row.overall_analysis_status)} /></td>
+                <td data-label="Concerns" className="tabular count-cell">{row.material_concerns}</td>
+                <td data-label="Updated" className="tabular date-cell">{formatWhen(row.updated_at)}</td>
+                <td className="open-cell"><Link to={path} aria-label={`Open ${name}`} className="row-link" tabIndex={-1}>↗</Link></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -195,46 +253,26 @@ function SettingsPage() {
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    getSettings()
-      .then(setSettings)
-      .catch((err: Error) => setError(err.message));
+    getSettings().then(setSettings).catch((err: Error) => setError(err.message));
   }, []);
   return (
     <div className="page">
-      <h1>Settings</h1>
-      {error ? <p className="error">{error}</p> : null}
+      <header className="page-heading"><h1>Settings</h1><p className="muted">Current backend configuration.</p></header>
+      {error ? <p className="error notice" role="alert">{error}</p> : null}
       {settings ? (
-        <table className="history">
-          <tbody>
-            <tr>
-              <th>Model</th>
-              <td>{settings.model}</td>
-            </tr>
-            <tr>
-              <th>LangGraph recursion limit</th>
-              <td className="tabular">{settings.recursion_limit}</td>
-            </tr>
-            <tr>
-              <th>Model request timeout</th>
-              <td className="tabular">{settings.llm_request_timeout_seconds} seconds</td>
-            </tr>
-            <tr>
-              <th>LangSmith tracing</th>
-              <td>{settings.tracing.status.replaceAll("_", " ")}</td>
-            </tr>
-            <tr>
-              <th>Trace content</th>
-              <td>{settings.tracing.trace_content ? "Enabled" : "Disabled"}</td>
-            </tr>
-            <tr>
-              <th>LangSmith project</th>
-              <td>{settings.tracing.project}</td>
-            </tr>
-          </tbody>
-        </table>
-      ) : (
-        <p className="muted">Loading settings…</p>
-      )}
+        <div className="settings-grid">
+          <section><h2>Execution</h2><dl className="settings-list">
+            <div><dt>Model</dt><dd>{settings.model}</dd></div>
+            <div><dt>LangGraph recursion limit</dt><dd className="tabular">{settings.recursion_limit}</dd></div>
+            <div><dt>Model request timeout</dt><dd className="tabular">{settings.llm_request_timeout_seconds} seconds</dd></div>
+          </dl></section>
+          <section><h2>Observability</h2><dl className="settings-list">
+            <div><dt>LangSmith tracing</dt><dd>{settings.tracing.status.replaceAll("_", " ")}</dd></div>
+            <div><dt>Trace content</dt><dd>{settings.tracing.trace_content ? "Enabled" : "Disabled"}</dd></div>
+            <div><dt>LangSmith project</dt><dd>{settings.tracing.project}</dd></div>
+          </dl></section>
+        </div>
+      ) : !error ? <p role="status" className="muted">Loading settings…</p> : null}
     </div>
   );
 }

@@ -84,3 +84,23 @@ export function asRecord<T>(value: Record<string, T> | T[] | undefined): Record<
   }
   return value;
 }
+
+/** During a resumed analysis, the live run status takes precedence over an older report. */
+export function displayStatus(
+  runStatus: string | null | undefined,
+  reportStatus: string | null | undefined,
+): string | null | undefined {
+  if (runStatus === "IN_PROGRESS" || runStatus === "AWAITING_HUMAN" || runStatus === "FAILED" || runStatus === "INCOMPLETE") {
+    return runStatus;
+  }
+  return reportStatus || runStatus;
+}
+
+export function statusTone(status: string | null | undefined): "success" | "attention" | "error" | "neutral" {
+  if (status === "COMPLETE") return "success";
+  if (status === "FAILED") return "error";
+  if (["AWAITING_HUMAN", "COMPLETE_WITH_UNRESOLVED_ISSUES", "PARTIAL", "INCOMPLETE"].includes(status || "")) {
+    return "attention";
+  }
+  return "neutral";
+}

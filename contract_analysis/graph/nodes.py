@@ -929,6 +929,8 @@ async def generate_report_node(state: ReviewState, config: RunnableConfig) -> di
                 if working.get("run_status") == AnalysisRunStatus.INCOMPLETE
                 else AnalysisRunStatus.COMPLETE
             )
+        elif final_status == AnalysisRunStatus.IN_PROGRESS:
+            final_status = AnalysisRunStatus.COMPLETE
         metrics = _metrics(working, config)
         obs = _persist_obs(working, config)
         if instrument is not None:

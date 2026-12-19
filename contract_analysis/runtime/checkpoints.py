@@ -25,6 +25,24 @@ def review_checkpoint_path(db_path: Path) -> Path:
     return db_path.with_name(f"{db_path.stem}.v2{db_path.suffix}")
 
 
+def list_review_thread_ids(settings: Settings) -> list[str]:
+    """Return analysis thread identifiers stored in the review checkpoint file."""
+    path = review_checkpoint_path(settings.contract_analysis_db_path)
+    if not path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(str(path))
+    except sqlite3.Error:
+        return []
+    try:
+        rows = conn.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    return [str(row[0]) for row in rows if row and row[0]]
+
+
 @dataclass
 class CheckpointInspection:
     """Result of locating one analysis identifier in the V2 checkpoint file."""

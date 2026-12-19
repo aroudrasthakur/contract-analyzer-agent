@@ -1,0 +1,86 @@
+export function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatWhen(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function formatNumber(value: unknown): string {
+  if (typeof value !== "number" || Number.isNaN(value)) return "Unavailable";
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value);
+}
+
+export function statusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case "IN_PROGRESS":
+      return "In progress";
+    case "AWAITING_HUMAN":
+      return "Review required";
+    case "COMPLETE":
+      return "Complete";
+    case "INCOMPLETE":
+      return "Incomplete";
+    case "FAILED":
+      return "Failed";
+    case "COMPLETE_WITH_UNRESOLVED_ISSUES":
+      return "Complete with unresolved issues";
+    case "PARTIAL":
+      return "Partial";
+    default:
+      return status || "Unknown";
+  }
+}
+
+export function phaseLabel(phase: string | null | undefined): string {
+  switch (phase) {
+    case "parse_document":
+      return "Reading document";
+    case "initialize_review":
+      return "Preparing review";
+    case "review_agent":
+      return "Reviewing contract";
+    case "execute_tools":
+      return "Running calculations or inspecting evidence";
+    case "validate_review":
+      return "Validating findings";
+    case "prepare_human_review":
+    case "human_review_interrupt":
+      return "Awaiting human review";
+    case "record_human_decisions":
+      return "Recording human decisions";
+    case "generate_report":
+      return "Generating report";
+    default:
+      return phase ? phase.replaceAll("_", " ") : "Starting analysis";
+  }
+}
+
+export function categoryLabel(category: string | undefined): string {
+  if (!category) return "Review";
+  return category.charAt(0).toUpperCase() + category.slice(1);
+}
+
+export function asRecord<T>(value: Record<string, T> | T[] | undefined): Record<string, T> {
+  if (!value) return {};
+  if (Array.isArray(value)) {
+    const mapped: Record<string, T> = {};
+    for (const item of value) {
+      const key = (item as { rule_id?: string }).rule_id;
+      if (key) mapped[key] = item;
+    }
+    return mapped;
+  }
+  return value;
+}

@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any, Mapping
 
 from contract_analysis.core.models import (
     Finding,
     FindingStatus,
+    HumanResolutionStatus,
     RiskAggregation,
     Severity,
     SpecialistRole,
     Verdict,
 )
-from contract_analysis.core.state import AnalysisState
-from contract_analysis.reporting.sorting import sort_findings
+from contract_analysis.core.state import ReviewState
+from contract_analysis.reporting.sorting import category_for_rule, sort_findings
+from contract_analysis.rules.registry import RULE_PREFIX_TO_ROLE
 from contract_analysis.validation.policy import PolicyOutcome, evaluate_company_policies
 
 
@@ -31,6 +34,13 @@ class DetailedRiskAggregation:
     policy_failures: list[str]
     deduped_concerns: list[str]
     aggregation: RiskAggregation
+    supported_risk_ids: list[str] = field(default_factory=list)
+    partially_supported_risk_ids: list[str] = field(default_factory=list)
+    unsupported_claim_ids: list[str] = field(default_factory=list)
+    unresolved_ambiguity_ids: list[str] = field(default_factory=list)
+    missing_information_ids: list[str] = field(default_factory=list)
+    overall_level_finding_ids: list[str] = field(default_factory=list)
+    groups: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 _SEVERITY_RANK = {
@@ -40,6 +50,33 @@ _SEVERITY_RANK = {
     Severity.HIGH: 3,
     Severity.CRITICAL: 4,
 }
+
+
+def _observe_aggregation(aggregation: RiskAggregation) -> None:
+    try:
+        from contract_analysis.observability import record_event
+        from contract_analysis.observability.summaries import risk_summary
+    except Exception:
+        return
+    try:
+        summary = risk_summary(aggregation)
+        record_event("Risk Summary", summary)
+    except Exception:
+        return
+
+
+def _role_for_finding(finding: Finding) -> SpecialistRole:
+    if finding.agent_role is not None:
+        return finding.agent_role
+    prefix = finding.rule_id.split("-", 1)[0].upper() if finding.rule_id else ""
+    return RULE_PREFIX_TO_ROLE.get(prefix, SpecialistRole.COMPLETENESS)
+
+
+def _verdict_for(state: Mapping[str, Any], finding: Finding) -> Verdict | None:
+    result = (state.get("verification_results") or {}).get(finding.finding_id)
+    if result is not None:
+        return result.verdict
+    return finding.verification_status
 
 
 def _is_verified_risk(
@@ -58,54 +95,133 @@ def _dedupe_key(finding: Finding) -> tuple[str, str]:
     return (finding.rule_id, finding.title.strip().lower())
 
 
-def aggregate_risks(state: AnalysisState) -> RiskAggregation:
+def _review_dedupe_key(finding: Finding) -> tuple[object, ...]:
+    evidence_keys = tuple(
+        sorted(
+            (ev.page_number, ev.start_offset, ev.end_offset, ev.exact_quote)
+            for ev in finding.evidence
+        )
+    )
+    return (
+        finding.status.value,
+        finding.title.strip().lower(),
+        evidence_keys,
+    )
+
+
+def aggregate_risks(state: ReviewState) -> RiskAggregation:
     detailed = aggregate_risks_detailed(state)
     return detailed.aggregation
 
 
-def aggregate_risks_detailed(state: AnalysisState) -> DetailedRiskAggregation:
+def aggregate_risks_detailed(state: ReviewState) -> DetailedRiskAggregation:
+    detailed = _aggregate_review_risks(state)
+    _observe_aggregation(detailed.aggregation)
+    return detailed
+
+
+def _aggregate_review_risks(state: ReviewState) -> DetailedRiskAggregation:
     findings = [rec.current for rec in (state.get("findings") or {}).values()]
-    risk_findings = [
-        f
-        for f in findings
-        if f.status == FindingStatus.RISK_IDENTIFIED
-        and f.severity != Severity.NONE
-    ]
-    verdicts = {
-        fid: vr.verdict for fid, vr in (state.get("verification_results") or {}).items()
+    buckets: dict[SpecialistRole, RiskBucket] = {
+        role: RiskBucket(role=role) for role in SpecialistRole
     }
 
-    buckets: dict[SpecialistRole, RiskBucket] = {}
-    for role in SpecialistRole:
-        buckets[role] = RiskBucket(role=role)
+    supported: list[Finding] = []
+    partial: list[Finding] = []
+    unsupported: list[Finding] = []
+    ambiguities: list[Finding] = []
+    missing: list[Finding] = []
 
-    seen: set[tuple[str, str]] = set()
-    deduped_titles: list[str] = []
+    groups: dict[str, dict[str, list[str]]] = {
+        "category": {},
+        "classification": {},
+        "severity": {},
+        "verification": {},
+        "party": {},
+        "human_resolution": {},
+    }
+
+    def _add(group: str, key: str, finding_id: str) -> None:
+        groups[group].setdefault(key, [])
+        if finding_id not in groups[group][key]:
+            groups[group][key].append(finding_id)
+
+    seen: dict[tuple[object, ...], Finding] = {}
+    related_rules: dict[tuple[object, ...], set[str]] = {}
+    for finding in sort_findings(findings):
+        verdict = _verdict_for(state, finding)
+        _add("category", category_for_rule(finding.rule_id), finding.finding_id)
+        _add("classification", finding.status.value, finding.finding_id)
+        _add("severity", finding.severity.value, finding.finding_id)
+        _add(
+            "verification",
+            verdict.value if verdict is not None else "NOT_REVIEWED",
+            finding.finding_id,
+        )
+        parties = finding.affected_parties or ["unspecified"]
+        for party in parties:
+            _add("party", party, finding.finding_id)
+        _add("human_resolution", finding.human_resolution.value, finding.finding_id)
+
+        role = _role_for_finding(finding)
+        buckets[role].findings.append(finding)
+
+        if finding.status == FindingStatus.AMBIGUOUS or verdict == Verdict.AMBIGUOUS:
+            ambiguities.append(finding)
+        if finding.status == FindingStatus.MISSING or finding.missing_information:
+            missing.append(finding)
+        if finding.status == FindingStatus.UNVERIFIED or verdict == Verdict.UNSUPPORTED:
+            unsupported.append(finding)
+        if finding.status == FindingStatus.RISK_IDENTIFIED:
+            if verdict == Verdict.SUPPORTED:
+                supported.append(finding)
+                buckets[role].verified_finding_ids.append(finding.finding_id)
+            elif verdict == Verdict.PARTIALLY_SUPPORTED:
+                partial.append(finding)
+                buckets[role].unverified_finding_ids.append(finding.finding_id)
+            else:
+                unsupported.append(finding)
+                buckets[role].unverified_finding_ids.append(finding.finding_id)
+
+        if finding.status != FindingStatus.RISK_IDENTIFIED:
+            continue
+        key = _review_dedupe_key(finding)
+        related_rules.setdefault(key, set()).update(finding.rule_ids or [finding.rule_id])
+        if key not in seen:
+            seen[key] = finding
+
     counts_by_severity: dict[str, int] = {}
     counts_by_role: dict[str, int] = {}
     top_ids: list[str] = []
+    deduped_titles: list[str] = []
     overall = Severity.NONE
+    overall_ids: list[str] = []
 
-    for finding in sort_findings(risk_findings):
-        key = _dedupe_key(finding)
-        bucket = buckets[finding.agent_role]
-        bucket.findings.append(finding)
-        verified = _is_verified_risk(finding, verdicts)
-        if verified:
-            bucket.verified_finding_ids.append(finding.finding_id)
-        else:
-            bucket.unverified_finding_ids.append(finding.finding_id)
+    substantiated = [
+        f
+        for f in seen.values()
+        if _verdict_for(state, f) == Verdict.SUPPORTED
+    ]
+    potential = [
+        f
+        for f in seen.values()
+        if _verdict_for(state, f) == Verdict.PARTIALLY_SUPPORTED
+    ]
+    ranking_pool = substantiated or potential
+    for finding in sort_findings(list(seen.values())):
+        deduped_titles.append(finding.title)
+        top_ids.append(finding.finding_id)
+        sev_key = finding.severity.value
+        counts_by_severity[sev_key] = counts_by_severity.get(sev_key, 0) + 1
+        category = category_for_rule(finding.rule_id)
+        counts_by_role[category] = counts_by_role.get(category, 0) + 1
 
-        if key not in seen:
-            seen.add(key)
-            deduped_titles.append(finding.title)
-            top_ids.append(finding.finding_id)
-            sev_key = finding.severity.value
-            counts_by_severity[sev_key] = counts_by_severity.get(sev_key, 0) + 1
-            role_key = finding.agent_role.value
-            counts_by_role[role_key] = counts_by_role.get(role_key, 0) + 1
-            if _SEVERITY_RANK[finding.severity] > _SEVERITY_RANK[overall]:
-                overall = finding.severity
+    for finding in sort_findings(ranking_pool):
+        if _SEVERITY_RANK[finding.severity] > _SEVERITY_RANK[overall]:
+            overall = finding.severity
+            overall_ids = [finding.finding_id]
+        elif finding.severity == overall and overall != Severity.NONE:
+            overall_ids.append(finding.finding_id)
 
     policy_failures = [
         f"{o.policy_id}: {o.explanation}"
@@ -124,4 +240,11 @@ def aggregate_risks_detailed(state: AnalysisState) -> DetailedRiskAggregation:
         policy_failures=policy_failures,
         deduped_concerns=deduped_titles,
         aggregation=aggregation,
+        supported_risk_ids=sorted({f.finding_id for f in supported}),
+        partially_supported_risk_ids=sorted({f.finding_id for f in partial}),
+        unsupported_claim_ids=sorted({f.finding_id for f in unsupported}),
+        unresolved_ambiguity_ids=sorted({f.finding_id for f in ambiguities}),
+        missing_information_ids=sorted({f.finding_id for f in missing}),
+        overall_level_finding_ids=overall_ids,
+        groups=groups,
     )

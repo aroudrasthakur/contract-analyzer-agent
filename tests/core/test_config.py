@@ -16,8 +16,8 @@ def test_settings_defaults_from_env(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("CONTRACT_ANALYSIS_MODEL", raising=False)
     settings = Settings.from_env()
     assert settings.contract_analysis_model == "gpt-4.1-mini"
-    assert settings.contract_analysis_embedding_model == "text-embedding-3-small"
     assert settings.openai_api_key.get_secret_value() == "sk-test-key"
+    assert not hasattr(settings, "contract_analysis_embedding_model")
 
 
 def test_settings_missing_api_key(monkeypatch) -> None:
@@ -70,34 +70,16 @@ def test_dotenv_does_not_override_shell(monkeypatch, tmp_path) -> None:
 
 def test_execution_limits_reject_non_positive() -> None:
     with pytest.raises(Exception):
-        ExecutionLimits(max_llm_calls=0)
-
-
-def test_execution_limits_unlimited_from_env(monkeypatch) -> None:
-    import os
-
-    monkeypatch.setenv("CONTRACT_ANALYSIS_UNLIMITED_EXECUTION", "true")
-    limits = execution_limits_from_env(os.environ)
-    assert limits.unlimited_execution is True
-    assert limits.llm_request_timeout_seconds >= 86_400.0
-
-
-def test_execution_limits_guardrails_when_unlimited_disabled(monkeypatch) -> None:
-    import os
-
-    monkeypatch.setenv("CONTRACT_ANALYSIS_UNLIMITED_EXECUTION", "false")
-    monkeypatch.setenv("CONTRACT_ANALYSIS_MAX_TOTAL_TOKENS", "200000")
-    limits = execution_limits_from_env(os.environ)
-    assert limits.unlimited_execution is False
-    assert limits.max_total_tokens == 200_000
+        ExecutionLimits(langgraph_recursion_limit=0)
 
 
 def test_execution_limits_from_env_overrides(monkeypatch) -> None:
     import os
 
-    monkeypatch.setenv("CONTRACT_ANALYSIS_UNLIMITED_EXECUTION", "false")
     monkeypatch.setenv("CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS", "90")
-    monkeypatch.setenv("CONTRACT_ANALYSIS_OPERATION_TIMEOUT_CAP_SECONDS", "75")
+    monkeypatch.setenv("CONTRACT_ANALYSIS_LANGGRAPH_RECURSION_LIMIT", "40")
     limits = execution_limits_from_env(os.environ)
     assert limits.llm_request_timeout_seconds == 90.0
-    assert limits.operation_timeout_cap_seconds == 75.0
+    assert limits.langgraph_recursion_limit == 40
+    assert not hasattr(limits, "max_llm_calls")
+    assert not hasattr(limits, "unlimited_execution")

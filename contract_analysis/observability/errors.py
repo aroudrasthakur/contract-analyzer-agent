@@ -19,6 +19,13 @@ _CATEGORY_BY_CLASS = {
     "CancelledError": "cancelled",
     "KeyError": "missing_key",
     "ValueError": "invalid_value",
+    "GraphRecursionError": "graph_recursion",
+    "UnsupportedContractError": "unsupported_input",
+    "APIError": "provider_error",
+    "InternalServerError": "provider_error",
+    "BadRequestError": "invalid_request",
+    "ConflictError": "provider_error",
+    "UnprocessableEntityError": "invalid_request",
 }
 
 _INTERRUPT_CLASSES = frozenset({"GraphInterrupt", "NodeInterrupt", "GraphBubbleUp"})

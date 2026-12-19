@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _DOCUMENT_ID_PATTERN = re.compile(r"^[a-f0-9]{64}$")
@@ -26,16 +27,6 @@ class SpecialistRole(StrEnum):
     LEGAL_RISK = "LEGAL_RISK"
     LIFECYCLE = "LIFECYCLE"
     COMPLETENESS = "COMPLETENESS"
-
-
-class AgentRole(StrEnum):
-    FINANCIAL = "FINANCIAL"
-    OBLIGATIONS = "OBLIGATIONS"
-    LEGAL_RISK = "LEGAL_RISK"
-    LIFECYCLE = "LIFECYCLE"
-    COMPLETENESS = "COMPLETENESS"
-    PLANNING = "PLANNING"
-    VERIFICATION = "VERIFICATION"
 
 
 class ContractType(StrEnum):
@@ -88,6 +79,7 @@ class IssueType(StrEnum):
     INCOMPLETE_ANALYSIS = "INCOMPLETE_ANALYSIS"
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     EXTRACTION_FAILURE = "EXTRACTION_FAILURE"
+    UNSUPPORTED_INPUT = "UNSUPPORTED_INPUT"
 
 
 class Verdict(StrEnum):
@@ -110,6 +102,49 @@ class OverallStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class AnalysisRunStatus(StrEnum):
+    """Lifecycle of one review thread. Distinct from the report's overall status."""
+
+    IN_PROGRESS = "IN_PROGRESS"
+    AWAITING_HUMAN = "AWAITING_HUMAN"
+    COMPLETE = "COMPLETE"
+    INCOMPLETE = "INCOMPLETE"
+    FAILED = "FAILED"
+
+
+class AnalysisPhase(StrEnum):
+    """Node the simplified graph is in or last completed."""
+
+    PARSE_DOCUMENT = "parse_document"
+    INITIALIZE_REVIEW = "initialize_review"
+    REVIEW_AGENT = "review_agent"
+    EXECUTE_TOOLS = "execute_tools"
+    VALIDATE_REVIEW = "validate_review"
+    PREPARE_HUMAN_REVIEW = "prepare_human_review"
+    HUMAN_REVIEW_INTERRUPT = "human_review_interrupt"
+    RECORD_HUMAN_DECISIONS = "record_human_decisions"
+    GENERATE_REPORT = "generate_report"
+
+
+class CitationMatchStatus(StrEnum):
+    """Whether a quote matches original page text. Independent of semantic support."""
+
+    UNCHECKED = "UNCHECKED"
+    EXACT = "EXACT"
+    NOT_FOUND = "NOT_FOUND"
+
+
+class HumanResolutionStatus(StrEnum):
+    NOT_REQUIRED = "NOT_REQUIRED"
+    PENDING = "PENDING"
+    ACCEPTED = "ACCEPTED"
+    PROVIDED = "PROVIDED"
+    UNRESOLVED = "UNRESOLVED"
+
+
+ARCHITECTURE_VERSION = "2"
+
+
 class CriterionEvaluationStatus(StrEnum):
     SATISFIED = "SATISFIED"
     PARTIALLY_SATISFIED = "PARTIALLY_SATISFIED"
@@ -117,13 +152,6 @@ class CriterionEvaluationStatus(StrEnum):
     NOT_APPLICABLE = "NOT_APPLICABLE"
     INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
     UNKNOWN = "UNKNOWN"
-
-
-class TaskOutcome(StrEnum):
-    SUCCESS = "SUCCESS"
-    FAILED = "FAILED"
-    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
-    CANCELLED = "CANCELLED"
 
 
 def _validate_document_id(value: str) -> str:
@@ -135,6 +163,30 @@ def _validate_document_id(value: str) -> str:
 def _validate_span_offsets(start: int, end: int) -> None:
     if start < 0 or end <= start:
         raise ValueError("requires 0 <= start_offset < end_offset")
+
+
+class ExtractionWarning(BaseModel):
+    """Structured extraction warning. ``page_number`` is one-based when page-specific."""
+
+    model_config = _BASE
+
+    code: str
+    message: str
+    page_number: int | None = None
+
+    @field_validator("code", "message")
+    @classmethod
+    def non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("page_number")
+    @classmethod
+    def page_number_positive(cls, value: int | None) -> int | None:
+        if value is not None and value < 1:
+            raise ValueError("page_number must be one-based and >= 1")
+        return value
 
 
 class Page(BaseModel):
@@ -160,6 +212,7 @@ class Document(BaseModel):
     page_count: int
     pages: list[Page]
     extraction_warnings: list[str] = Field(default_factory=list)
+    extraction_warning_details: list[ExtractionWarning] = Field(default_factory=list)
 
     @field_validator("document_id")
     @classmethod
@@ -186,75 +239,6 @@ class Document(BaseModel):
         return self
 
 
-class SourceSpan(BaseModel):
-    model_config = _FROZEN
-
-    page_number: int
-    start_offset: int
-    end_offset: int
-
-    @field_validator("page_number")
-    @classmethod
-    def page_number_positive(cls, value: int) -> int:
-        if value < 1:
-            raise ValueError("page_number must be >= 1")
-        return value
-
-    @model_validator(mode="after")
-    def validate_offsets(self) -> SourceSpan:
-        _validate_span_offsets(self.start_offset, self.end_offset)
-        return self
-
-
-class ClauseChunk(BaseModel):
-    model_config = _BASE
-
-    chunk_id: str
-    document_id: str
-    section_id: str
-    heading: str
-    parent_section_id: str | None = None
-    text: str
-    page_numbers: list[int]
-    source_spans: list[SourceSpan]
-    cross_references: list[str] = Field(default_factory=list)
-
-    @field_validator("document_id")
-    @classmethod
-    def validate_doc_id(cls, value: str) -> str:
-        return _validate_document_id(value)
-
-    @field_validator("chunk_id", "section_id")
-    @classmethod
-    def ids_non_empty(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("identifier must not be blank")
-        return value
-
-    @model_validator(mode="after")
-    def validate_spans_and_pages(self) -> ClauseChunk:
-        if not self.page_numbers:
-            raise ValueError("page_numbers must not be empty")
-        if self.page_numbers != sorted(set(self.page_numbers)):
-            raise ValueError("page_numbers must be sorted and unique")
-        span_pages = {s.page_number for s in self.source_spans}
-        if not span_pages.issubset(set(self.page_numbers)):
-            raise ValueError("source_spans page numbers must appear in page_numbers")
-        if not self.source_spans:
-            raise ValueError("source_spans must not be empty")
-        return self
-
-
-class ChunkTag(BaseModel):
-    model_config = _BASE
-
-    chunk_id: str
-    topics: list[str] = Field(default_factory=list)
-    rule_ids: list[str] = Field(default_factory=list)
-    agent_roles: list[SpecialistRole] = Field(default_factory=list)
-    rationale: str
-
-
 class ReviewRule(BaseModel):
     model_config = _BASE
 
@@ -271,12 +255,13 @@ class Evidence(BaseModel):
     model_config = _FROZEN
 
     document_id: str
-    chunk_id: str
-    section_id: str
+    chunk_id: str = ""
+    section_id: str = ""
     page_number: int
     exact_quote: str
     start_offset: int
     end_offset: int
+    citation_match: CitationMatchStatus = CitationMatchStatus.UNCHECKED
 
     @field_validator("document_id")
     @classmethod
@@ -315,20 +300,6 @@ class ContractClassification(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list)
 
 
-class AnalysisTask(BaseModel):
-    model_config = _BASE
-
-    task_id: str
-    agent_role: SpecialistRole
-    rule_ids: list[str]
-    initial_chunk_ids: list[str] = Field(default_factory=list)
-    objective: str
-    iteration: int = 0
-    previous_finding_ids: list[str] = Field(default_factory=list)
-    validation_feedback: str = ""
-    reviewed_chunk_ids: list[str] = Field(default_factory=list)
-
-
 class CriterionAssessment(BaseModel):
     model_config = _BASE
 
@@ -359,22 +330,12 @@ class CalculationRecord(BaseModel):
     supporting_evidence: list[Evidence] = Field(default_factory=list)
 
 
-class AnalysisPlan(BaseModel):
-    model_config = _BASE
-
-    classification: ContractClassification
-    rule_assignments: list[RuleAssignment]
-    chunk_tags: list[ChunkTag]
-    tasks: list[AnalysisTask]
-    iteration: int = 0
-
-
 class Finding(BaseModel):
     model_config = _BASE
 
     finding_id: str
-    task_id: str
-    agent_role: SpecialistRole
+    task_id: str = "review"
+    agent_role: SpecialistRole | None = None
     rule_id: str
     title: str
     observation: str
@@ -392,9 +353,18 @@ class Finding(BaseModel):
     reviewed_chunk_ids: list[str] = Field(default_factory=list)
     search_record_ids: list[str] = Field(default_factory=list)
     calculation_records: list[CalculationRecord] = Field(default_factory=list)
+    rule_ids: list[str] = Field(default_factory=list)
+    confidence: Confidence = Confidence.LOW
+    consequences: str = ""
+    related_evidence: list[Evidence] = Field(default_factory=list)
+    conflicting_evidence: list[Evidence] = Field(default_factory=list)
+    verification_status: Verdict | None = None
+    human_resolution: HumanResolutionStatus = HumanResolutionStatus.NOT_REQUIRED
 
     @model_validator(mode="after")
     def validate_status_severity_evidence(self) -> Finding:
+        if self.rule_id and self.rule_id not in self.rule_ids:
+            self.rule_ids = [self.rule_id, *self.rule_ids]
         if self.status == FindingStatus.RISK_IDENTIFIED:
             if self.severity == Severity.NONE:
                 raise ValueError("RISK_IDENTIFIED requires severity above NONE")
@@ -409,7 +379,8 @@ class Finding(BaseModel):
                 raise ValueError(
                     f"{self.status} allows severity NONE or LOW only"
                 )
-        doc_ids = {e.document_id for e in self.evidence}
+        cited = [*self.evidence, *self.related_evidence, *self.conflicting_evidence]
+        doc_ids = {e.document_id for e in cited}
         if len(doc_ids) > 1:
             raise ValueError("all evidence must belong to a single document")
         return self
@@ -517,44 +488,45 @@ class HumanDecision(BaseModel):
         return self
 
 
-class ExecutionBudget(BaseModel):
+class ExecutionMetrics(BaseModel):
+    """
+    Observability counters for one review.
+
+    This model has no quotas. Do not add call, token, time, or retry limits here.
+    """
+
     model_config = _BASE
 
-    planning_rounds: int = 0
-    replanning_rounds: int = 0
-    verification_rounds: int = 0
-    total_retrieval_calls: int = 0
-    retrieval_calls_by_task: dict[str, int] = Field(default_factory=dict)
     llm_calls: int = 0
+    tool_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    reserved_tokens: int = 0
-    active_processing_seconds: float = 0.0
-    consecutive_no_progress_rounds: int = 0
-    termination_reason: str | None = None
+    review_iterations: int = 0
+    validation_passes: int = 0
+    active_seconds: float = 0.0
+    estimated_cost_usd: float | None = None
+    recursion_limit: int | None = None
+    provider_error: str | None = None
 
     @field_validator(
-        "planning_rounds",
-        "replanning_rounds",
-        "verification_rounds",
-        "total_retrieval_calls",
         "llm_calls",
+        "tool_calls",
         "input_tokens",
         "output_tokens",
-        "reserved_tokens",
-        "consecutive_no_progress_rounds",
+        "review_iterations",
+        "validation_passes",
     )
     @classmethod
-    def non_negative_int(cls, value: int) -> int:
+    def non_negative_counter(cls, value: int) -> int:
         if value < 0:
             raise ValueError("counter must be >= 0")
         return value
 
-    @field_validator("active_processing_seconds")
+    @field_validator("active_seconds")
     @classmethod
-    def non_negative_seconds(cls, value: float) -> float:
+    def non_negative_active_seconds(cls, value: float) -> float:
         if value < 0:
-            raise ValueError("active_processing_seconds must be >= 0")
+            raise ValueError("active_seconds must be >= 0")
         return value
 
 
@@ -585,7 +557,7 @@ class ContractReport(BaseModel):
     unresolved_findings: list[Finding] = Field(default_factory=list)
     human_decisions: list[HumanDecision] = Field(default_factory=list)
     extraction_warnings: list[str] = Field(default_factory=list)
-    execution_metrics: ExecutionBudget
+    execution_metrics: ExecutionMetrics
     overall_analysis_status: OverallStatus
 
     @field_validator("document_id")
@@ -604,25 +576,6 @@ class CompanyPolicy(BaseModel):
     requirements: list[str]
     applicability_guidance: str
     severity_if_unmet: Severity
-
-
-class RankedChunk(BaseModel):
-    model_config = _BASE
-
-    chunk: ClauseChunk
-    score: float
-    keyword_score: float = 0.0
-    vector_score: float = 0.0
-    rank: int
-
-
-class SearchFilters(BaseModel):
-    model_config = _BASE
-
-    section_ids: list[str] = Field(default_factory=list)
-    page_numbers: list[int] = Field(default_factory=list)
-    rule_ids: list[str] = Field(default_factory=list)
-    agent_roles: list[SpecialistRole] = Field(default_factory=list)
 
 
 class RiskAggregation(BaseModel):
@@ -648,6 +601,83 @@ class FinancialAmount(BaseModel):
         if len(value) != 3 or not value.isalpha():
             raise ValueError("currency must be a 3-letter code")
         return value.upper()
+
+
+class RuleOutcome(BaseModel):
+    """Result of applying one general review rule. Keyed by rule_id in state."""
+
+    model_config = _BASE
+
+    rule_id: str
+    classification: FindingStatus
+    finding_ids: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class ToolCall(BaseModel):
+    """One tool request from the review agent. Serializable; not a live client."""
+
+    model_config = _BASE
+
+    tool_call_id: str
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class ToolResult(BaseModel):
+    """Result of one tool call, keyed by tool_call_id."""
+
+    model_config = _BASE
+
+    tool_call_id: str
+    name: str
+    ok: bool = True
+    content: str = ""
+
+
+class ConversationMessage(BaseModel):
+    """Resumable chat turn. Do not store provider client objects here."""
+
+    model_config = _BASE
+
+    role: str
+    content: str = ""
+    tool_call_id: str | None = None
+    tool_calls: list[ToolCall] = Field(default_factory=list)
+
+    @field_validator("role")
+    @classmethod
+    def known_role(cls, value: str) -> str:
+        if value not in {"system", "user", "assistant", "tool"}:
+            raise ValueError("role must be system, user, assistant, or tool")
+        return value
+
+
+class ReviewTurn(BaseModel):
+    """
+    One model interaction.
+
+    ``tool_calls`` routes the graph to execute_tools.
+    ``findings`` routes the graph to validate_review.
+    The graph executes one of those paths per turn; it does not run a second loop.
+    """
+
+    model_config = _BASE
+
+    message: ConversationMessage
+    tool_calls: list[ToolCall] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    classification: ContractClassification | None = None
+    rule_applicability: list[RuleAssignment] = Field(default_factory=list)
+    rule_outcomes: list[RuleOutcome] = Field(default_factory=list)
+
+
+# Names in the architecture brief, mapped onto the models above.
+ContractDocument = Document
+ExtractedPage = Page
+EvidenceCitation = Evidence
+RuleApplicability = RuleAssignment
+AnalysisReport = ContractReport
 
 
 def finding_payload_equal(left: Finding, right: Finding) -> bool:

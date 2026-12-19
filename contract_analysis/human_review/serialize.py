@@ -2,33 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from contract_analysis.core.models import HumanReviewItem
-from contract_analysis.core.state import AnalysisState
+from contract_analysis.human_review.package import package_from_review_item
 
 
 def review_item_to_payload(
     item: HumanReviewItem,
-    state: AnalysisState,
+    state: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Build a checkpoint-serializable review package for graph interrupt."""
     document = state.get("document")
-    chunks = {c.chunk_id: c for c in (state.get("clause_chunks") or [])}
-    chunk_meta: list[dict[str, Any]] = []
+    evidence_details: list[dict[str, Any]] = []
     for ev in item.evidence:
-        chunk = chunks.get(ev.chunk_id)
-        chunk_meta.append(
+        evidence_details.append(
             {
-                "chunk_id": ev.chunk_id,
                 "section_id": ev.section_id,
-                "heading": chunk.heading if chunk else "",
-                "parent_section_id": chunk.parent_section_id if chunk else None,
                 "page_number": ev.page_number,
                 "start_offset": ev.start_offset,
                 "end_offset": ev.end_offset,
                 "exact_quote": ev.exact_quote,
-                "cross_references": list(chunk.cross_references) if chunk else [],
             }
         )
     rules = state.get("review_rules") or []
@@ -37,18 +31,32 @@ def review_item_to_payload(
         for r in rules
         if r.rule_id in item.related_rule_ids
     ]
-    headings: dict[str, str] = {}
-    for chunk in chunks.values():
-        if chunk.section_id in item.related_sections:
-            headings[chunk.section_id] = chunk.heading
+    headings = {section_id: section_id for section_id in item.related_sections if section_id}
+    package = package_from_review_item(item)
     payload: dict[str, Any] = {
         "review_item": item.model_dump(mode="json"),
         "document_id": document.document_id if document else None,
         "filename": document.filename if document else None,
         "section_headings": headings,
-        "evidence_details": chunk_meta,
+        "evidence_details": evidence_details,
         "rule_criteria": criteria,
-        "remaining_unavailable_information": _remaining_gaps(item),
+        "remaining_unavailable_information": _remaining_gaps(item, package.additional_information),
+        "page_numbers": list(package.page_numbers),
+        "affected_parties": list(package.affected_parties),
+        "question": package.question,
+        "severity": package.severity.value,
+        "confidence": package.confidence.value,
+        "resolution_status": package.resolution_status.value,
+        "interpretations": [
+            {
+                "text": option.text,
+                "consequences": option.consequences,
+                "evidence": [ev.model_dump(mode="json") for ev in option.evidence],
+            }
+            for option in package.interpretations
+        ],
+        "additional_information": list(package.additional_information),
+        "related_finding_ids": list(item.related_finding_ids),
     }
     return payload
 
@@ -68,10 +76,12 @@ def human_review_items_from_payloads(
     return items
 
 
-def _remaining_gaps(item: HumanReviewItem) -> list[str]:
-    gaps: list[str] = []
+def _remaining_gaps(
+    item: HumanReviewItem, additional_information: list[str]
+) -> list[str]:
+    gaps: list[str] = list(additional_information)
     if not item.evidence:
         gaps.append("No exact quotes attached to the review item.")
     if item.alternative_interpretations and len(item.alternative_interpretations) < 2:
         gaps.append("Only one interpretation documented; contradictory text may be missing.")
-    return gaps
+    return list(dict.fromkeys(gaps))

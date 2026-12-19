@@ -9,10 +9,13 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from contract_analysis.core.models import ContractType, Severity, SpecialistRole
+from contract_analysis.core.models import CompanyPolicy, ContractType, Severity, SpecialistRole
 from contract_analysis.rules.registry import resolve_assigned_agent
 
 _BASE = ConfigDict(extra="forbid")
+
+# Compatibility fill for frozen CompanyPolicy.assigned_agent. Not a dispatch key.
+_DEFAULT_POLICY_AGENT = SpecialistRole.COMPLETENESS
 
 
 class PolicyLoadError(ValueError):
@@ -35,6 +38,18 @@ SUPPORTED_OPERATORS: frozenset[str] = frozenset(
     {"eq", "ne", "gt", "gte", "lt", "lte", "in", "contains"}
 )
 
+ALLOWED_POLICY_TOPICS: frozenset[str] = frozenset(
+    {
+        "payment periods",
+        "liability caps",
+        "indemnity",
+        "renewals",
+        "termination rights",
+        "information security",
+        "other defined thresholds",
+    }
+)
+
 
 class ValidatedCompanyPolicy(BaseModel):
     """User-supplied company policy entry from YAML."""
@@ -43,7 +58,7 @@ class ValidatedCompanyPolicy(BaseModel):
 
     policy_id: str
     name: str
-    assigned_agent: SpecialistRole
+    assigned_agent: SpecialistRole = _DEFAULT_POLICY_AGENT
     applicable_contract_types: list[ContractType]
     criteria: list[str]
     evaluation_type: EvaluationType
@@ -52,6 +67,7 @@ class ValidatedCompanyPolicy(BaseModel):
     expected_value: Any | None = None
     severity: Severity
     rationale: str
+    category: str | None = None
 
     @field_validator("policy_id", "name", "rationale")
     @classmethod
@@ -87,6 +103,15 @@ class ValidatedCompanyPolicy(BaseModel):
             raise ValueError(f"unsupported operator: {value!r}")
         return op
 
+    @field_validator("category")
+    @classmethod
+    def category_optional_non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        if not value.strip():
+            raise ValueError("category must not be blank")
+        return value.strip()
+
     @model_validator(mode="after")
     def deterministic_fields(self) -> ValidatedCompanyPolicy:
         if self.evaluation_type == EvaluationType.DETERMINISTIC:
@@ -120,7 +145,9 @@ class _PolicyDocument(BaseModel):
 def _coerce_policy_raw(entry: dict[str, Any]) -> dict[str, Any]:
     data = dict(entry)
     agent_raw = data.get("assigned_agent")
-    if isinstance(agent_raw, str):
+    if agent_raw is None or (isinstance(agent_raw, str) and not agent_raw.strip()):
+        data["assigned_agent"] = _DEFAULT_POLICY_AGENT
+    elif isinstance(agent_raw, str):
         data["assigned_agent"] = resolve_assigned_agent(agent_raw)
     types_raw = data.get("applicable_contract_types", [])
     if types_raw and isinstance(types_raw[0], str):
@@ -137,11 +164,37 @@ def _coerce_policy_raw(entry: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _structured_requirement(policy: ValidatedCompanyPolicy) -> str | None:
+    if policy.evaluation_type != EvaluationType.DETERMINISTIC:
+        return None
+    return (
+        f"POLICY_CHECK:{policy.comparison_field}|{policy.operator}|{policy.expected_value}"
+    )
+
+
+def validated_policy_to_company_policy(policy: ValidatedCompanyPolicy) -> CompanyPolicy:
+    """Map a validated YAML policy onto frozen core.CompanyPolicy."""
+    requirements = list(policy.criteria)
+    structured = _structured_requirement(policy)
+    if structured and structured not in requirements:
+        requirements.append(structured)
+    return CompanyPolicy(
+        policy_id=policy.policy_id,
+        name=policy.name,
+        category=policy.category or policy.policy_id,
+        assigned_agent=policy.assigned_agent,
+        requirements=requirements,
+        applicability_guidance=policy.rationale,
+        severity_if_unmet=policy.severity,
+    )
+
+
 def load_company_policies(path: str | Path) -> list[ValidatedCompanyPolicy]:
     """
     Load and validate company policies from a user-supplied YAML file.
 
     Rejects unsupported operators, invalid configurations, and unsafe YAML tags.
+    Assigned-agent metadata is optional and is not a dispatch key.
     """
     policy_path = Path(path)
     if not policy_path.is_file():
@@ -186,3 +239,8 @@ def load_company_policies(path: str | Path) -> list[ValidatedCompanyPolicy]:
         policies.append(policy)
 
     return policies
+
+
+def load_company_policies_as_core(path: str | Path) -> list[CompanyPolicy]:
+    """Load optional company policies as frozen core.CompanyPolicy objects."""
+    return [validated_policy_to_company_policy(policy) for policy in load_company_policies(path)]

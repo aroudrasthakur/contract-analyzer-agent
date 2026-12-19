@@ -6,329 +6,447 @@ from collections.abc import Iterable
 
 from contract_analysis.core.ids import stable_id
 from contract_analysis.core.models import (
+    CitationMatchStatus,
+    Document,
     Evidence,
     ExtractionStatus,
     Finding,
     FindingStatus,
     IssueType,
+    Page,
     ValidationIssue,
 )
-from contract_analysis.core.state import AnalysisState
+from contract_analysis.core.state import ReviewState
+from contract_analysis.ingestion.full_text import extraction_coverage
+from contract_analysis.ingestion.lookup import (
+    find_quote_matches,
+    section_consistent_with_source,
+)
 
 
-def _iter_evidence(
-    state: AnalysisState,
-) -> Iterable[tuple[Evidence, str | None, Finding | None]]:
-    classification = state.get("classification")
-    if classification:
-        for ev in classification.evidence:
-            yield ev, None, None
-
-    for assignment in (state.get("rule_assignments") or {}).values():
-        for ev in assignment.supporting_evidence:
-            yield ev, None, None
-
-    for fid, record in (state.get("findings") or {}).items():
-        for ev in record.current.evidence:
-            yield ev, fid, record.current
-
-    for vr in (state.get("verification_results") or {}).values():
-        for ev in vr.additional_evidence:
-            yield ev, vr.finding_id, None
-
-
-def _chunk_index(state: AnalysisState) -> dict[str, object]:
-    return {c.chunk_id: c for c in (state.get("clause_chunks") or [])}
-
-
-def _page_index(state: AnalysisState) -> dict[int, object]:
-    document = state.get("document")
+def _page_index_from_document(document: Document | None) -> dict[int, Page]:
     if not document:
         return {}
     return {p.page_number: p for p in document.pages}
 
 
-def _span_in_chunk(ev: Evidence, chunk) -> bool:
-    for span in chunk.source_spans:
-        if span.page_number != ev.page_number:
-            continue
-        if span.start_offset <= ev.start_offset and span.end_offset >= ev.end_offset:
-            return True
-    return False
+
+def _quote_preview(quote: str, limit: int = 80) -> str:
+    compact = " ".join(quote.split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 3] + "..."
 
 
-def _validate_single_evidence(
-    ev: Evidence,
+def _evidence_ref(ev: Evidence) -> str:
+    return (
+        f"page={ev.page_number} offsets={ev.start_offset}:{ev.end_offset} "
+        f"section={ev.section_id or '-'} quote={_quote_preview(ev.exact_quote)!r}"
+    )
+
+
+def _issue(
     *,
     finding_id: str | None,
+    rule_id: str | None,
+    issue_type: IssueType,
+    explanation: str,
+    suggested_followup: str,
+    requires_human_review: bool,
+    key_parts: tuple[object, ...],
+) -> ValidationIssue:
+    return ValidationIssue(
+        issue_id=stable_id("issue", "review_citation", *key_parts),
+        finding_id=finding_id,
+        rule_id=rule_id,
+        issue_type=issue_type,
+        explanation=explanation,
+        suggested_followup=suggested_followup,
+        requires_human_review=requires_human_review,
+    )
+
+
+def _iter_review_evidence(
+    state: ReviewState,
+) -> Iterable[tuple[Evidence, str | None, str | None, Finding | None]]:
+    classification = state.get("classification")
+    if classification:
+        for ev in classification.evidence:
+            yield ev, None, None, None
+
+    for assignment in (state.get("rule_applicability") or {}).values():
+        for ev in assignment.supporting_evidence:
+            yield ev, None, assignment.rule_id, None
+
+    for fid, record in (state.get("findings") or {}).items():
+        finding = record.current
+        for ev in (
+            *finding.evidence,
+            *finding.related_evidence,
+            *finding.conflicting_evidence,
+        ):
+            yield ev, fid, finding.rule_id, finding
+        for assessment in finding.criterion_assessments:
+            for ev in assessment.supporting_evidence:
+                yield ev, fid, finding.rule_id, finding
+        for calc in finding.calculation_records:
+            for ev in calc.supporting_evidence:
+                yield ev, fid, finding.rule_id, finding
+
+    for vr in (state.get("verification_results") or {}).values():
+        for ev in vr.additional_evidence:
+            yield ev, vr.finding_id, None, None
+
+
+def _offsets_match_page(page: Page, ev: Evidence) -> bool:
+    if ev.end_offset > len(page.text) or ev.start_offset < 0:
+        return False
+    return page.text[ev.start_offset : ev.end_offset] == ev.exact_quote
+
+
+def _validate_review_evidence(
+    ev: Evidence,
+    *,
+    document: Document,
+    finding_id: str | None,
+    rule_id: str | None,
     finding: Finding | None,
-    state: AnalysisState,
-    chunks: dict[str, object],
-    pages: dict[int, object],
 ) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
-    document = state.get("document")
-    issue_key = stable_id(
-        "issue",
-        "citation",
-        ev.chunk_id,
+    pages = _page_index_from_document(document)
+    ref = _evidence_ref(ev)
+    key_base = (
+        finding_id or "none",
         ev.page_number,
         ev.start_offset,
         ev.end_offset,
-        finding_id or "none",
+        ev.exact_quote[:64],
     )
-
-    if document is None:
-        issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
-                finding_id=finding_id,
-                issue_type=IssueType.EXTRACTION_FAILURE,
-                explanation="Cannot validate citation without a loaded document.",
-                suggested_followup="Re-run ingestion for the contract PDF.",
-                requires_human_review=True,
-            )
-        )
-        return issues
 
     if ev.document_id != document.document_id:
         issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
+            _issue(
                 finding_id=finding_id,
+                rule_id=rule_id,
                 issue_type=IssueType.INVALID_CITATION,
                 explanation=(
-                    f"Evidence document_id {ev.document_id!r} does not match "
-                    f"analysis document {document.document_id!r}."
+                    f"Evidence {ref} uses document_id {ev.document_id!r}, which does "
+                    f"not match the analyzed document."
                 ),
-                suggested_followup="Regenerate evidence using the analyzed document id.",
-                requires_human_review=False,
-            )
-        )
-
-    chunk = chunks.get(ev.chunk_id)
-    if chunk is None:
-        issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
-                finding_id=finding_id,
-                issue_type=IssueType.INVALID_CITATION,
-                explanation=f"Chunk {ev.chunk_id!r} does not exist in clause_chunks.",
-                suggested_followup="Re-retrieve the clause chunk or correct chunk_id.",
-                requires_human_review=False,
-            )
-        )
-        return issues
-
-    if ev.section_id != chunk.section_id:
-        issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
-                finding_id=finding_id,
-                issue_type=IssueType.INVALID_CITATION,
-                explanation=(
-                    f"Cited section_id {ev.section_id!r} does not match chunk "
-                    f"section {chunk.section_id!r}."
+                suggested_followup=(
+                    "Correct the citation to the analyzed document identifier. "
+                    "Correction required."
                 ),
-                related_chunk_ids=[ev.chunk_id],
-                suggested_followup="Align section_id with the source chunk metadata.",
                 requires_human_review=False,
-            )
-        )
-
-    if ev.page_number not in chunk.page_numbers:
-        issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
-                finding_id=finding_id,
-                issue_type=IssueType.INVALID_CITATION,
-                explanation=(
-                    f"Page {ev.page_number} is not within chunk {ev.chunk_id} pages."
-                ),
-                related_chunk_ids=[ev.chunk_id],
-                suggested_followup="Correct page_number to a page covered by the chunk.",
-                requires_human_review=False,
+                key_parts=(*key_base, "document_id"),
             )
         )
 
     page = pages.get(ev.page_number)
     if page is None:
         issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
+            _issue(
                 finding_id=finding_id,
-                issue_type=IssueType.INVALID_CITATION,
-                explanation=f"Page {ev.page_number} is not present in the document.",
-                suggested_followup="Use a valid one-based page number from extraction.",
-                requires_human_review=False,
-            )
-        )
-        return issues
-
-    page_text = page.text
-    if ev.end_offset > len(page_text):
-        issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
-                finding_id=finding_id,
+                rule_id=rule_id,
                 issue_type=IssueType.INVALID_CITATION,
                 explanation=(
-                    f"Offsets {ev.start_offset}:{ev.end_offset} exceed page "
-                    f"{ev.page_number} text length {len(page_text)}."
+                    f"Cited page {ev.page_number} does not exist. Evidence {ref}."
                 ),
-                related_chunk_ids=[ev.chunk_id],
-                suggested_followup="Re-anchor the quote to valid offsets in page text.",
-                requires_human_review=False,
-            )
-        )
-        return issues
-
-    slice_text = page_text[ev.start_offset : ev.end_offset]
-    if slice_text != ev.exact_quote:
-        issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
-                finding_id=finding_id,
-                issue_type=IssueType.INVALID_CITATION,
-                explanation=(
-                    "exact_quote does not match extracted page text at the cited offsets."
-                ),
-                related_chunk_ids=[ev.chunk_id],
                 suggested_followup=(
-                    "Quote the exact substring from the extracted page text without alteration."
+                    f"Expected a one-based page in 1..{document.page_count}. "
+                    "Correct the page number. Correction required."
                 ),
                 requires_human_review=False,
+                key_parts=(*key_base, "missing_page"),
             )
         )
+        return issues
 
-    if not _span_in_chunk(ev, chunk):
+    if page.extraction_status == ExtractionStatus.UNREADABLE:
         issues.append(
-            ValidationIssue(
-                issue_id=issue_key,
+            _issue(
                 finding_id=finding_id,
+                rule_id=rule_id,
+                issue_type=IssueType.EXTRACTION_FAILURE,
+                explanation=(
+                    f"Page {ev.page_number} has no usable extracted text "
+                    f"(UNREADABLE). Evidence {ref} cannot be verified against source."
+                ),
+                suggested_followup=(
+                    "Do not treat this citation as verified. Further review is required "
+                    "because the page could contain the cited provision."
+                ),
+                requires_human_review=True,
+                key_parts=(*key_base, "unreadable_page"),
+            )
+        )
+        return issues
+
+    if _offsets_match_page(page, ev):
+        if ev.section_id and not section_consistent_with_source(
+            document,
+            page_number=ev.page_number,
+            start_offset=ev.start_offset,
+            section_id=ev.section_id,
+        ):
+            issues.append(
+                _issue(
+                    finding_id=finding_id,
+                    rule_id=rule_id,
+                    issue_type=IssueType.INVALID_CITATION,
+                    explanation=(
+                        f"Section metadata {ev.section_id!r} is not consistent with "
+                        f"source text near the quotation. Evidence {ref}."
+                    ),
+                    suggested_followup=(
+                        "Correct section_id to the heading that actually contains "
+                        "this quotation, or leave section_id empty. Correction required."
+                    ),
+                    requires_human_review=False,
+                    key_parts=(*key_base, "section_mismatch"),
+                )
+            )
+        return issues
+
+    page_matches = find_quote_matches(
+        document, ev.exact_quote, page_number=ev.page_number
+    )
+    other_matches = [
+        match
+        for match in find_quote_matches(document, ev.exact_quote)
+        if match.page_number != ev.page_number
+    ]
+
+    if len(page_matches) > 1:
+        locations = ", ".join(
+            f"{m.start_offset}:{m.end_offset}" for m in page_matches
+        )
+        issues.append(
+            _issue(
+                finding_id=finding_id,
+                rule_id=rule_id,
                 issue_type=IssueType.INVALID_CITATION,
                 explanation=(
-                    "Cited offsets are not contained in the chunk source_spans for this page."
+                    f"Quotation matches multiple indistinguishable locations on page "
+                    f"{ev.page_number} ({locations}). Location is uncertain. Evidence {ref}."
                 ),
-                related_chunk_ids=[ev.chunk_id],
-                suggested_followup="Select a span within the chunk's recorded source_spans.",
-                requires_human_review=False,
+                suggested_followup=(
+                    "Cite a longer unique quotation or supply offsets that identify "
+                    "one occurrence. Do not assume a location. Correction required."
+                ),
+                requires_human_review=True,
+                key_parts=(*key_base, "ambiguous"),
             )
         )
+        return issues
 
-    if page.extraction_status == ExtractionStatus.UNREADABLE and finding and finding.status == FindingStatus.MISSING:
+    if len(page_matches) == 1:
+        match = page_matches[0]
         issues.append(
-            ValidationIssue(
-                issue_id=stable_id("issue", "unreadable_missing", finding.finding_id, ev.page_number),
+            _issue(
+                finding_id=finding_id,
+                rule_id=rule_id,
+                issue_type=IssueType.INVALID_CITATION,
+                explanation=(
+                    f"Cited offsets do not match the unique source location of the "
+                    f"quotation. Evidence {ref}."
+                ),
+                suggested_followup=(
+                    f"Expected page {match.page_number} offsets "
+                    f"{match.start_offset}:{match.end_offset} and the original page "
+                    f"slice as exact_quote. Correction required. "
+                    f"citation_match would be {CitationMatchStatus.NOT_FOUND.value} "
+                    "until offsets are corrected."
+                ),
+                requires_human_review=False,
+                key_parts=(*key_base, "offset_mismatch"),
+            )
+        )
+        return issues
+
+    if other_matches:
+        pages_found = sorted({m.page_number for m in other_matches})
+        issues.append(
+            _issue(
+                finding_id=finding_id,
+                rule_id=rule_id,
+                issue_type=IssueType.INVALID_CITATION,
+                explanation=(
+                    f"Quotation was not found on cited page {ev.page_number} but "
+                    f"appears on page(s) {pages_found}. Incorrect page reference. "
+                    f"Evidence {ref}."
+                ),
+                suggested_followup=(
+                    f"Expected source page(s) {pages_found}. Correct page_number and "
+                    "offsets. Correction required."
+                ),
+                requires_human_review=False,
+                key_parts=(*key_base, "wrong_page"),
+            )
+        )
+        return issues
+
+    issues.append(
+        _issue(
+            finding_id=finding_id,
+            rule_id=rule_id,
+            issue_type=IssueType.INVALID_CITATION,
+            explanation=(
+                f"Quotation cannot be matched to original page text. Material wording "
+                f"changes, altered amounts or dates, and paraphrases are rejected. "
+                f"Evidence {ref}."
+            ),
+            suggested_followup=(
+                "Replace the quotation with exact contractual language from the "
+                "extracted page. Correction required. "
+                f"citation_match={CitationMatchStatus.NOT_FOUND.value}."
+            ),
+            requires_human_review=False,
+            key_parts=(*key_base, "not_found"),
+        )
+    )
+    if finding and finding.status == FindingStatus.MISSING:
+        if page.extraction_status != ExtractionStatus.COMPLETE:
+            issues.append(
+                _issue(
+                    finding_id=finding.finding_id,
+                    rule_id=finding.rule_id,
+                    issue_type=IssueType.EXTRACTION_FAILURE,
+                    explanation=(
+                        f"MISSING finding cites page {ev.page_number} whose extraction "
+                        f"is {page.extraction_status.value}; absence is not definitive."
+                    ),
+                    suggested_followup=(
+                        "Limit the absence claim to the supplied extractable text and "
+                        "request further review."
+                    ),
+                    requires_human_review=True,
+                    key_parts=(*key_base, "missing_incomplete_page"),
+                )
+            )
+    return issues
+
+
+def _validate_review_missing_finding(
+    finding: Finding,
+    document: Document,
+) -> list[ValidationIssue]:
+    if finding.status != FindingStatus.MISSING:
+        return []
+    issues: list[ValidationIssue] = []
+    coverage = extraction_coverage(document)
+    if not finding.evidence and not finding.missing_information:
+        issues.append(
+            _issue(
+                finding_id=finding.finding_id,
+                rule_id=finding.rule_id,
+                issue_type=IssueType.INCOMPLETE_ANALYSIS,
+                explanation=(
+                    "MISSING finding lacks evidence explaining why the information "
+                    "was expected and lacks a recorded absence scope."
+                ),
+                suggested_followup=(
+                    "Cite the clause that refers to the missing item and record "
+                    "whether the claim is limited to the supplied document. "
+                    "Correction required."
+                ),
+                requires_human_review=False,
+                key_parts=(finding.finding_id, "missing_basis"),
+            )
+        )
+    if not coverage["absence_claim_definitive"]:
+        unreadable = coverage["unreadable_pages"]
+        partial = coverage["partial_pages"]
+        issues.append(
+            _issue(
                 finding_id=finding.finding_id,
                 rule_id=finding.rule_id,
                 issue_type=IssueType.EXTRACTION_FAILURE,
                 explanation=(
-                    f"MISSING finding cites unreadable page {ev.page_number}; "
-                    "absence cannot be approved definitively."
+                    "Absence claim cannot be treated as definitive for the supplied "
+                    f"document because extraction is incomplete. Unreadable pages: "
+                    f"{unreadable}; partial pages: {partial}. This is distinct from "
+                    "information known to be absent from the entire contractual "
+                    "relationship."
                 ),
-                related_chunk_ids=[ev.chunk_id],
                 suggested_followup=(
-                    "Obtain readable extraction or mark conclusion as unresolved."
+                    "Qualify the finding as limited to extractable pages of the "
+                    "supplied PDF. Further review is required."
                 ),
+                requires_human_review=True,
+                key_parts=(finding.finding_id, "missing_incomplete_extraction"),
+            )
+        )
+    return issues
+
+
+def _record_citation_summary(
+    findings: list[Finding], issues: list[ValidationIssue]
+) -> None:
+    try:
+        from contract_analysis.observability import record_event
+        from contract_analysis.observability.summaries import citation_summary
+
+        record_event(
+            "Citation Validation Summary",
+            citation_summary(findings, issues),
+            jsonl_event_type=(
+                "citation_validation_failed" if issues else "trace_event"
+            ),
+            severity="WARNING" if issues else "INFO",
+        )
+    except Exception:
+        return
+
+
+def validate_review_citations(state: ReviewState) -> list[ValidationIssue]:
+    """Validate ReviewState citations against original page text only."""
+    issues: list[ValidationIssue] = []
+    document = state.get("document")
+    if document is None:
+        issues.append(
+            ValidationIssue(
+                issue_id=stable_id("issue", "review_citation", "no_document"),
+                issue_type=IssueType.EXTRACTION_FAILURE,
+                explanation="Cannot validate citations without a loaded document.",
+                suggested_followup="Re-run ingestion for the contract PDF.",
                 requires_human_review=True,
             )
         )
+        return issues
 
-    return issues
-
-
-def _validate_missing_search_record(
-    finding: Finding,
-    state: AnalysisState,
-) -> list[ValidationIssue]:
-    if finding.status != FindingStatus.MISSING:
-        return []
-    has_search_record = bool(finding.missing_information) or bool(
-        finding.related_chunk_ids
-    )
-    if has_search_record:
-        return []
-    return [
-        ValidationIssue(
-            issue_id=stable_id("issue", "missing_search", finding.finding_id),
-            finding_id=finding.finding_id,
-            rule_id=finding.rule_id,
-            issue_type=IssueType.INCOMPLETE_ANALYSIS,
-            explanation=(
-                "MISSING finding lacks search record (missing_information or related chunks)."
-            ),
-            related_chunk_ids=list(finding.related_chunk_ids),
-            suggested_followup=(
-                "Record retrieval queries and covered clauses supporting the MISSING conclusion."
-            ),
-            requires_human_review=False,
+    seen: set[tuple[object, ...]] = set()
+    for ev, finding_id, rule_id, finding in _iter_review_evidence(state):
+        key = (
+            finding_id,
+            ev.page_number,
+            ev.start_offset,
+            ev.end_offset,
+            ev.exact_quote,
+            ev.section_id,
         )
-    ]
-
-
-def _validate_missing_unreadable_pages(
-    finding: Finding,
-    state: AnalysisState,
-) -> list[ValidationIssue]:
-    if finding.status != FindingStatus.MISSING:
-        return []
-    pages = _page_index(state)
-    unreadable_pages = [
-        p.page_number
-        for p in pages.values()
-        if p.extraction_status == ExtractionStatus.UNREADABLE
-    ]
-    chunks = _chunk_index(state)
-    related_pages = set()
-    for cid in finding.related_chunk_ids:
-        chunk = chunks.get(cid)
-        if chunk:
-            related_pages.update(chunk.page_numbers)
-    overlap = related_pages.intersection(unreadable_pages)
-    if not overlap and unreadable_pages and not finding.evidence:
-        overlap = set(unreadable_pages)
-    if not overlap:
-        return []
-    return [
-        ValidationIssue(
-            issue_id=stable_id("issue", "missing_unreadable", finding.finding_id),
-            finding_id=finding.finding_id,
-            rule_id=finding.rule_id,
-            issue_type=IssueType.EXTRACTION_FAILURE,
-            explanation=(
-                f"MISSING provision claim may be unreliable; unreadable pages: "
-                f"{sorted(overlap)}."
-            ),
-            related_chunk_ids=list(finding.related_chunk_ids),
-            suggested_followup=(
-                "Do not treat provision as absent until unreadable pages are recovered."
-            ),
-            requires_human_review=True,
-        )
-    ]
-
-
-def validate_citations(state: AnalysisState) -> list[ValidationIssue]:
-    issues: list[ValidationIssue] = []
-    chunks = _chunk_index(state)
-    pages = _page_index(state)
-
-    for ev, finding_id, finding in _iter_evidence(state):
+        if key in seen:
+            continue
+        seen.add(key)
         issues.extend(
-            _validate_single_evidence(
+            _validate_review_evidence(
                 ev,
+                document=document,
                 finding_id=finding_id,
+                rule_id=rule_id,
                 finding=finding,
-                state=state,
-                chunks=chunks,
-                pages=pages,
             )
         )
 
-    for record in (state.get("findings") or {}).values():
-        issues.extend(_validate_missing_search_record(record.current, state))
-        issues.extend(_validate_missing_unreadable_pages(record.current, state))
+    findings = [record.current for record in (state.get("findings") or {}).values()]
+    for finding in findings:
+        issues.extend(_validate_review_missing_finding(finding, document))
 
     issues.sort(key=lambda i: i.issue_id)
+    _record_citation_summary(findings, issues)
     return issues
+
+
+def validate_citations(state: ReviewState) -> list[ValidationIssue]:
+    """Validate citations against original page text."""
+    return validate_review_citations(state)

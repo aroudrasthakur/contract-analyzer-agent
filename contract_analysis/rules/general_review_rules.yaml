@@ -1,402 +1,1161 @@
+rulebook_version: "2"
+categories:
+  - general contract identification
+  - financial
+  - lifecycle
+  - obligations
+  - legal and commercial risks
+  - completeness
+general_finding_requirements:
+  instructions:
+    - Every review outcome must identify the corresponding rule.
+    - Every applicable rule must have a completed outcome or an explicit unresolved status.
+    - Every NOT_APPLICABLE outcome must include a reason supported by the contract's scope or subject matter.
+    - Missing relevant language is not sufficient justification for marking a rule NOT_APPLICABLE.
+    - Mandatory rules GEN-01, GEN-02, GEN-03, CMP-01, CMP-02, CMP-03, CMP-04, and CMP-05 must never be marked NOT_APPLICABLE.
+    - Remaining rules require individual applicability determinations based on the contract's nature and contents.
+    - Keep confidence separate from severity.
+    - The general rulebook describes contractual information to review and potential risk conditions. It must not invent universal statutory requirements, assume a specific jurisdiction, or automatically treat unfavorable language as legally invalid.
+  classifications:
+    CLEAR: Reviewed provisions without an identified concern.
+    RISK_IDENTIFIED: Supported potential exposure or substantive issues.
+    MISSING: Relevant information absent from the reviewable document.
+    AMBIGUOUS: Unresolved competing interpretations.
+    NOT_APPLICABLE: Justified exclusions supported by the contract's scope or subject matter.
+    UNVERIFIED: Conclusions lacking sufficient evidence.
+  confidence_independent_of_severity: true
+  severity_guidance: Severity depends on practical consequences and the affected party. Use company-specific severity thresholds only when supplied.
+  citation_requirements:
+    - Cite original source language and page references.
+    - Include relevant exceptions and conflicting evidence.
+    - Distinguish incomplete extraction or unavailable pages from genuine absence.
+  financial_arithmetic: Use deterministic Decimal arithmetic for financial findings. Report calculation inputs, formula, expected result, stated result, and difference. If formula inputs are unavailable, classify the calculation as unresolved rather than inventing assumptions.
+  legal_invalidity_prohibition: Do not infer legal invalidity solely from unfavorable, missing, or asymmetric provisions.
+company_policy_evaluation:
+  instructions:
+    - Evaluate company policy separately from general contract quality.
+    - Allow policy requirements concerning payment periods, liability caps, indemnity, renewals, termination rights, information security, or other defined thresholds.
+    - Do not invent payment-period, liability-cap, indemnity, renewal, termination, information-security, interest-rate, fee, or other thresholds.
+    - A contract can contain a clearly understood provision while violating company policy.
+    - An ambiguous provision may require an UNKNOWN policy result until clarification is obtained.
+  allowed_requirement_topics:
+    - payment periods
+    - liability caps
+    - indemnity
+    - renewals
+    - termination rights
+    - information security
+    - other defined thresholds supplied by the policy
+  outcomes:
+    PASS: The contractual provision satisfies the supplied policy requirement.
+    FAIL: The contractual provision is understood and does not satisfy the supplied policy requirement.
+    UNKNOWN: The policy result cannot be determined from available evidence, including unresolved ambiguity.
+    NOT_APPLICABLE: The policy requirement does not apply to this contract's type, scope, or subject matter.
+  outcome_requirements:
+    - Every policy outcome must cite the contractual evidence, the applicable policy requirement, and the reasoning supporting the outcome.
+    - Company-policy evaluation is independent of the general rulebook and is not a substitute for general contract review.
 rules:
-- rule_id: GEN-01
-  name: Contracting parties
-  category: Contract identification
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify the legal names of all parties.
-  - Identify each party's defined contractual role.
-  - Identify representatives when stated.
-  - Identify inconsistencies in party names.
-  - Identify unidentified or ambiguously defined parties.
-  applicability_guidance: Always applicable for every contract. GEN-01 through GEN-03
-    must never be marked NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: GEN-02
-  name: Contract purpose and scope
-  category: Contract identification
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify the purpose of the agreement.
-  - Identify the principal goods, services, rights or subject matter.
-  - Identify exclusions from the scope.
-  - Identify referenced statements of work or schedules.
-  - Identify conflicting or unclear scope descriptions.
-  applicability_guidance: Always applicable for every contract. GEN-01 through GEN-03
-    must never be marked NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: GEN-03
-  name: Execution and signatures
-  category: Contract identification
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify signature blocks and signatory names when visible in extracted text.
-  - Identify execution dates.
-  - Identify stated conditions for effectiveness.
-  - Identify apparent missing signature fields.
-  - Distinguish a visible signature field from a verified signature.
-  - Do not assert that a contract has been legally executed based solely on extracted
-    text.
-  applicability_guidance: Always applicable for every contract. GEN-01 through GEN-03
-    must never be marked NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: FIN-01
-  name: Payment obligations
-  category: Financial terms
-  assigned_agent: FINANCIAL
-  criteria:
-  - Identify payable amounts.
-  - Identify currencies.
-  - Identify paying and receiving parties.
-  - Identify fixed, variable and recurring payments.
-  - Identify deposits, retainers and minimum commitments.
-  - Identify contingent financial obligations.
-  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
-    justification is documented. Absence of payment language is not grounds for exclusion
-    when monetary terms may apply.
-  requires_evidence: true
-- rule_id: FIN-02
-  name: Payment schedules
-  category: Financial terms
-  assigned_agent: FINANCIAL
-  criteria:
-  - Identify payment deadlines.
-  - Identify billing frequency.
-  - Identify invoicing requirements.
-  - Identify payment prerequisites.
-  - Identify acceptance-dependent payments.
-  - Identify conflicting payment schedules.
-  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
-    justification is documented. Absence of payment language is not grounds for exclusion
-    when monetary terms may apply.
-  requires_evidence: true
-- rule_id: FIN-03
-  name: Additional financial costs
-  category: Financial terms
-  assigned_agent: FINANCIAL
-  criteria:
-  - Identify late fees and interest.
-  - Identify penalties.
-  - Identify price escalation provisions.
-  - Identify taxes and reimbursable expenses.
-  - Identify refunds and credits.
-  - Identify early termination charges.
-  - Identify other additional financial exposure.
-  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
-    justification is documented. Absence of payment language is not grounds for exclusion
-    when monetary terms may apply.
-  requires_evidence: true
-- rule_id: FIN-04
-  name: Financial consistency
-  category: Financial terms
-  assigned_agent: FINANCIAL
-  criteria:
-  - Recalculate explicit financial commitments using the deterministic calculator.
-  - Identify conflicting amounts.
-  - Identify inconsistencies between unit prices and stated totals.
-  - Identify conflicting currencies.
-  - Identify contradictory financial formulas.
-  - Distinguish guaranteed amounts from contingent amounts.
-  - Do not assume unknown variables.
-  applicability_guidance: Evaluate unless the contract is expressly nonmonetary and
-    justification is documented. Absence of payment language is not grounds for exclusion
-    when monetary terms may apply.
-  requires_evidence: true
-- rule_id: LIF-01
-  name: Effective date and duration
-  category: Contract lifecycle
-  assigned_agent: LIFECYCLE
-  criteria:
-  - Identify effective dates.
-  - Identify commencement dates.
-  - Identify expiration dates.
-  - Identify initial contract terms.
-  - Identify conditional commencement.
-  - Identify inconsistent or missing dates.
-  - Distinguish execution dates from effective dates.
-  applicability_guidance: Evaluate even when dates or termination language are missing;
-    missing provisions may themselves be findings.
-  requires_evidence: true
-- rule_id: LIF-02
-  name: Renewal
-  category: Contract lifecycle
-  assigned_agent: LIFECYCLE
-  criteria:
-  - Identify automatic and optional renewal.
-  - Identify renewal durations.
-  - Identify renewal notice deadlines.
-  - Identify renewal conditions.
-  - Identify changes in renewal pricing.
-  - Identify conflicting renewal provisions.
-  applicability_guidance: Evaluate even when dates or termination language are missing;
-    missing provisions may themselves be findings.
-  requires_evidence: true
-- rule_id: LIF-03
-  name: Termination
-  category: Contract lifecycle
-  assigned_agent: LIFECYCLE
-  criteria:
-  - Identify termination for convenience.
-  - Identify termination for cause.
-  - Identify the termination rights of each party.
-  - Identify required notice periods.
-  - Identify termination prerequisites.
-  - Identify cure periods related to termination.
-  - Identify termination fees and consequences.
-  - Identify conflicting termination provisions.
-  applicability_guidance: Evaluate even when dates or termination language are missing;
-    missing provisions may themselves be findings.
-  requires_evidence: true
-- rule_id: LIF-04
-  name: Survival
-  category: Contract lifecycle
-  assigned_agent: LIFECYCLE
-  criteria:
-  - Identify obligations surviving expiration or termination.
-  - Identify surviving confidentiality obligations.
-  - Identify surviving payment obligations.
-  - Identify surviving intellectual property and indemnification provisions.
-  - Identify return or destruction requirements.
-  - Identify survival periods.
-  - Identify conflicts between termination and survival clauses.
-  applicability_guidance: Evaluate even when dates or termination language are missing;
-    missing provisions may themselves be findings.
-  requires_evidence: true
-- rule_id: OBL-01
-  name: Party responsibilities
-  category: Rights and obligations
-  assigned_agent: OBLIGATIONS
-  criteria:
-  - Identify obligations assigned to each party.
-  - Identify corresponding beneficiaries.
-  - Identify mandatory versus discretionary obligations.
-  - Identify conditions and dependencies.
-  - Identify unclear responsibility assignments.
-  - Identify obligations without an identified responsible party.
-  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
-    contract subject matter clearly excludes performance obligations.
-  requires_evidence: true
-- rule_id: OBL-02
-  name: Deliverables and performance
-  category: Rights and obligations
-  assigned_agent: OBLIGATIONS
-  criteria:
-  - Identify deliverables.
-  - Identify delivery deadlines.
-  - Identify milestones.
-  - Identify service levels and performance requirements.
-  - Identify acceptance criteria.
-  - Identify reporting obligations.
-  - Identify unclear or contradictory performance requirements.
-  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
-    contract subject matter clearly excludes performance obligations.
-  requires_evidence: true
-- rule_id: OBL-03
-  name: Restrictions and rights
-  category: Rights and obligations
-  assigned_agent: OBLIGATIONS
-  criteria:
-  - Identify prohibited activities.
-  - Identify usage restrictions.
-  - Identify exclusivity provisions.
-  - Identify assignment and subcontracting restrictions.
-  - Identify consent and approval requirements.
-  - Identify audit and inspection rights.
-  - Identify asymmetric restrictions.
-  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
-    contract subject matter clearly excludes performance obligations.
-  requires_evidence: true
-- rule_id: OBL-04
-  name: Breach and remedies
-  category: Rights and obligations
-  assigned_agent: OBLIGATIONS
-  criteria:
-  - Identify events of default.
-  - Identify material breach conditions.
-  - Identify notice and cure requirements.
-  - Identify available remedies.
-  - Identify suspension rights.
-  - Identify remedies that are exclusive or cumulative.
-  - Identify conflicting breach procedures.
-  applicability_guidance: Default to applicable. Mark NOT_APPLICABLE only when the
-    contract subject matter clearly excludes performance obligations.
-  requires_evidence: true
-- rule_id: RSK-01
-  name: Liability
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify liability caps.
-  - Identify whether caps are aggregate, per claim or otherwise defined.
-  - Identify exclusions from liability.
-  - Identify exceptions to liability caps.
-  - Identify potentially uncapped exposure.
-  - Identify excluded damages.
-  - Identify asymmetric liability treatment.
-  - Identify contradictory liability provisions.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: RSK-02
-  name: Indemnification
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify indemnifying parties.
-  - Identify indemnified parties.
-  - Identify covered claims and losses.
-  - Identify defense obligations.
-  - Identify indemnification exclusions.
-  - Identify procedural requirements.
-  - Identify relationships between indemnification and liability caps.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: RSK-03
-  name: Intellectual property
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify ownership of pre-existing intellectual property.
-  - Identify ownership of newly created intellectual property.
-  - Identify licensing rights.
-  - Identify license duration and scope.
-  - Identify transfer and sublicensing restrictions.
-  - Identify post-termination usage rights.
-  - Identify unclear ownership assignments.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: RSK-04
-  name: Confidentiality
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify protected information.
-  - Identify permitted disclosures.
-  - Identify exclusions from confidentiality.
-  - Identify confidentiality duration.
-  - Identify protection requirements.
-  - Identify return or destruction obligations.
-  - Identify remedies when stated.
-  - Identify conflicting disclosure permissions.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: RSK-05
-  name: Dispute resolution
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify governing law.
-  - Identify jurisdiction.
-  - Identify venue.
-  - Identify arbitration or litigation provisions.
-  - Identify dispute escalation requirements.
-  - Identify dispute-related deadlines.
-  - Identify conflicting dispute resolution provisions.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: RSK-06
-  name: Force majeure
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify covered events.
-  - Identify excluded events.
-  - Identify notice requirements.
-  - Identify mitigation requirements.
-  - Identify obligations excused or suspended.
-  - Identify prolonged-event termination rights.
-  - Identify ambiguity in the scope of relief.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: RSK-07
-  name: Data protection and security
-  category: Legal and commercial risk
-  assigned_agent: LEGAL_RISK
-  criteria:
-  - Identify personal data handling responsibilities.
-  - Identify security obligations.
-  - Identify permitted data processing.
-  - Identify data transfer restrictions.
-  - Identify breach notification requirements.
-  - Identify retention and deletion obligations.
-  - Identify applicable standards expressly referenced by the contract.
-  - Do not infer regulatory compliance solely from contractual language.
-  applicability_guidance: Default to applicable. Confidentiality-only or short-form
-    agreements may still contain liability, IP, or dispute terms.
-  requires_evidence: true
-- rule_id: CMP-01
-  name: Missing provisions
-  category: Completeness and consistency
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify provisions relevant to the contract type that are absent.
-  - Identify missing referenced schedules and exhibits.
-  - Identify missing information needed to understand obligations.
-  - Distinguish an absent provision from an unreadable or unavailable provision.
-  - Explain why a missing provision is relevant.
-  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
-    NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: CMP-02
-  name: Contradictions
-  category: Completeness and consistency
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify conflicting obligations.
-  - Identify conflicting financial terms.
-  - Identify conflicting dates.
-  - Identify conflicting definitions.
-  - Identify conflicting rights and restrictions.
-  - Investigate precedence clauses, exceptions and amendments before declaring a contradiction
-    unresolved.
-  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
-    NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: CMP-03
-  name: Ambiguity
-  category: Completeness and consistency
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify language supporting multiple reasonable interpretations.
-  - Identify unclear responsibilities.
-  - Identify ambiguous deadlines.
-  - Identify undefined standards such as reasonable or material when their application
-    is consequential and unclear.
-  - Describe plausible interpretations.
-  - Describe the practical implications of each interpretation.
-  - Escalate unresolved ambiguity.
-  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
-    NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: CMP-04
-  name: Cross-references
-  category: Completeness and consistency
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Identify explicit internal section references.
-  - Verify that referenced sections exist.
-  - Identify incorrect or circular references.
-  - Identify referenced external documents that were not supplied.
-  - Preserve context when section numbering repeats across exhibits.
-  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
-    NOT_APPLICABLE.
-  requires_evidence: true
-- rule_id: CMP-05
-  name: Definitions
-  category: Completeness and consistency
-  assigned_agent: COMPLETENESS
-  criteria:
-  - Extract defined terms.
-  - Identify consequential capitalized terms used without definitions.
-  - Identify inconsistent definitions.
-  - Identify circular definitions.
-  - Identify contradictory uses of defined terms.
-  - Identify definitions that alter obligations, exceptions or financial exposure.
-  applicability_guidance: Always applicable. CMP-01 through CMP-05 must never be marked
-    NOT_APPLICABLE.
-  requires_evidence: true
+  - rule_id: GEN-01
+    name: Contracting parties
+    category: general contract identification
+    mandatory: true
+    requires_evidence: true
+    purpose: Identify every contracting party, defined role, and related entity so that obligations, payment, ownership, and liability can be associated with an identifiable legal person.
+    extraction_requirements:
+      - Extract the full legal names of contracting parties.
+      - Extract entity type when specified.
+      - Extract defined roles such as supplier, customer, licensee, or contractor.
+      - Extract business addresses when provided.
+      - Extract representatives and signatories when identified.
+      - Extract affiliates, subsidiaries, and third parties referenced in the agreement.
+    review_criteria:
+      - Validate consistent usage of legal names.
+      - Validate consistent role assignments.
+      - Validate whether contractual obligations can be associated with an identifiable party.
+      - Validate whether defined aliases correspond to the correct legal entities.
+      - Validate whether signature blocks identify the same parties as the agreement introduction.
+    applicability_criteria:
+      - Always applicable for every contract.
+      - GEN-01 must never be marked NOT_APPLICABLE.
+      - Missing or incomplete party language is a review subject, not a reason to skip this rule.
+    related_rule_ids:
+      - GEN-02
+      - GEN-03
+      - FIN-01
+      - OBL-01
+      - CMP-01
+      - CMP-05
+    finding_conditions:
+      - Flag inconsistent party names.
+      - Flag uncertain legal identities.
+      - Flag undefined party references.
+      - Flag obligations assigned to unidentified entities.
+      - Do not treat an unfavorable party allocation as legally invalid solely because it is unfavorable.
+    evidence_requirements:
+      - Cite the original source language that names or defines each party, including page references.
+      - Cite aliases, role definitions, and signature-block identifications when those items are reviewed.
+      - Include conflicting party-name evidence when names or roles are inconsistent.
+    human_escalation_criteria:
+      - Escalate when uncertainty about party identity materially affects responsibility, payment, ownership, or liability.
+      - Present the competing party identifications and the practical consequence of each reading.
+  - rule_id: GEN-02
+    name: Contract purpose and scope
+    category: general contract identification
+    mandatory: true
+    requires_evidence: true
+    purpose: Identify what the agreement covers, what it excludes, and whether the stated purpose is consistent with the operative obligations and attachments.
+    extraction_requirements:
+      - Extract the purpose of the agreement.
+      - Extract the contract type.
+      - Extract the principal goods, services, or rights.
+      - Extract deliverables.
+      - Extract geographic or operational scope when stated.
+      - Extract explicit exclusions.
+      - Extract referenced statements of work.
+      - Extract supporting schedules and exhibits.
+    review_criteria:
+      - Validate consistency between the agreement introduction, substantive obligations, deliverables, specifications, and attachments.
+      - Compare stated scope with later operative provisions rather than relying on the title or recitals alone.
+    applicability_criteria:
+      - Always applicable for every contract.
+      - GEN-02 must never be marked NOT_APPLICABLE.
+      - Missing or unclear scope language is a review subject, not a reason to skip this rule.
+    related_rule_ids:
+      - GEN-01
+      - OBL-02
+      - CMP-01
+      - CMP-04
+      - CMP-05
+    finding_conditions:
+      - Flag conflicting scope descriptions.
+      - Flag unclear service boundaries.
+      - Flag undefined deliverables.
+      - Flag missing referenced scope documents.
+      - Explain why a scope gap matters in this specific contract.
+    evidence_requirements:
+      - Cite the original purpose, scope, exclusion, and attachment language, including page references.
+      - Include conflicting scope language from the introduction, operative clauses, and attachments when those sources disagree.
+    human_escalation_criteria:
+      - Escalate when competing scope descriptions would materially change the goods, services, rights, or exclusions covered by the agreement.
+      - Present each competing scope reading and the obligations that would follow from it.
+  - rule_id: GEN-03
+    name: Execution and signatures
+    category: general contract identification
+    mandatory: true
+    requires_evidence: true
+    purpose: Record what the supplied copy shows about execution, signatures, and effectiveness conditions without treating extracted text as independent proof of legal execution or signatory authority.
+    extraction_requirements:
+      - Extract signature blocks.
+      - Extract signatory names.
+      - Extract signatory titles.
+      - Extract signing dates.
+      - Extract identified signing capacity.
+      - Extract witness or notarization information when the contract specifically requires it.
+      - Extract stated conditions for effectiveness when present.
+    review_criteria:
+      - Compare named signatories and entities against GEN-01.
+      - Distinguish a visible signature field from a verified signature.
+      - Do not assert that a contract has been legally executed based solely on extracted text.
+      - Do not assume an unsigned copy is legally unenforceable.
+      - Do not assume a person's authority to execute an agreement has been independently established.
+    applicability_criteria:
+      - Always applicable for every contract.
+      - GEN-03 must never be marked NOT_APPLICABLE.
+      - An unsigned, incomplete, or poorly extracted signature page is a review subject, not a reason to skip this rule.
+    related_rule_ids:
+      - GEN-01
+      - LIF-01
+      - CMP-01
+    finding_conditions:
+      - Flag unsigned blocks.
+      - Flag missing signing dates.
+      - Flag inconsistent signing entities.
+      - Flag explicitly required execution information absent from the supplied copy.
+      - Do not classify an unsigned copy as legally unenforceable solely because a signature is not visible in extracted text.
+    evidence_requirements:
+      - Cite the original signature-block, date, capacity, and effectiveness language, including page references.
+      - If a required execution item is absent, cite the clause that requires it and identify the page or extraction status of the signature area.
+    human_escalation_criteria:
+      - Escalate when missing or inconsistent execution information materially affects who is bound, when the agreement takes effect, or whether a required execution formality is shown in the supplied copy.
+      - Do not escalate solely to obtain an independent legal opinion on enforceability or signatory authority.
+  - rule_id: FIN-01
+    name: Payment obligations
+    category: financial
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify who pays whom, in what currency, for what amounts, and under which conditions payment is triggered, delayed, reduced, or eliminated.
+    extraction_requirements:
+      - Extract the paying party.
+      - Extract the receiving party.
+      - Extract the currency.
+      - Extract the payment amount.
+      - Extract recurring and one-time payment obligations.
+      - Extract fixed, variable, and usage-based charges.
+      - Extract deposits.
+      - Extract payment methods when specified.
+      - Extract conditions that trigger payment.
+      - Extract conditions that delay, reduce, or eliminate payment.
+    review_criteria:
+      - Validate payer and payee identity.
+      - Validate pricing definitions.
+      - Validate currency consistency.
+      - Validate relationships to milestones or acceptance requirements.
+      - Keep one-time charges distinct from recurring charges unless the contract expressly combines them.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate unless the contract is expressly nonmonetary and that justification is documented from the contract's scope or subject matter.
+      - Absence of payment language is not sufficient justification for marking FIN-01 NOT_APPLICABLE when monetary terms may apply.
+    related_rule_ids:
+      - GEN-01
+      - FIN-02
+      - FIN-03
+      - FIN-04
+      - OBL-02
+      - LIF-04
+    finding_conditions:
+      - Flag unknown payment amounts.
+      - Flag conflicting currencies.
+      - Flag unclear payment triggers.
+      - Flag contradictory payment obligations.
+      - Flag charges without an identifiable calculation basis.
+    evidence_requirements:
+      - Cite the original payment, currency, payer, payee, and trigger language, including page references.
+      - Include conflicting amount or currency evidence when payment terms disagree.
+    human_escalation_criteria:
+      - Escalate when the payer, payee, amount, currency, or payment trigger cannot be determined and the uncertainty materially affects what is owed.
+  - rule_id: FIN-02
+    name: Payment schedules
+    category: financial
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify when invoices may be issued and when payment is due, and whether those timings align with commencement, deliverables, acceptance, and termination.
+    extraction_requirements:
+      - Extract invoice frequency.
+      - Extract invoice submission deadlines.
+      - Extract payment due dates.
+      - Extract net payment periods.
+      - Extract milestone payment dates.
+      - Extract installments.
+      - Extract grace periods.
+      - Extract disputed invoice procedures.
+      - Extract payment commencement conditions.
+      - Extract business-day or calendar-day conventions when stated.
+    review_criteria:
+      - Compare payment schedules across the agreement, statements of work, and schedules.
+      - Check whether dates align with commencement, deliverables, acceptance, and termination.
+      - Distinguish invoice timing from payment due dates.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate unless the contract is expressly nonmonetary and that justification is documented from the contract's scope or subject matter.
+      - Absence of payment-schedule language is not sufficient justification for marking FIN-02 NOT_APPLICABLE when monetary terms may apply.
+    related_rule_ids:
+      - FIN-01
+      - FIN-04
+      - LIF-01
+      - LIF-03
+      - OBL-02
+    finding_conditions:
+      - Flag incompatible payment deadlines.
+      - Flag missing timing requirements where material.
+      - Flag uncertain milestone dependencies.
+      - Flag inconsistent treatment of disputed payments.
+    evidence_requirements:
+      - Cite the original invoice, due-date, installment, grace-period, and dispute-procedure language, including page references.
+      - Include conflicting schedule language from the main agreement and attachments.
+    human_escalation_criteria:
+      - Escalate when competing payment deadlines or milestone dependencies would materially change when payment is due.
+  - rule_id: FIN-03
+    name: Additional financial costs
+    category: financial
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify costs beyond the principal price, including who bears them, what triggers them, and whether the amount or formula is defined.
+    extraction_requirements:
+      - Extract implementation charges.
+      - Extract setup fees.
+      - Extract travel and reimbursable expenses.
+      - Extract taxes.
+      - Extract late fees.
+      - Extract interest.
+      - Extract overage charges.
+      - Extract minimum commitments.
+      - Extract price adjustments.
+      - Extract cancellation charges.
+      - Extract early termination fees.
+      - Extract other contingent financial obligations.
+      - For each cost, identify the responsible party, trigger, amount or formula, currency, frequency, exceptions, approval requirements, and maximum amount where stated.
+    review_criteria:
+      - Check for unclear cost allocation.
+      - Check for duplicate charges.
+      - Check for undefined formulas.
+      - Check for uncapped variable expenses.
+      - Check for conflicting price-adjustment provisions.
+      - Check for unexpected contingent obligations.
+      - Do not apply an interest-rate or fee threshold unless a company policy explicitly supplies one.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate unless the contract is expressly nonmonetary and that justification is documented from the contract's scope or subject matter.
+      - Absence of additional-cost language is not sufficient justification for marking FIN-03 NOT_APPLICABLE when monetary terms may apply.
+    related_rule_ids:
+      - FIN-01
+      - FIN-04
+      - LIF-03
+      - OBL-04
+    finding_conditions:
+      - Flag unclear cost allocation, duplicate charges, undefined formulas, uncapped variable expenses, conflicting price-adjustment provisions, and unexpected contingent obligations.
+      - Do not treat a stated interest rate or fee as a defect solely because it exceeds an unstated commercial threshold.
+    evidence_requirements:
+      - Cite the original language for each additional cost, including responsible party, trigger, amount or formula, and any cap or exception, with page references.
+      - If a company policy supplies an interest-rate or fee threshold, cite that policy requirement separately from the general-rule finding.
+    human_escalation_criteria:
+      - Escalate when a material additional cost has an undefined formula, unclear allocation, or conflicting adjustment mechanism that cannot be resolved from the supplied text.
+  - rule_id: FIN-04
+    name: Financial consistency
+    category: financial
+    mandatory: false
+    requires_evidence: true
+    purpose: Reconcile material quantities, rates, durations, amounts, and stated totals using deterministic arithmetic, without inventing missing inputs.
+    extraction_requirements:
+      - Extract every material quantity, rate, duration, monetary amount, and stated total needed for reconciliation.
+      - Extract the currency, period, cost category, and contractual condition attached to each compared amount.
+      - Extract stated termination-fee formulas, discounts, increases, subtotals, and grand totals when present.
+    review_criteria:
+      - Use a deterministic Decimal-based calculator for arithmetic.
+      - Perform relevant calculations such as monthly fee multiplied by contract duration, unit price multiplied by quantity, installment aggregation, percentage-based discounts, percentage-based increases where the calculation basis is known, recurring versus one-time totals, stated termination fee formulas, and subtotals and grand totals.
+      - Check that the compared amounts represent the same currency, period, cost category, and contractual condition.
+      - Do not combine one-time fees with recurring payments unless the contract explicitly does so.
+      - Example reconciliation that must be followed when those figures appear - a contract states a monthly fee of $12,000, a duration of 24 months, and a recurring total of $300,000. The expected recurring total is $12,000 x 24 = $288,000. The discrepancy is $12,000. An independently described $18,000 implementation fee must remain separate from this comparison.
+      - Report calculation inputs, formula, expected result, stated result, and difference.
+      - If the formula depends on information that is unavailable, classify the calculation as unresolved rather than inventing assumptions.
+      - Distinguish guaranteed amounts from contingent amounts.
+      - Do not assume unknown variables.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate unless the contract is expressly nonmonetary and that justification is documented from the contract's scope or subject matter.
+      - Absence of a stated total is not sufficient justification for marking FIN-04 NOT_APPLICABLE when amounts, rates, or durations can be reconciled.
+    related_rule_ids:
+      - FIN-01
+      - FIN-02
+      - FIN-03
+      - CMP-02
+    finding_conditions:
+      - Flag conflicting amounts.
+      - Flag inconsistencies between unit prices, quantities, durations, and stated totals.
+      - Flag conflicting currencies when amounts are compared as if they were the same currency.
+      - Flag contradictory financial formulas.
+      - Classify a calculation as UNVERIFIED or otherwise unresolved when required inputs are unavailable.
+    evidence_requirements:
+      - Cite the original language for each calculation input and each stated total, including page references.
+      - Record the deterministic calculation inputs, formula, expected result, stated result, and difference with the finding.
+      - Keep one-time fees such as an $18,000 implementation fee separate from a recurring-total comparison unless the contract expressly combines them.
+    human_escalation_criteria:
+      - Escalate when a material financial discrepancy remains after deterministic calculation, or when required formula inputs are unavailable and the missing inputs materially affect the amount owed.
+  - rule_id: LIF-01
+    name: Effective date and duration
+    category: lifecycle
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify when the agreement takes effect, how long it lasts, and whether stated dates and durations can be reconciled.
+    extraction_requirements:
+      - Extract the execution date.
+      - Extract the effective date.
+      - Extract the service commencement date.
+      - Extract the initial contract duration.
+      - Extract the expiration date.
+      - Extract conditional commencement events.
+      - Extract extensions.
+      - Extract retroactive application when stated.
+    review_criteria:
+      - Compare dates and durations across all relevant provisions.
+      - Different dates can be valid when they serve different contractual purposes.
+      - Distinguish execution dates from effective dates and commencement dates.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate even when dates or duration language are missing; missing provisions may themselves be findings.
+      - Missing date language is not sufficient justification for marking LIF-01 NOT_APPLICABLE.
+    related_rule_ids:
+      - GEN-03
+      - LIF-02
+      - LIF-03
+      - FIN-02
+      - CMP-02
+    finding_conditions:
+      - Flag inconsistencies between stated duration and stated end date.
+      - Flag conflicting commencement requirements.
+      - Flag indeterminate effective dates that materially affect obligations.
+      - Do not treat different dates as contradictory when they govern different events.
+    evidence_requirements:
+      - Cite the original execution, effective, commencement, duration, expiration, and extension language, including page references.
+      - Include conflicting date evidence when dates or durations disagree.
+    human_escalation_criteria:
+      - Escalate when an indeterminate or conflicting effective date, commencement condition, or duration materially affects when obligations begin or end.
+  - rule_id: LIF-02
+    name: Renewal
+    category: lifecycle
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify whether and how the agreement renews, including notice, duration, pricing, and conditions, without treating the absence of automatic renewal as a defect.
+    extraction_requirements:
+      - Extract automatic renewal provisions.
+      - Extract manual renewal provisions.
+      - Extract renewal term length.
+      - Extract renewal frequency.
+      - Extract non-renewal notice deadlines.
+      - Extract notice delivery requirements.
+      - Extract changes in pricing during renewal.
+      - Extract conditions preventing renewal.
+    review_criteria:
+      - Compare renewal provisions with termination, payment, notice, and duration provisions.
+      - Do not classify the absence of automatic renewal as a defect.
+      - Distinguish a contract that simply expires from a contract that renews unless notice is given.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate even when renewal language is missing; the absence of renewal language may be recorded, but it is not itself a defect and is not sufficient justification for marking LIF-02 NOT_APPLICABLE when duration or continuation may matter.
+      - A fixed-term agreement with no continuation mechanism may still be applicable so that the reviewer can record that no renewal right is stated.
+    related_rule_ids:
+      - LIF-01
+      - LIF-03
+      - FIN-01
+      - FIN-03
+    finding_conditions:
+      - Flag conflicting renewal mechanisms.
+      - Flag undefined renewal lengths.
+      - Flag incompatible notice deadlines.
+      - Flag unclear renewal pricing.
+      - Do not flag the mere absence of automatic renewal as RISK_IDENTIFIED or MISSING.
+    evidence_requirements:
+      - Cite the original renewal, non-renewal notice, renewal-term, and renewal-pricing language, including page references.
+      - If no renewal language is present, cite the duration or expiration language that supports that observation.
+    human_escalation_criteria:
+      - Escalate when competing renewal mechanisms, notice deadlines, or renewal prices would materially change whether and on what terms the agreement continues.
+  - rule_id: LIF-03
+    name: Termination
+    category: lifecycle
+    mandatory: false
+    requires_evidence: true
+    purpose: Compare every material termination right by party, trigger, notice, cure, fee, and consequence, and distinguish different events from true contradictions.
+    extraction_requirements:
+      - Perform a detailed comparison of every material termination provision.
+      - For each termination right, extract the party entitled to terminate, the party affected, the termination trigger, whether termination is for convenience or cause, breach conditions, materiality requirements, cure period, notice period, notice delivery method, effective termination date, preconditions, termination fee, remaining payment obligations, refund rights, transition obligations, return of property and information, exceptions, cross-references, and order-of-precedence provisions.
+    review_criteria:
+      - Compare termination rights using the same party, trigger, scope, and circumstances.
+      - Do not flag different notice periods as contradictory when they govern different events, such as termination for convenience and termination for material breach.
+      - Investigate whether a general provision and a specific exception can coexist.
+      - Check whether an amendment, schedule, or precedence clause resolves an apparent conflict.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate even when dates or termination language are missing; missing provisions may themselves be findings.
+      - Missing termination language is not sufficient justification for marking LIF-03 NOT_APPLICABLE.
+    related_rule_ids:
+      - LIF-01
+      - LIF-02
+      - LIF-04
+      - OBL-04
+      - FIN-03
+      - CMP-02
+    finding_conditions:
+      - Flag contradictory notice periods for the same event.
+      - Flag conflicting termination rights.
+      - Flag unclear cure requirements.
+      - Flag undefined termination fees.
+      - Flag uncertain effective dates.
+      - Flag incompatible termination procedures.
+      - Flag unclear consequences of termination.
+      - Flag materially asymmetric rights where relevant, without treating asymmetry alone as legal invalidity.
+    evidence_requirements:
+      - Cite the original language of every material competing termination provision, including page references.
+      - Include exceptions, cross-references, and precedence language that may allow the provisions to coexist.
+    human_escalation_criteria:
+      - When escalation is necessary, present a comparison of the competing provisions and explain what each interpretation would mean.
+      - Escalate when termination rights, notice, cure, fees, or consequences remain incompatible after checking exceptions and precedence.
+  - rule_id: LIF-04
+    name: Survival
+    category: lifecycle
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify which obligations continue after expiration or termination, for how long, and whether survival lists agree with the operative clauses.
+    extraction_requirements:
+      - Extract provisions that continue after expiration or termination.
+      - Check relevant continuing obligations involving accrued payments, confidentiality, intellectual property, indemnity, liability, dispute resolution, data handling, return of property, record retention, and transition assistance.
+      - Identify survival duration and termination-dependent exceptions.
+    review_criteria:
+      - Compare explicit survival lists with individual clauses.
+      - Distinguish obligations that accrue before termination from obligations that continue afterward.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Evaluate even when survival language is missing; missing survival language may itself be a finding when material obligations would otherwise become uncertain after the agreement ends.
+      - Missing survival language is not sufficient justification for marking LIF-04 NOT_APPLICABLE.
+    related_rule_ids:
+      - LIF-03
+      - FIN-01
+      - RSK-01
+      - RSK-02
+      - RSK-03
+      - RSK-04
+      - RSK-05
+      - RSK-07
+      - OBL-03
+    finding_conditions:
+      - Flag contradictory survival instructions.
+      - Flag uncertain duration.
+      - Flag uncertainty about whether material obligations continue after the agreement ends.
+    evidence_requirements:
+      - Cite the original survival-list language and the individual clauses that continue or end, including page references.
+      - Include conflicting survival evidence when a list and an operative clause disagree.
+    human_escalation_criteria:
+      - Escalate when it remains unclear whether a material payment, confidentiality, IP, indemnity, liability, data, or dispute obligation continues after the agreement ends.
+  - rule_id: OBL-01
+    name: Party responsibilities
+    category: obligations
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify each material obligation, who must perform it, for whom, when, and under what conditions.
+    extraction_requirements:
+      - Extract each material obligation as responsible party, required action, recipient or beneficiary, trigger, deadline, frequency, dependencies, approval requirements, exceptions, and consequences of nonperformance.
+      - Identify responsibilities assigned to third parties.
+    review_criteria:
+      - Distinguish mandatory commitments, conditional obligations, permissions, and discretionary rights.
+      - Associate each obligation with an identifiable party using GEN-01.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes performance obligations, and document that reason.
+      - Missing obligation language is not sufficient justification for marking OBL-01 NOT_APPLICABLE.
+    related_rule_ids:
+      - GEN-01
+      - OBL-02
+      - OBL-03
+      - OBL-04
+      - CMP-03
+    finding_conditions:
+      - Flag obligations with unidentified owners.
+      - Flag conflicting deadlines.
+      - Flag unclear dependencies.
+      - Flag incompatible responsibilities.
+    evidence_requirements:
+      - Cite the original obligation language, including the responsible party, action, trigger, and deadline when stated, with page references.
+      - Include conflicting responsibility evidence when two clauses assign the same duty differently.
+    human_escalation_criteria:
+      - Escalate when the owner, trigger, or deadline of a material obligation cannot be determined and that uncertainty affects performance or payment.
+  - rule_id: OBL-02
+    name: Deliverables and performance
+    category: obligations
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify what must be delivered or performed, how acceptance and service levels work, and whether those requirements are consistent with scope and payment.
+    extraction_requirements:
+      - Extract deliverables.
+      - Extract specifications.
+      - Extract delivery milestones.
+      - Extract acceptance procedures.
+      - Extract acceptance deadlines.
+      - Extract rejection procedures.
+      - Extract service-level commitments.
+      - Extract performance targets.
+      - Extract measurement methods.
+      - Extract remediation obligations.
+      - Extract service credits.
+    review_criteria:
+      - Compare defined deliverables against payment conditions, scope, acceptance, and breach provisions.
+      - Identify subjective performance language where the agreement provides insufficient guidance for determining compliance.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable when the agreement contemplates goods, services, work product, or measurable performance.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes deliverables and performance obligations, and document that reason.
+      - Missing deliverable language is not sufficient justification for marking OBL-02 NOT_APPLICABLE when the agreement's purpose contemplates performance.
+    related_rule_ids:
+      - GEN-02
+      - FIN-01
+      - FIN-02
+      - OBL-01
+      - OBL-04
+      - CMP-03
+    finding_conditions:
+      - Flag conflicting acceptance criteria.
+      - Flag missing material specifications.
+      - Flag inconsistent service levels.
+      - Flag unclear remediation obligations.
+    evidence_requirements:
+      - Cite the original deliverable, specification, milestone, acceptance, service-level, and remediation language, including page references.
+      - Include conflicting acceptance or service-level evidence when those provisions disagree.
+    human_escalation_criteria:
+      - Escalate when acceptance, service levels, or remediation cannot be applied without choosing among materially different readings.
+  - rule_id: OBL-03
+    name: Restrictions and rights
+    category: obligations
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify use, transfer, exclusivity, audit, and similar restrictions, who benefits from them, and whether a grant of rights is undermined by another restriction.
+    extraction_requirements:
+      - Extract use restrictions.
+      - Extract exclusivity.
+      - Extract geographic restrictions.
+      - Extract transfer and assignment rights.
+      - Extract subcontracting permissions.
+      - Extract approval rights.
+      - Extract audit rights.
+      - Extract access restrictions.
+      - Extract license restrictions.
+      - Extract restrictions on disclosure or distribution.
+      - Extract exceptions to each restriction.
+    review_criteria:
+      - Identify the party benefiting from each restriction and the party subject to it.
+      - Check whether a grant of rights is undermined by another restriction.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes restrictions, grants, assignment, audit, or similar rights, and document that reason.
+      - Missing restriction language is not sufficient justification for marking OBL-03 NOT_APPLICABLE.
+    related_rule_ids:
+      - OBL-01
+      - RSK-03
+      - RSK-04
+      - RSK-07
+      - CMP-02
+    finding_conditions:
+      - Flag conflicting permissions.
+      - Flag undefined approval requirements.
+      - Flag uncertain scope.
+      - Flag incompatible restrictions.
+      - Flag materially consequential unilateral discretion.
+      - Identify asymmetric restrictions without treating asymmetry alone as legal invalidity.
+    evidence_requirements:
+      - Cite the original restriction, permission, exception, and approval language, including page references.
+      - Include the grant of rights and the restriction that may undermine it when both are reviewed.
+    human_escalation_criteria:
+      - Escalate when a material permission and restriction cannot be reconciled, or when undefined approval discretion would materially change a party's rights.
+  - rule_id: OBL-04
+    name: Breach and remedies
+    category: obligations
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify what constitutes breach or default, how notice and cure work, and which remedies are exclusive or cumulative.
+    extraction_requirements:
+      - Extract events constituting breach or default.
+      - Extract materiality requirements.
+      - Extract notification procedures.
+      - Extract cure periods.
+      - Extract suspension rights.
+      - Extract termination rights.
+      - Extract refunds.
+      - Extract service credits.
+      - Extract damages.
+      - Extract liquidated damages.
+      - Extract exclusive or cumulative remedies.
+      - Extract conditions limiting remedies.
+    review_criteria:
+      - Compare these provisions with lifecycle, payment, indemnity, and liability rules.
+      - Distinguish a remedy that is exclusive from a remedy that is cumulative with other rights.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes breach, default, and remedy provisions, and document that reason.
+      - Missing breach or remedy language is not sufficient justification for marking OBL-04 NOT_APPLICABLE.
+    related_rule_ids:
+      - LIF-03
+      - FIN-02
+      - FIN-03
+      - RSK-01
+      - RSK-02
+      - OBL-02
+    finding_conditions:
+      - Flag incompatible cure periods.
+      - Flag contradictory remedies.
+      - Flag uncertainty about exclusive remedies.
+      - Flag inconsistent relationships between breach and termination provisions.
+    evidence_requirements:
+      - Cite the original breach, notice, cure, suspension, remedy, and limitation language, including page references.
+      - Include conflicting cure or remedy evidence when those provisions disagree.
+    human_escalation_criteria:
+      - Escalate when it remains unclear which cure period or remedy applies to the same breach event after checking exceptions and precedence.
+  - rule_id: RSK-01
+    name: Liability
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify how liability is allocated, capped, excluded, and carved out, preserving every material exception.
+    extraction_requirements:
+      - Extract liability allocation for each party.
+      - Extract monetary caps.
+      - Extract aggregate versus per-claim caps.
+      - Extract fees-based cap calculations.
+      - Extract relevant measurement periods.
+      - Extract excluded damages.
+      - Extract consequential damage restrictions.
+      - Extract lost profit exclusions.
+      - Extract uncapped categories.
+      - Extract exceptions and carve-outs.
+      - Extract special limitations.
+      - Extract relationships to exclusive remedies.
+      - Extract relationships to indemnification obligations.
+    review_criteria:
+      - Evaluate the applicability of each cap to the relevant party and claim type.
+      - Follow every material exception.
+      - Example that must be preserved in findings - a $100,000 general cap may have exceptions for fraud, confidentiality violations, or other specifically stated conduct. A finding must preserve these exceptions.
+      - Do not assume an asymmetric liability arrangement automatically violates a general requirement.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Confidentiality-only or short-form agreements may still contain liability terms.
+      - Missing liability language is not sufficient justification for marking RSK-01 NOT_APPLICABLE.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes liability allocation, and document that reason.
+    related_rule_ids:
+      - RSK-02
+      - RSK-04
+      - OBL-04
+      - LIF-04
+      - CMP-02
+    finding_conditions:
+      - Flag conflicting caps.
+      - Flag undefined cap calculations.
+      - Flag uncertain applicability of a cap.
+      - Flag materially uncapped exposure.
+      - Flag inconsistent carve-outs.
+      - Flag contradictions between liability and indemnity provisions.
+      - Preserve cap exceptions and carve-outs in every liability finding.
+    evidence_requirements:
+      - Cite the original cap, exclusion, carve-out, and allocation language, including page references.
+      - Include the exception language whenever a cap is described, so the finding does not overstate the limitation.
+    human_escalation_criteria:
+      - Escalate when cap applicability, a carve-out, or a conflict with indemnity remains unresolved and the uncertainty materially affects exposure.
+  - rule_id: RSK-02
+    name: Indemnification
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify who indemnifies whom, for which claims and losses, under which procedures, and whether caps apply.
+    extraction_requirements:
+      - Extract the indemnifying party.
+      - Extract protected parties.
+      - Extract covered claims.
+      - Extract covered losses and expenses.
+      - Extract third-party versus direct claims.
+      - Extract triggering events.
+      - Extract fault or negligence conditions.
+      - Extract duty to defend.
+      - Extract notice requirements.
+      - Extract defense control.
+      - Extract settlement authority.
+      - Extract cooperation requirements.
+      - Extract exceptions.
+      - Extract applicable liability caps.
+      - Extract survival conditions.
+    review_criteria:
+      - Check the relationship with liability, confidentiality, IP, and insurance provisions where relevant.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Confidentiality-only or short-form agreements may still contain indemnity terms.
+      - Missing indemnity language is not sufficient justification for marking RSK-02 NOT_APPLICABLE.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes indemnification, and document that reason.
+    related_rule_ids:
+      - RSK-01
+      - RSK-03
+      - RSK-04
+      - LIF-04
+      - OBL-04
+    finding_conditions:
+      - Flag uncertain claim coverage.
+      - Flag conflicting indemnification procedures.
+      - Flag undefined defense obligations.
+      - Flag uncertain cap applicability.
+      - Flag materially consequential exposure.
+    evidence_requirements:
+      - Cite the original indemnity, defense, procedure, exception, and cap-relationship language, including page references.
+      - Include conflicting indemnity-procedure evidence when those provisions disagree.
+    human_escalation_criteria:
+      - Escalate when covered claims, defense duties, or cap applicability remain uncertain and the uncertainty materially affects exposure.
+  - rule_id: RSK-03
+    name: Intellectual property
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify ownership, licenses, restrictions, and post-termination IP rights, and whether those provisions are consistent.
+    extraction_requirements:
+      - Extract ownership of pre-existing IP.
+      - Extract ownership of newly created work.
+      - Extract ownership of improvements and derivative works.
+      - Extract ownership transfer conditions.
+      - Extract license recipients.
+      - Extract license scope.
+      - Extract license duration.
+      - Extract territorial limitations.
+      - Extract exclusivity.
+      - Extract transferability.
+      - Extract sublicensing rights.
+      - Extract permitted uses.
+      - Extract restrictions.
+      - Extract third-party IP conditions.
+      - Extract rights surviving termination.
+    review_criteria:
+      - Compare ownership, license, payment, and confidentiality provisions.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable when the agreement involves work product, software, content, data, branding, or other IP. Confidentiality-only or short-form agreements may still contain IP terms.
+      - Missing IP language is not sufficient justification for marking RSK-03 NOT_APPLICABLE when the subject matter involves intellectual property.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes intellectual property, and document that reason.
+    related_rule_ids:
+      - GEN-02
+      - OBL-03
+      - RSK-04
+      - LIF-04
+      - FIN-01
+    finding_conditions:
+      - Flag conflicting ownership claims.
+      - Flag uncertain ownership transfer triggers.
+      - Flag incompatible licenses.
+      - Flag undefined permitted uses.
+      - Flag conflicting post-termination rights.
+    evidence_requirements:
+      - Cite the original ownership, license, restriction, and survival language, including page references.
+      - Include conflicting ownership or license evidence when those provisions disagree.
+    human_escalation_criteria:
+      - Escalate when ownership or license scope remains uncertain and the uncertainty materially affects use, payment, or post-termination rights.
+  - rule_id: RSK-04
+    name: Confidentiality
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify what information is protected, who may use or disclose it, for how long, and how return, destruction, and remedies work.
+    extraction_requirements:
+      - Extract the definition of confidential information.
+      - Extract disclosing and receiving parties.
+      - Extract information exclusions.
+      - Extract permitted uses.
+      - Extract permitted recipients.
+      - Extract compelled disclosure procedures.
+      - Extract protection obligations.
+      - Extract duration.
+      - Extract return or destruction obligations.
+      - Extract record retention exceptions.
+      - Extract survival provisions.
+      - Extract remedies.
+    review_criteria:
+      - Check consistency with data protection, IP, and termination clauses.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Confidentiality-only agreements are applicable by subject matter.
+      - Missing confidentiality language is not sufficient justification for marking RSK-04 NOT_APPLICABLE when confidential information may be exchanged.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes confidentiality, and document that reason.
+    related_rule_ids:
+      - RSK-03
+      - RSK-07
+      - LIF-03
+      - LIF-04
+      - OBL-03
+      - CMP-05
+    finding_conditions:
+      - Flag inconsistent confidentiality durations.
+      - Flag unclear permitted disclosures.
+      - Flag conflicting return requirements.
+      - Flag uncertain survival obligations.
+      - Flag conflicting disclosure permissions.
+    evidence_requirements:
+      - Cite the original confidentiality definition, exclusion, use, duration, return, and remedy language, including page references.
+      - Include conflicting duration or return evidence when those provisions disagree.
+    human_escalation_criteria:
+      - Escalate when permitted disclosure, duration, or survival remains uncertain and the uncertainty materially affects protection of information.
+  - rule_id: RSK-05
+    name: Dispute resolution
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify governing law, forum, and dispute procedures without independently determining enforceability under any jurisdiction's laws.
+    extraction_requirements:
+      - Extract governing law.
+      - Extract jurisdiction.
+      - Extract venue.
+      - Extract negotiation procedures.
+      - Extract mediation.
+      - Extract arbitration.
+      - Extract court proceedings.
+      - Extract procedural prerequisites.
+      - Extract filing or contractual notice deadlines.
+      - Extract fee and cost allocation.
+      - Extract exceptions for particular disputes.
+      - Extract availability of specified remedies.
+    review_criteria:
+      - Distinguish governing law from forum selection.
+      - Compare dispute procedures across all sections and attachments.
+      - Do not independently determine enforceability under a jurisdiction's laws.
+      - Do not assume a specific jurisdiction that the contract does not state.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable. Confidentiality-only or short-form agreements may still contain dispute terms.
+      - Missing dispute language is not sufficient justification for marking RSK-05 NOT_APPLICABLE.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes dispute resolution, and document that reason.
+    related_rule_ids:
+      - LIF-04
+      - CMP-02
+      - CMP-04
+      - RSK-01
+    finding_conditions:
+      - Flag incompatible proceeding requirements.
+      - Flag contradictory venues.
+      - Flag undefined escalation procedures.
+      - Flag uncertainty about which dispute process applies.
+      - Do not treat a chosen forum or governing law as unenforceable based on independent legal research.
+    evidence_requirements:
+      - Cite the original governing-law, forum, venue, arbitration, mediation, and escalation language, including page references.
+      - Keep governing-law citations distinct from forum citations.
+    human_escalation_criteria:
+      - Escalate when competing dispute procedures or venues remain unresolved after checking exceptions and precedence.
+      - Do not escalate solely to obtain an independent enforceability opinion.
+  - rule_id: RSK-06
+    name: Force majeure
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify which events excuse or suspend performance, what notice and mitigation are required, and how prolonged interruption is treated.
+    extraction_requirements:
+      - Extract covered events.
+      - Extract excluded events.
+      - Extract affected parties.
+      - Extract affected obligations.
+      - Extract notification requirements.
+      - Extract mitigation requirements.
+      - Extract suspension rights.
+      - Extract maximum interruption duration when stated.
+      - Extract termination rights.
+      - Extract treatment of payment obligations.
+      - Extract conditions for resuming performance.
+    review_criteria:
+      - Compare these provisions with termination, breach, and payment requirements.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable when the agreement contains ongoing performance obligations that could be interrupted.
+      - Missing force majeure language is not sufficient justification for marking RSK-06 NOT_APPLICABLE.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes interrupted performance, and document that reason.
+    related_rule_ids:
+      - LIF-03
+      - OBL-01
+      - OBL-04
+      - FIN-01
+    finding_conditions:
+      - Flag conflicting notice requirements.
+      - Flag unclear affected obligations.
+      - Flag contradictory treatment of prolonged interruptions.
+      - Flag ambiguity in the scope of relief.
+    evidence_requirements:
+      - Cite the original covered-event, exclusion, notice, mitigation, suspension, payment, and termination language, including page references.
+      - Include conflicting notice or prolonged-interruption evidence when those provisions disagree.
+    human_escalation_criteria:
+      - Escalate when it remains unclear which obligations are excused, whether payment continues, or which termination right applies after a prolonged interruption.
+  - rule_id: RSK-07
+    name: Data protection and security
+    category: legal and commercial risks
+    mandatory: false
+    requires_evidence: true
+    purpose: Identify contractual data-handling and security commitments without inferring regulatory obligations that the contract or supplied policy does not establish.
+    extraction_requirements:
+      - Extract data categories.
+      - Extract parties handling data.
+      - Extract permitted data uses.
+      - Extract processing instructions.
+      - Extract confidentiality obligations.
+      - Extract defined security measures.
+      - Extract incident notification requirements.
+      - Extract incident response responsibilities.
+      - Extract subprocessor or subcontractor conditions.
+      - Extract auditing obligations.
+      - Extract data retention.
+      - Extract return or deletion requirements.
+      - Extract referenced data protection agreements.
+      - Extract referenced security schedules.
+      - Extract applicable standards expressly referenced by the contract.
+    review_criteria:
+      - Check relationships with confidentiality, IP, subcontracting, liability, and termination provisions.
+      - Do not infer specific regulatory obligations without an established basis in the contract or supplied policy.
+      - Do not infer regulatory compliance solely from contractual language.
+    applicability_criteria:
+      - Determine applicability from the contract's nature and contents.
+      - Default to applicable when the agreement involves personal data, customer data, systems access, or security commitments.
+      - Missing data-protection language is not sufficient justification for marking RSK-07 NOT_APPLICABLE when the subject matter involves data handling.
+      - Mark NOT_APPLICABLE only when the contract's scope or subject matter clearly excludes data handling and security, and document that reason.
+    related_rule_ids:
+      - RSK-04
+      - RSK-03
+      - OBL-03
+      - RSK-01
+      - LIF-04
+      - CMP-04
+    finding_conditions:
+      - Flag missing referenced agreements.
+      - Flag incompatible incident deadlines.
+      - Flag unclear data-use permissions.
+      - Flag contradictory retention or deletion requirements.
+    evidence_requirements:
+      - Cite the original data-use, security, incident, retention, deletion, and referenced-schedule language, including page references.
+      - If a regulatory standard is discussed, cite the contract or supplied policy language that establishes that basis.
+    human_escalation_criteria:
+      - Escalate when data-use permissions, incident deadlines, or retention and deletion duties remain uncertain and the uncertainty materially affects handling of data.
+  - rule_id: CMP-01
+    name: Missing provisions
+    category: completeness
+    mandatory: true
+    requires_evidence: true
+    purpose: Identify information that is relevant to this specific contract and absent from the reviewable document, without requiring every possible clause in every contract.
+    extraction_requirements:
+      - Determine which contractual provisions are potentially relevant based on the agreement type, scope, obligations, and risks.
+      - Investigate missing or incomplete party information, scope information, payment details, material dates, defined obligations, relevant termination provisions, referenced schedules, material risk allocation provisions, and contractually required supporting information.
+    review_criteria:
+      - Explain why the missing information matters in this specific contract.
+      - Do not require every possible clause in every contract.
+      - Distinguish absence from the supplied document, incomplete extraction, and genuine uncertainty.
+      - Do not make definitive absence claims when relevant pages are unavailable.
+    applicability_criteria:
+      - Always applicable.
+      - CMP-01 must never be marked NOT_APPLICABLE.
+      - Missing language is the subject of this rule, not a reason to skip it.
+    related_rule_ids:
+      - GEN-01
+      - GEN-02
+      - GEN-03
+      - FIN-01
+      - LIF-01
+      - LIF-03
+      - CMP-04
+    finding_conditions:
+      - Identify provisions relevant to the contract type that are absent.
+      - Identify missing referenced schedules and exhibits.
+      - Identify missing information needed to understand obligations.
+      - Distinguish an absent provision from an unreadable or unavailable provision.
+      - Use MISSING only for relevant information absent from the reviewable document.
+      - Use UNVERIFIED when relevant pages are unavailable or extraction is incomplete.
+    evidence_requirements:
+      - Cite the original language that makes the missing item relevant, including page references.
+      - Identify unavailable or unreadable pages when those pages prevent a definitive absence claim.
+    human_escalation_criteria:
+      - Escalate when relevant pages are unavailable and the missing information would materially affect obligations, payment, ownership, or liability.
+  - rule_id: CMP-02
+    name: Contradictions
+    category: completeness
+    mandatory: true
+    requires_evidence: true
+    purpose: Identify true contradictions across the complete contract after checking whether the provisions can reasonably coexist.
+    extraction_requirements:
+      - Compare material provisions across the complete contract.
+      - Investigate conflicting amounts, conflicting dates, incompatible notice periods, conflicting obligations, incompatible ownership rights, contradictory definitions, conflicting liability caps, inconsistent termination provisions, and incompatible permissions and restrictions.
+    review_criteria:
+      - A contradiction must involve overlapping circumstances and incompatible requirements.
+      - Before concluding, complete this coexistence check - 1. Identify the affected parties. 2. Identify the triggering event. 3. Compare scope and conditions. 4. Inspect applicable definitions. 5. Inspect exceptions. 6. Inspect cross-references. 7. Inspect amendments. 8. Inspect precedence language. 9. Determine whether the provisions can reasonably coexist.
+      - Investigate precedence clauses, exceptions, and amendments before declaring a contradiction unresolved.
+    applicability_criteria:
+      - Always applicable.
+      - CMP-02 must never be marked NOT_APPLICABLE.
+    related_rule_ids:
+      - FIN-04
+      - LIF-01
+      - LIF-03
+      - OBL-03
+      - RSK-01
+      - CMP-04
+      - CMP-05
+    finding_conditions:
+      - Flag conflicting obligations, financial terms, dates, definitions, rights, and restrictions only after the coexistence check shows overlapping circumstances and incompatible requirements.
+      - Do not flag different notice periods as contradictory when they govern different events.
+      - Provide evidence from every material conflicting provision.
+    evidence_requirements:
+      - Cite original source language and page references from every material conflicting provision.
+      - Include exceptions, amendments, definitions, and precedence language considered during the coexistence check.
+    human_escalation_criteria:
+      - Escalate when competing provisions remain incompatible after the nine-step coexistence check and the conflict materially affects rights, obligations, payment, or liability.
+      - Present both provisions and explain what each reading would require.
+  - rule_id: CMP-03
+    name: Ambiguity
+    category: completeness
+    mandatory: true
+    requires_evidence: true
+    purpose: Identify language that supports multiple plausible interpretations with materially different practical consequences, and distinguish ambiguity from risk and from unverified claims.
+    extraction_requirements:
+      - Identify provisions that support multiple plausible interpretations with materially different practical consequences.
+      - Investigate unclear responsible parties, uncertain triggering events, undefined calculation bases, uncertain contractual dates, unclear exception scope, uncertain precedence, undefined discretion, and language that materially obscures rights or obligations.
+    review_criteria:
+      - For each ambiguity, identify the relevant source language, applicable rule, affected parties, competing interpretations, evidence supporting each interpretation, practical consequences of each interpretation, additional information needed, and a specific question for the human reviewer.
+      - A clearly unfavorable term is a risk finding.
+      - A claim lacking adequate evidence is an unverified finding.
+      - A provision supporting materially different plausible interpretations is an ambiguity finding.
+      - Do not manufacture alternative interpretations merely because language is broad.
+      - Identify undefined standards such as reasonable or material only when their application is consequential and unclear.
+    applicability_criteria:
+      - Always applicable.
+      - CMP-03 must never be marked NOT_APPLICABLE.
+    related_rule_ids:
+      - OBL-01
+      - OBL-02
+      - FIN-01
+      - LIF-03
+      - CMP-02
+      - CMP-05
+    finding_conditions:
+      - Use AMBIGUOUS only for unresolved competing interpretations with materially different practical consequences.
+      - Use RISK_IDENTIFIED for a clearly unfavorable term that is not ambiguous.
+      - Use UNVERIFIED for a claim lacking adequate evidence.
+      - Escalate unresolved ambiguity.
+    evidence_requirements:
+      - Cite the original source language and page references that support each competing interpretation.
+      - Include related and conflicting evidence for each interpretation.
+    human_escalation_criteria:
+      - Escalate unresolved ambiguity with a specific question for the human reviewer.
+      - Describe plausible interpretations and the practical implications of each interpretation.
+  - rule_id: CMP-04
+    name: Cross-references
+    category: completeness
+    mandatory: true
+    requires_evidence: true
+    purpose: Verify that consequential internal and external references can be followed, accounting for repeated section numbers and unsupplied external material.
+    extraction_requirements:
+      - Identify consequential references to sections, subsections, articles, schedules, exhibits, appendices, statements of work, amendments, external policies, and other agreements.
+    review_criteria:
+      - Check whether the referenced material exists within the supplied document.
+      - Determine whether the reference points to the expected subject matter.
+      - Account for recurring section numbers within different attachments.
+      - Preserve context when section numbering repeats across exhibits.
+      - When a document refers to external information that the user has not supplied, describe the reference as unavailable for review.
+    applicability_criteria:
+      - Always applicable.
+      - CMP-04 must never be marked NOT_APPLICABLE.
+    related_rule_ids:
+      - GEN-02
+      - CMP-01
+      - CMP-02
+      - CMP-05
+      - RSK-07
+    finding_conditions:
+      - Flag broken references, incorrect references, unavailable attachments, and circular dependencies that affect interpretation.
+      - Identify referenced external documents that were not supplied as unavailable for review, not as silently ignored.
+      - Do not treat a repeated section number in a different attachment as a broken reference without checking attachment context.
+    evidence_requirements:
+      - Cite the original referring language and, when present, the referenced heading or attachment label, including page references.
+      - If the referenced material is external and unsupplied, cite the reference and state that the material is unavailable for review.
+    human_escalation_criteria:
+      - Escalate when a broken, circular, or unavailable reference materially affects interpretation of obligations, payment, ownership, or liability.
+  - rule_id: CMP-05
+    name: Definitions
+    category: completeness
+    mandatory: true
+    requires_evidence: true
+    purpose: Extract consequential defined terms and flag only uncertainty or inconsistency that affects interpretation of obligations, pricing, scope, termination, liability, or ownership.
+    extraction_requirements:
+      - Extract consequential defined terms.
+      - Check terms defined more than once, conflicting definitions, undefined capitalized terms with material significance, circular definitions, inconsistent use of defined terms, definitions that introduce exceptions, definitions that alter pricing or scope, definitions affecting termination, liability or ownership, and terms defined in unavailable attachments.
+    review_criteria:
+      - Follow definitions when analyzing affected provisions.
+      - Flag only consequential uncertainty or inconsistency.
+      - Do not flag every undefined ordinary word or immaterial capitalization difference.
+    applicability_criteria:
+      - Always applicable.
+      - CMP-05 must never be marked NOT_APPLICABLE.
+    related_rule_ids:
+      - GEN-01
+      - GEN-02
+      - FIN-01
+      - RSK-01
+      - RSK-04
+      - CMP-02
+      - CMP-03
+      - CMP-04
+    finding_conditions:
+      - Flag conflicting definitions, circular definitions, and inconsistent use of defined terms when the inconsistency is consequential.
+      - Flag undefined capitalized terms only when they have material significance.
+      - Flag definitions that alter obligations, exceptions, or financial exposure when that effect is unclear or inconsistent.
+    evidence_requirements:
+      - Cite the original definition language and the operative use of the defined term, including page references.
+      - Include conflicting definition evidence when a term is defined more than once.
+    human_escalation_criteria:
+      - Escalate when a consequential definition conflict or undefined material term would change obligations, pricing, scope, termination, liability, or ownership.

@@ -12,19 +12,15 @@ from typing import Any, Iterable, Mapping
 
 from contract_analysis.core.config import ExecutionLimits
 from contract_analysis.core.models import (
-    AnalysisPlan,
-    AnalysisTask,
-    ClauseChunk,
     ContractReport,
     DecisionType,
     Document,
-    ExecutionBudget,
+    ExecutionMetrics,
     Finding,
     FindingRecord,
     HumanDecision,
     HumanReviewItem,
     IssueType,
-    ReviewRule,
     RiskAggregation,
     ValidationIssue,
     VerificationResult,
@@ -35,60 +31,6 @@ _ID_LIST_LIMIT = 200
 
 def _ids(values: Iterable[str]) -> list[str]:
     return sorted(dict.fromkeys(v for v in values if v))[:_ID_LIST_LIMIT]
-
-
-def classification_summary(plan: AnalysisPlan) -> dict[str, Any]:
-    c = plan.classification
-    return {
-        "primary_type": c.primary_type.value,
-        "secondary_types": [t.value for t in c.secondary_types],
-        "confidence": c.confidence.value,
-        "classification_evidence_count": len(c.evidence),
-    }
-
-
-def rule_applicability_summary(plan: AnalysisPlan, rules: list[ReviewRule]) -> dict[str, Any]:
-    assigned = {a.rule_id: a for a in plan.rule_assignments}
-    applicable = _ids(rid for rid, a in assigned.items() if a.applicable)
-    excluded = _ids(rid for rid, a in assigned.items() if not a.applicable)
-    unassessed = _ids(r.rule_id for r in rules if r.rule_id not in assigned)
-    return {
-        "applicable_rule_ids": applicable,
-        "excluded_rule_ids": excluded,
-        "unassessed_rule_ids": unassessed,
-        "applicable_rule_count": len(applicable),
-        "excluded_rule_count": len(excluded),
-        "unassessed_rule_count": len(unassessed),
-    }
-
-
-def clause_tagging_summary(plan: AnalysisPlan, chunks: list[ClauseChunk]) -> dict[str, Any]:
-    tagged = {t.chunk_id for t in plan.chunk_tags if t.rule_ids or t.agent_roles}
-    role_counts: Counter[str] = Counter()
-    for tag in plan.chunk_tags:
-        role_counts.update(r.value for r in tag.agent_roles)
-    unassigned = [c.chunk_id for c in chunks if c.chunk_id not in tagged]
-    return {
-        "chunk_count": len(chunks),
-        "tag_count": len(plan.chunk_tags),
-        "tagged_clause_count": len(tagged),
-        "unassigned_clause_count": len(unassigned),
-        "unassigned_chunk_ids": _ids(unassigned),
-        "tags_by_agent_role": dict(sorted(role_counts.items())),
-    }
-
-
-def task_generation_summary(tasks: list[AnalysisTask]) -> dict[str, Any]:
-    role_counts = Counter(t.agent_role.value for t in tasks)
-    return {
-        "task_count": len(tasks),
-        "task_ids": [t.task_id for t in tasks],
-        "specialist_assignments": {t.task_id: t.agent_role.value for t in tasks},
-        "tasks_by_agent_role": dict(sorted(role_counts.items())),
-        "rule_ids_by_task": {t.task_id: list(t.rule_ids) for t in tasks},
-        "initial_chunk_count_by_task": {t.task_id: len(t.initial_chunk_ids) for t in tasks},
-        "tasks_with_prior_findings": [t.task_id for t in tasks if t.previous_finding_ids],
-    }
 
 
 def issues_summary(issues: Iterable[ValidationIssue]) -> dict[str, Any]:
@@ -176,46 +118,16 @@ def verification_summary(results: list[VerificationResult]) -> dict[str, Any]:
     }
 
 
-def budget_summary(budget: ExecutionBudget, limits: ExecutionLimits) -> dict[str, Any]:
-    used_tokens = budget.input_tokens + budget.output_tokens + budget.reserved_tokens
+def metrics_summary(metrics: ExecutionMetrics, limits: ExecutionLimits) -> dict[str, Any]:
+    """Observability counters only. Application execution quotas are not applied."""
     return {
-        "planning_rounds": budget.planning_rounds,
-        "replanning_rounds": budget.replanning_rounds,
-        "verification_rounds": budget.verification_rounds,
-        "llm_calls": budget.llm_calls,
-        "input_tokens": budget.input_tokens,
-        "output_tokens": budget.output_tokens,
-        "reserved_tokens": budget.reserved_tokens,
-        "total_retrieval_calls": budget.total_retrieval_calls,
-        "retrieval_calls_by_task": dict(budget.retrieval_calls_by_task),
-        "active_processing_seconds": round(budget.active_processing_seconds, 3),
-        "consecutive_no_progress_rounds": budget.consecutive_no_progress_rounds,
-        "termination_reason": budget.termination_reason,
-        "remaining": {
-            "planning_rounds": max(0, limits.initial_planning_rounds - budget.planning_rounds),
-            "replanning_rounds": max(0, limits.max_replanning_rounds - budget.replanning_rounds),
-            "verification_rounds": max(
-                0, limits.max_verification_rounds - budget.verification_rounds
-            ),
-            "llm_calls": max(0, limits.max_llm_calls - budget.llm_calls),
-            "tokens": max(0, limits.max_total_tokens - used_tokens),
-            "retrieval_calls": max(
-                0, limits.max_total_retrieval_calls - budget.total_retrieval_calls
-            ),
-            "active_seconds": round(
-                max(0.0, limits.max_active_processing_seconds - budget.active_processing_seconds),
-                3,
-            ),
-        },
-        "limits": {
-            "max_llm_calls": limits.max_llm_calls,
-            "max_total_tokens": limits.max_total_tokens,
-            "max_total_retrieval_calls": limits.max_total_retrieval_calls,
-            "max_retrieval_calls_per_task": limits.max_retrieval_calls_per_task,
-            "max_concurrent_llm_requests": limits.max_concurrent_llm_requests,
-            "max_active_processing_seconds": limits.max_active_processing_seconds,
-            "max_consecutive_no_progress_rounds": limits.max_consecutive_no_progress_rounds,
-        },
+        "llm_calls": metrics.llm_calls,
+        "input_tokens": metrics.input_tokens,
+        "output_tokens": metrics.output_tokens,
+        "tool_calls": metrics.tool_calls,
+        "active_seconds": round(metrics.active_seconds, 3),
+        "provider_error": metrics.provider_error,
+        "langgraph_recursion_limit": limits.langgraph_recursion_limit,
     }
 
 
@@ -290,16 +202,6 @@ def document_summary(document: Document) -> dict[str, Any]:
     }
 
 
-def chunking_summary(chunks: list[ClauseChunk]) -> dict[str, Any]:
-    return {
-        "chunk_count": len(chunks),
-        "section_count": len({c.section_id for c in chunks}),
-        "multi_page_chunk_count": sum(1 for c in chunks if len(c.page_numbers) > 1),
-        "cross_reference_count": sum(len(c.cross_references) for c in chunks),
-        "chunks_with_parent_section": sum(1 for c in chunks if c.parent_section_id),
-    }
-
-
 def coverage_summary(metrics: Any, issues: list[ValidationIssue]) -> dict[str, Any]:
     """Rule/clause coverage from ``validation.coverage.compute_coverage_metrics``.
 
@@ -361,5 +263,5 @@ def report_summary(report: ContractReport) -> dict[str, Any]:
         "human_decision_count": len(report.human_decisions),
         "rule_coverage_entry_count": len(report.rule_coverage),
         "extraction_warning_count": len(report.extraction_warnings),
-        "termination_reason": report.execution_metrics.termination_reason,
+        "provider_error": report.execution_metrics.provider_error,
     }

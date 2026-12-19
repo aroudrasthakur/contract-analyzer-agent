@@ -1,4 +1,4 @@
-"""Deterministic agent tools."""
+"""Deterministic calculator and review tools."""
 
 from contract_analysis.tools.calculator import (
     REGISTERED_CALCULATOR_OPERATIONS,
@@ -8,15 +8,31 @@ from contract_analysis.tools.calculator import (
     CalculatorResult,
     DayAdjustmentConvention,
 )
-from contract_analysis.tools.langchain_tools import CalculatorToolInput, build_calculator_tool
+from contract_analysis.tools.executor import ReviewToolExecutor, ToolExecutor
+from contract_analysis.tools.review import (
+    REVIEW_CALCULATOR_OPERATIONS,
+    REVIEW_TOOL_NAMES,
+    TOOL_CALCULATE,
+    TOOL_FIND_EXACT_TEXT,
+    TOOL_LOOKUP_PAGE,
+    ReviewToolsImpl,
+    review_tool_schemas,
+)
 
 __all__ = [
     "REGISTERED_CALCULATOR_OPERATIONS",
+    "REVIEW_CALCULATOR_OPERATIONS",
+    "REVIEW_TOOL_NAMES",
     "BusinessCalendar",
     "Calculator",
     "CalculatorError",
     "CalculatorResult",
-    "CalculatorToolInput",
     "DayAdjustmentConvention",
-    "build_calculator_tool",
+    "ReviewToolExecutor",
+    "ReviewToolsImpl",
+    "TOOL_CALCULATE",
+    "TOOL_FIND_EXACT_TEXT",
+    "TOOL_LOOKUP_PAGE",
+    "ToolExecutor",
+    "review_tool_schemas",
 ]

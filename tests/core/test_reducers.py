@@ -1,12 +1,7 @@
 from __future__ import annotations
 
-from contract_analysis.core.models import ExecutionBudget, FindingStatus, Severity
-from contract_analysis.core.reducers import (
-    append_unique,
-    merge_budget,
-    merge_findings,
-    union_sorted,
-)
+from contract_analysis.core.models import FindingStatus, Severity
+from contract_analysis.core.reducers import append_unique, merge_findings
 from tests.core.conftest import make_finding
 
 
@@ -41,17 +36,5 @@ def test_merge_findings_disjoint_ids_commute() -> None:
     assert set(right) == {"f1", "f2"}
 
 
-def test_merge_budget_commutative() -> None:
-    a = ExecutionBudget(llm_calls=3, total_retrieval_calls=5, retrieval_calls_by_task={"t1": 2})
-    b = ExecutionBudget(llm_calls=7, total_retrieval_calls=4, retrieval_calls_by_task={"t1": 4, "t2": 1})
-    ab = merge_budget(a, b)
-    ba = merge_budget(b, a)
-    assert ab == ba
-    assert ab.llm_calls == 7
-    assert ab.retrieval_calls_by_task["t1"] == 4
-    assert ab.retrieval_calls_by_task["t2"] == 1
-
-
-def test_union_sorted_and_append_unique() -> None:
-    assert union_sorted(["b"], ["a", "b"]) == ["a", "b"]
+def test_append_unique() -> None:
     assert append_unique(["a"], ["b", "a"]) == ["a", "b"]

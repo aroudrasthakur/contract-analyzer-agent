@@ -17,31 +17,14 @@ _EVENT_TYPES = frozenset(
         "node_started",
         "node_completed",
         "node_failed",
-        "plan_generated",
-        "planning_llm_failed",
-        "plan_validation_failed",
-        "task_dispatched",
-        "task_started",
-        "task_completed",
-        "task_failed",
         "llm_invoked",
         "llm_completed",
         "llm_failed",
-        "embedding_requested",
-        "embedding_completed",
-        "retrieval_requested",
-        "retrieval_completed",
-        "retrieval_cache_hit",
         "calculator_invoked",
         "finding_created",
         "finding_revised",
         "citation_validation_failed",
         "coverage_validation_failed",
-        "verification_completed",
-        "replanning_requested",
-        "budget_warning",
-        "budget_exhausted",
-        "no_progress_detected",
         "human_review_requested",
         "human_review_resumed",
         "report_generated",
@@ -49,20 +32,30 @@ _EVENT_TYPES = frozenset(
         "guardrail_blocked",
         "trace_event",
         "observability_degraded",
+        "tool_invoked",
+        "tool_completed",
+        "tool_failed",
+        "page_lookup",
+        "exact_text_lookup",
+        "calculator_completed",
+        "validation_started",
+        "validation_completed",
+        "citation_validation_completed",
+        "coverage_validation_completed",
+        "structured_output_validated",
+        "review_agent_invoked",
+        "finding_reassessed",
+        "metrics_checkpointed",
+        "graph_recursion_exceeded",
     }
 )
 
-_ERROR_EVENTS = frozenset({"node_failed", "task_failed", "llm_failed"})
+_ERROR_EVENTS = frozenset({"node_failed", "llm_failed", "tool_failed"})
 _WARNING_EVENTS = frozenset(
     {
-        "budget_warning",
-        "budget_exhausted",
-        "no_progress_detected",
         "guardrail_blocked",
-        "plan_validation_failed",
         "coverage_validation_failed",
         "citation_validation_failed",
-        "planning_llm_failed",
         "observability_degraded",
     }
 )
@@ -116,7 +109,12 @@ class JsonlEventLogger:
         self._analysis_id = analysis_id
         self._thread_id = thread_id
         self._lock = Lock()
+        self._correlation: dict[str, Any] = {}
         self._path.parent.mkdir(parents=True, exist_ok=True)
+
+    def set_correlation(self, correlation: dict[str, Any] | None) -> None:
+        """Attach analysis-level identifiers to subsequent events."""
+        self._correlation = dict(correlation or {})
 
     @property
     def path(self) -> Path:
@@ -139,32 +137,48 @@ class JsonlEventLogger:
         severity: str | None = None,
         finding_id: str | None = None,
         review_id: str | None = None,
+        operation: str | None = None,
+        total_tokens: int | None = None,
+        cached_input_tokens: int | None = None,
+        reasoning_tokens: int | None = None,
     ) -> None:
         if event_type not in _EVENT_TYPES:
             raise ValueError(f"unsupported event type: {event_type}")
         resolved_severity = severity if severity in SEVERITIES else default_severity(
             event_type, status
         )
-        correlation = current_correlation()
+        span_correlation = current_correlation()
+        stored = self._correlation
         payload: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "severity": resolved_severity,
             "analysis_id": self._analysis_id,
             "thread_id": self._thread_id,
-            "trace_id": correlation.get("trace_id"),
-            "run_id": correlation.get("run_id"),
+            "trace_id": span_correlation.get("trace_id"),
+            "run_id": span_correlation.get("run_id"),
             "event_type": event_type,
             "component": component,
             "agent_role": agent_role,
             "task_id": task_id,
             "finding_id": finding_id,
             "review_id": review_id,
-            "iteration": iteration,
+            "iteration": iteration if iteration is not None else stored.get("agent_iteration"),
             "duration_ms": duration_ms,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "cached_input_tokens": cached_input_tokens,
+            "reasoning_tokens": reasoning_tokens,
             "status": status,
             "error_category": error_category,
+            "operation": operation or stored.get("current_operation"),
+            "document_hash": stored.get("document_hash"),
+            "architecture_version": stored.get("architecture_version"),
+            "git_commit": stored.get("git_commit"),
+            "model": stored.get("model"),
+            "rulebook_version": stored.get("rulebook_version"),
+            "policy_version": stored.get("policy_version"),
+            "execution_status": stored.get("execution_status") or status,
         }
         if metadata:
             payload["metadata"] = metadata

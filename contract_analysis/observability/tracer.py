@@ -3,13 +3,12 @@
 Instrumentation strategy (single source of spans):
 
 * Every span is created explicitly by this tracer (graph nodes, gateways,
-  retrieval, calculator). LangChain/LangGraph automatic tracing is disabled
+  tools, calculator). LangChain/LangGraph automatic tracing is disabled
   with ``langsmith.tracing_context(enabled=False)`` around graph execution and
   model calls, so no run is ever duplicated and nothing can bypass the
   sanitizing client.
-* The active span is held in a ``ContextVar``. asyncio tasks and LangGraph
-  ``Send`` workers copy the context at creation, so concurrent specialists each
-  see their own span while sharing the analysis root.
+* The active span is held in a ``ContextVar``. asyncio tasks copy the context
+  at creation, so nested graph work shares the analysis root.
 * When tracing is disabled or unavailable, spans still receive local ids (used
   for JSONL correlation) but nothing is exported.
 * Every exporter interaction is guarded: tracing failures are counted and
@@ -427,7 +426,10 @@ class AnalysisTracer:
                 yield root
         except BaseException as exc:
             if not self._finished:
-                self.finish(status="error", error=categorize_error(exc))
+                if is_graph_interrupt(exc):
+                    self.finish(status="interrupted_for_human_review", final=False)
+                else:
+                    self.finish(status="error", error=categorize_error(exc))
             raise
         else:
             if not self._finished:
@@ -491,7 +493,7 @@ class AnalysisTracer:
 
     # ------------------------------------------------------------------- notes
     def note(self, key: str, value: Any) -> None:
-        """In-process hand-off between nodes (e.g. why the next planning round runs)."""
+        """In-process hand-off between nodes (e.g. why the next review round runs)."""
         with self._lock:
             self._notes[key] = value
 
@@ -526,6 +528,9 @@ class AnalysisTracer:
         ctx["analysis_id"] = analysis_id
         ctx["thread_id"] = thread_id
         ctx["trace_content_mode"] = self.settings.content_mode
+        ctx["tracing_status"] = self.status
+        if self.stats.snapshot().get("export_errors"):
+            ctx["tracing_failure"] = "langsmith_export_failed"
         if root is not None:
             ctx.setdefault("root_trace_id", root.trace_id)
             ctx.setdefault("root_run_id", root.span_id)

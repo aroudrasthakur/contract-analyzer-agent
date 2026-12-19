@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contract_analysis.core.state import initial_execution_budget
+from contract_analysis.core.models import ExecutionMetrics
 from contract_analysis.observability.metrics import (
     METRIC_KEYS,
     compute_deterministic_metrics,
@@ -10,6 +10,7 @@ from contract_analysis.observability.metrics import (
     flatten_metric_values,
     rate,
 )
+from contract_analysis.observability.snapshot import ExecutionMetricsSnapshot, persist_snapshot
 from contract_analysis.observability.stats import TraceStats
 
 
@@ -26,7 +27,6 @@ def test_empty_state_metrics_are_null_not_zero() -> None:
     assert metrics["rule_coverage_rate"]["value"] is None
     assert metrics["citation_validity_rate"]["value"] is None
     assert metrics["semantic_verification_rate"]["value"] is None
-    assert metrics["retrieval_cache_hit_rate"]["value"] is None
     assert metrics["estimated_cost_usd"] is None
     items = feedback_items(metrics)
     assert all(item["score"] is not None or item["value"] is not None for item in items)
@@ -34,10 +34,13 @@ def test_empty_state_metrics_are_null_not_zero() -> None:
 
 
 def test_feedback_omits_oversized_numeric_scores() -> None:
+    snapshot = ExecutionMetricsSnapshot(
+        input_tokens=150_000,
+        output_tokens=50_668,
+        total_tokens=200_668,
+    )
     metrics = compute_deterministic_metrics(
-        {"execution_budget": initial_execution_budget().model_copy(
-            update={"input_tokens": 150_000, "output_tokens": 50_668}
-        )}
+        {"observability_context": persist_snapshot({}, snapshot)}
     )
     items = {item["key"]: item for item in feedback_items(metrics)}
     token_item = items["total_tokens"]
@@ -45,22 +48,50 @@ def test_feedback_omits_oversized_numeric_scores() -> None:
     assert token_item["value"] == {"count": 200_668}
 
 
-def test_budget_derived_values() -> None:
-    budget = initial_execution_budget().model_copy(
-        update={
-            "input_tokens": 100,
-            "output_tokens": 40,
-            "replanning_rounds": 2,
-            "termination_reason": "llm_call_limit",
+def test_execution_metrics_derived_values() -> None:
+    snapshot = ExecutionMetricsSnapshot(
+        input_tokens=100,
+        output_tokens=40,
+        total_tokens=140,
+        reassessment_calls=2,
+    )
+    metrics = compute_deterministic_metrics(
+        {
+            "observability_context": persist_snapshot({}, snapshot),
+            "execution_metrics": ExecutionMetrics(input_tokens=100, output_tokens=40),
         }
     )
-    metrics = compute_deterministic_metrics({"execution_budget": budget})
     assert metrics["total_tokens"] == 140
-    assert metrics["replanning_round_count"] == 2
-    assert metrics["guardrail_termination_status"] == "llm_call_limit"
+    assert metrics["reassessment_round_count"] == 2
+    assert metrics["guardrail_termination_status"] == "none"
     flat = flatten_metric_values(metrics)
     assert flat["metric.total_tokens"] == 140
     assert flat["metric.rule_coverage_rate"] is None
+
+
+def test_review_metrics_read_checkpoint_snapshot() -> None:
+    from contract_analysis.observability.metrics import compute_review_metrics
+
+    snapshot = ExecutionMetricsSnapshot(
+        llm_requests=2,
+        input_tokens=20,
+        output_tokens=8,
+        total_tokens=28,
+        review_agent_iterations=2,
+        recursion_limit=50,
+    )
+    metrics = compute_review_metrics(
+        {
+            "analysis_id": "rev",
+            "architecture_version": "2",
+            "observability_context": persist_snapshot({}, snapshot),
+            "recursion_limit": 50,
+        }
+    )
+    assert metrics["metric_schema_version"] == "2"
+    assert metrics["llm_requests"] == 2
+    assert metrics["total_tokens"] == 28
+    assert metrics["review_agent_iterations"] == 2
 
 
 def test_unknown_model_makes_cost_unknown() -> None:

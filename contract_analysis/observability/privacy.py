@@ -99,6 +99,20 @@ CONTENT_KEYS = frozenset(
         "filename",
         "pdf_path",
         "path",
+        "page_text",
+        "contract_text",
+        "full_contract_text",
+        "tool_response",
+        "tool_result",
+        "tool_results",
+        "graph_state",
+        "evidence",
+        "related_evidence",
+        "conflicting_evidence",
+        "findings",
+        "messages_payload",
+        "raw_response",
+        "completion_text",
     }
 )
 

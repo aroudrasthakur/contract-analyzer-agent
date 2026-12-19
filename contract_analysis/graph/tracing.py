@@ -6,26 +6,16 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 
-from contract_analysis.core.models import SpecialistRole
+from contract_analysis.core.models import AnalysisRunStatus
+from contract_analysis.observability.instrument import ReviewInstrumentation
 from contract_analysis.observability.metrics import METRIC_SCHEMA_VERSION
-from contract_analysis.observability.tracer import AnalysisTracer
+from contract_analysis.observability.tracer import AnalysisTracer, disable_langchain_autotracing
 
-INGESTION_PHASE = "ingestion"
-SPECIALIST_PHASE = "specialists"
 HUMAN_REVIEW_PHASE = "human_review"
-REPLAN_TRIGGER_NOTE = "replan_trigger"
-
-ROLE_SPAN_NAMES: dict[SpecialistRole, str] = {
-    SpecialistRole.FINANCIAL: "Financial Agent",
-    SpecialistRole.OBLIGATIONS: "Obligations Agent",
-    SpecialistRole.LEGAL_RISK: "Legal Risk Agent",
-    SpecialistRole.LIFECYCLE: "Lifecycle Agent",
-    SpecialistRole.COMPLETENESS: "Completeness Agent",
-}
 
 _DISABLED = AnalysisTracer.disabled()
 APP_NAME = "contract-analysis"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 
 def tracer_from_config(config: RunnableConfig) -> AnalysisTracer:
@@ -33,6 +23,17 @@ def tracer_from_config(config: RunnableConfig) -> AnalysisTracer:
     runtime = getattr(adapter, "runtime", None)
     tracer = getattr(runtime, "tracer", None)
     return tracer if isinstance(tracer, AnalysisTracer) else _DISABLED
+
+
+def instrumentation_from_config(config: RunnableConfig) -> ReviewInstrumentation | None:
+    configurable = config.get("configurable") or {}
+    instrument = configurable.get("instrumentation")
+    if isinstance(instrument, ReviewInstrumentation):
+        return instrument
+    adapter = configurable.get("runtime_adapter")
+    runtime = getattr(adapter, "runtime", None)
+    instrument = getattr(runtime, "instrumentation", None)
+    return instrument if isinstance(instrument, ReviewInstrumentation) else None
 
 
 def iteration_tags(iteration: int | None) -> list[str]:
@@ -61,7 +62,6 @@ def root_metadata(
         "interactive": interactive,
         "trace_content_mode": tracer.settings.content_mode,
         "model": settings.contract_analysis_model,
-        "embedding_model": settings.contract_analysis_embedding_model,
     }
     if runtime.document_id and runtime.document_id != "pending":
         metadata["document_id"] = runtime.document_id
@@ -78,7 +78,36 @@ def final_status(result: Any) -> str:
         return "no_result"
     if result.get("__interrupt__"):
         return "interrupted_for_human_review"
+    run_status = result.get("run_status")
+    if run_status == AnalysisRunStatus.AWAITING_HUMAN:
+        return "interrupted_for_human_review"
+    if run_status == AnalysisRunStatus.INCOMPLETE:
+        return "incomplete"
+    if run_status == AnalysisRunStatus.FAILED:
+        return "failed"
     report = result.get("final_report")
     if report is None:
         return "no_report"
     return str(report.overall_analysis_status.value).lower()
+
+
+def review_root_inputs(*, analysis_id: str, filename: str | None = None) -> dict[str, Any]:
+    """Metadata-only root inputs. Never include contract text."""
+    payload: dict[str, Any] = {"analysis_id": analysis_id}
+    if filename:
+        payload["filename"] = filename
+    return payload
+
+
+__all__ = [
+    "APP_NAME",
+    "APP_VERSION",
+    "HUMAN_REVIEW_PHASE",
+    "disable_langchain_autotracing",
+    "final_status",
+    "instrumentation_from_config",
+    "iteration_tags",
+    "review_root_inputs",
+    "root_metadata",
+    "tracer_from_config",
+]

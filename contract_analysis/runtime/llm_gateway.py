@@ -1,484 +1,407 @@
-"""Instrumented async LLM gateway."""
+"""Direct OpenAI SDK invocation for the single review agent."""
 
 from __future__ import annotations
 
-import asyncio
+import contextlib
+import json
 import time
-import uuid
-from typing import Any, TypeVar
+from datetime import datetime, timezone
+from typing import Any
 
-from langchain_core.messages import BaseMessage
-from langchain_core.runnables import RunnableConfig
-from langchain_openai import ChatOpenAI
-from openai import APIConnectionError, APITimeoutError, AuthenticationError, RateLimitError
-from pydantic import BaseModel
+from openai import AsyncOpenAI, AuthenticationError
 
 from contract_analysis.core.config import Settings
-from contract_analysis.observability.cost import COST_SOURCE, estimate_cost_usd
-from contract_analysis.observability.errors import categorize_error, is_structured_output_failure
-from contract_analysis.observability.tracer import (
-    Span,
-    activate,
-    current_span,
-    disable_langchain_autotracing,
-)
-from contract_analysis.observability.usage import ProviderUsage, UsageCaptureHandler, usage_from_message
-from contract_analysis.runtime.active_time import ActiveTimeTracker
-from contract_analysis.runtime.budget import BudgetManager
-from contract_analysis.runtime.errors import (
-    ActiveTimeExhaustedError,
-    LLMConfigurationError,
-)
+from contract_analysis.core.models import ConversationMessage, ReviewTurn, ToolCall
+from contract_analysis.observability.cost import COST_SOURCE, estimate_cost_usd, price_assumptions
+from contract_analysis.observability.errors import categorize_error
+from contract_analysis.observability.snapshot import MetricsCollector
+from contract_analysis.observability.tracer import Span
+from contract_analysis.observability.usage import ProviderUsage, usage_from_openai
+from contract_analysis.runtime.errors import LLMConfigurationError
 from contract_analysis.runtime.events import JsonlEventLogger
 from contract_analysis.runtime.token_estimate import estimate_tokens_from_messages
 
-TSchema = TypeVar("TSchema", bound=BaseModel)
 
-_TRANSIENT_ERRORS = (APIConnectionError, APITimeoutError, RateLimitError, asyncio.TimeoutError)
-_MAX_OUTPUT_RESERVE = 4096
-_REQUEST_KINDS = frozenset({"initial", "retry", "repair"})
+def conversation_to_openai_messages(messages: list[ConversationMessage]) -> list[dict[str, Any]]:
+    """Convert checkpointed conversation turns into OpenAI chat messages."""
+    converted: list[dict[str, Any]] = []
+    for message in messages:
+        item: dict[str, Any] = {"role": message.role, "content": message.content}
+        if message.role == "tool" and message.tool_call_id:
+            item["tool_call_id"] = message.tool_call_id
+        if message.tool_calls:
+            item["tool_calls"] = [
+                {
+                    "id": call.tool_call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, default=str),
+                    },
+                }
+                for call in message.tool_calls
+            ]
+        converted.append(item)
+    return converted
 
 
-def _usage_tokens(response: Any) -> tuple[int | None, int | None]:
-    meta = getattr(response, "response_metadata", None) or {}
-    usage = meta.get("token_usage") or meta.get("usage") or {}
-    if not usage and hasattr(response, "usage_metadata") and response.usage_metadata:
-        usage_meta = response.usage_metadata
-        return (
-            getattr(usage_meta, "input_tokens", None),
-            getattr(usage_meta, "output_tokens", None),
+def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {"_unparsed": True}
+        return parsed if isinstance(parsed, dict) else {"value": parsed}
+    return {}
+
+
+def review_turn_from_completion(completion: Any) -> tuple[ReviewTurn, str]:
+    """Map one OpenAI chat completion onto a ReviewTurn.
+
+    Tool calls take priority. Structured findings are parsed only when the
+    assistant content is JSON matching ``ReviewTurn`` fields other than the
+    transport message. Parse failures leave findings empty and report the
+    structured-output outcome separately.
+    """
+    choice = (getattr(completion, "choices", None) or [None])[0]
+    message = getattr(choice, "message", None) if choice is not None else None
+    content = getattr(message, "content", None) or ""
+    raw_calls = getattr(message, "tool_calls", None) or []
+    tool_calls: list[ToolCall] = []
+    for call in raw_calls:
+        function = getattr(call, "function", None)
+        name = getattr(function, "name", None) or getattr(call, "name", "") or ""
+        arguments = getattr(function, "arguments", None)
+        if arguments is None:
+            arguments = getattr(call, "arguments", {})
+        tool_calls.append(
+            ToolCall(
+                tool_call_id=str(getattr(call, "id", "") or ""),
+                name=str(name),
+                arguments=_parse_tool_arguments(arguments),
+            )
         )
-    return usage.get("prompt_tokens"), usage.get("completion_tokens")
+    assistant = ConversationMessage(role="assistant", content=content or "", tool_calls=tool_calls)
+    if tool_calls:
+        return ReviewTurn(message=assistant, tool_calls=tool_calls), "tool_calls"
+    if not (content or "").strip():
+        return ReviewTurn(message=assistant), "empty"
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return ReviewTurn(message=assistant), "unstructured"
+    if not isinstance(payload, dict):
+        return ReviewTurn(message=assistant), "unstructured"
+    try:
+        parsed = ReviewTurn.model_validate(
+            {
+                "message": assistant.model_dump(mode="json"),
+                "tool_calls": payload.get("tool_calls") or [],
+                "findings": payload.get("findings") or [],
+                "classification": payload.get("classification"),
+                "rule_applicability": payload.get("rule_applicability") or [],
+                "rule_outcomes": payload.get("rule_outcomes") or [],
+            }
+        )
+        return parsed, "parsed"
+    except Exception:  # noqa: BLE001 - schema failure is reported, not raised here
+        return ReviewTurn(message=assistant), "schema_failed"
 
 
-class LLMGateway:
-    """Single instrumented path for chat and structured LLM calls."""
+class OpenAIReviewModel:
+    """Direct OpenAI SDK invocation for the single review agent. Metrics only; no budgets."""
 
     def __init__(
         self,
         settings: Settings,
         *,
-        budget: BudgetManager,
-        active_time: ActiveTimeTracker,
-        logger: JsonlEventLogger,
+        logger: JsonlEventLogger | None = None,
+        instrumentation: Any | None = None,
+        collector: MetricsCollector | None = None,
+        client: Any | None = None,
+        model: str | None = None,
     ) -> None:
         self._settings = settings
-        self._budget = budget
-        self._active_time = active_time
         self._logger = logger
-        limits = settings.execution_limits
-        self._client = ChatOpenAI(
-            model=settings.contract_analysis_model,
-            api_key=settings.openai_api_key.get_secret_value(),
-            temperature=0,
-            max_retries=0,
-            timeout=limits.llm_request_timeout_seconds,
+        self._instrumentation = instrumentation
+        self._collector = collector or (
+            instrumentation.collector if instrumentation is not None else MetricsCollector()
         )
-        self._operation_timeout_cap = limits.operation_timeout_cap_seconds
+        configured = (model or settings.contract_analysis_model).strip()
+        if not configured:
+            raise LLMConfigurationError("CONTRACT_ANALYSIS_MODEL must not be empty")
+        self._model = configured
+        timeout = settings.execution_limits.llm_request_timeout_seconds
+        self._client = client or AsyncOpenAI(
+            api_key=settings.openai_api_key.get_secret_value(),
+            max_retries=0,
+            timeout=timeout,
+        )
 
     @property
-    def recursion_limit(self) -> int:
-        return self._settings.execution_limits.langgraph_recursion_limit
+    def model(self) -> str:
+        return self._model
 
-    async def invoke_chat(
+    @property
+    def collector(self) -> MetricsCollector:
+        return self._collector
+
+    async def complete(
         self,
-        messages: list[BaseMessage],
+        messages: list[ConversationMessage],
         *,
-        task_id: str | None,
-        agent_role: str | None,
-        tools: list | None = None,
+        model: str,
+        tools: list[dict[str, object]] | None = None,
+        purpose: str = "review_agent",
         iteration: int | None = None,
-        max_output_tokens: int = _MAX_OUTPUT_RESERVE,
         request_kind: str = "initial",
-    ) -> Any:
-        model = self._client.bind_tools(tools) if tools else self._client
-        return await self._invoke(
-            model,
-            messages,
-            task_id=task_id,
-            agent_role=agent_role,
-            iteration=iteration,
-            max_output_tokens=max_output_tokens,
-            mode="chat",
-            request_kind=request_kind,
-            tool_count=len(tools or []),
-        )
-
-    async def invoke_structured(
-        self,
-        messages: list[BaseMessage],
-        schema: type[TSchema],
-        *,
-        task_id: str | None,
-        agent_role: str | None,
-        iteration: int | None = None,
-        max_output_tokens: int = _MAX_OUTPUT_RESERVE,
-        request_kind: str = "initial",
-    ) -> TSchema:
-        model = self._client.with_structured_output(schema)
-        return await self._invoke(
-            model,
-            messages,
-            task_id=task_id,
-            agent_role=agent_role,
-            iteration=iteration,
-            max_output_tokens=max_output_tokens,
-            mode="structured",
-            request_kind=request_kind,
-            schema_name=getattr(schema, "__name__", None),
-        )
-
-    async def _invoke(
-        self,
-        model: Any,
-        messages: list[BaseMessage],
-        *,
-        task_id: str | None,
-        agent_role: str | None,
-        iteration: int | None,
-        max_output_tokens: int,
-        mode: str,
-        request_kind: str = "initial",
-        tool_count: int = 0,
-        schema_name: str | None = None,
-    ) -> Any:
-        estimated_input = estimate_tokens_from_messages(messages)
-        max_retries = 2
-        attempt = 0
-        last_error: Exception | None = None
-        parent = current_span()
-        if parent is not None:
-            agent_role = agent_role or parent.metadata.get("agent_role")
-            if iteration is None and isinstance(parent.metadata.get("iteration"), int):
-                iteration = parent.metadata["iteration"]
-        base_kind = request_kind if request_kind in _REQUEST_KINDS else "initial"
-
-        while attempt <= max_retries:
-            reservation_id = uuid.uuid4().hex
-            started = time.perf_counter()
-            llm_span = self._start_llm_span(
-                parent,
-                messages,
-                mode=mode,
-                request_kind=base_kind if attempt == 0 else "retry",
-                attempt=attempt,
-                task_id=task_id,
-                agent_role=agent_role,
-                iteration=iteration,
-                estimated_input=estimated_input,
-                max_output_tokens=max_output_tokens,
-                tool_count=tool_count,
-                schema_name=schema_name,
+    ) -> ReviewTurn:
+        requested = (model or "").strip() or self._model
+        if requested != self._model:
+            raise LLMConfigurationError(
+                "model invocation must use the configured CONTRACT_ANALYSIS_MODEL"
             )
-            usage_capture = UsageCaptureHandler()
-            concurrent = 0
+        completion = await self.invoke(
+            messages,
+            tools=tools,
+            purpose=purpose,
+            iteration=iteration,
+            request_kind=request_kind,
+        )
+        turn, outcome = review_turn_from_completion(completion)
+        instrumentation = self._instrumentation
+        if instrumentation is not None:
+            with instrumentation.structured_output_validation(iteration=iteration) as span:
+                instrumentation.record_structured_output_outcome(
+                    span,
+                    outcome=outcome,
+                    error_category="structured_output_validation" if outcome == "schema_failed" else None,
+                )
+        return turn
+
+    async def invoke(
+        self,
+        messages: list[ConversationMessage],
+        *,
+        tools: list[dict[str, object]] | None = None,
+        purpose: str = "review_agent",
+        iteration: int | None = None,
+        request_kind: str = "initial",
+    ) -> Any:
+        openai_messages = conversation_to_openai_messages(messages)
+        estimated_input = estimate_tokens_from_messages(messages)
+        started_wall = datetime.now(timezone.utc)
+        started = time.perf_counter()
+        instrumentation = self._instrumentation
+        span_inputs: dict[str, Any] = {
+            "message_count": len(messages),
+            "tool_count": len(tools or []),
+        }
+        tracer = getattr(instrumentation, "tracer", None) if instrumentation is not None else None
+        if tracer is not None and getattr(tracer, "content_mode", False):
+            span_inputs["messages"] = openai_messages
+        span_cm = (
+            instrumentation.model_call(
+                purpose=purpose,
+                model=self._model,
+                iteration=iteration,
+                attempt=1,
+                request_kind=request_kind,
+                inputs=span_inputs,
+            )
+            if instrumentation is not None
+            else _null_span()
+        )
+        if self._logger is not None:
             self._logger.emit(
                 "llm_invoked",
-                component="llm_gateway",
-                agent_role=agent_role,
-                task_id=task_id,
+                component="openai_review_model",
                 iteration=iteration,
-                metadata={"mode": mode, "attempt": attempt + 1},
+                operation="model_call",
+                metadata={
+                    "purpose": purpose,
+                    "model": self._model,
+                    "request_kind": request_kind,
+                    "message_count": len(messages),
+                    "tool_count": len(tools or []),
+                    "estimated_input_tokens": estimated_input,
+                    "started_at": started_wall.isoformat(),
+                },
             )
-            try:
-                timeout = self._active_time.operation_timeout_seconds(
-                    cap=self._operation_timeout_cap
-                )
-                if timeout <= 0.0:
-                    raise ActiveTimeExhaustedError("no active processing time remaining")
-
-                async with self._budget.reserve_llm_call(
-                    reservation_id=reservation_id,
-                    estimated_input_tokens=estimated_input,
-                    max_output_tokens=max_output_tokens,
-                ):
-                    concurrent = self._budget.in_flight_llm_count()
-                    config = RunnableConfig(
-                        run_name=f"contract_analysis_{mode}",
-                        tags=["contract_analysis", mode],
-                        callbacks=[usage_capture],
-                    )
-                    with activate(llm_span), disable_langchain_autotracing():
-                        response = await asyncio.wait_for(
-                            model.ainvoke(messages, config=config),
-                            timeout=timeout,
-                        )
-                input_tokens, output_tokens = _usage_tokens(response)
-                self._budget.reconcile_llm_call(
-                    reservation_id,
-                    actual_input_tokens=input_tokens,
-                    actual_output_tokens=output_tokens,
-                )
-                duration_ms = (time.perf_counter() - started) * 1000
-                self._logger.emit(
-                    "llm_completed",
-                    component="llm_gateway",
-                    agent_role=agent_role,
-                    task_id=task_id,
-                    iteration=iteration,
-                    duration_ms=duration_ms,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    status="success",
-                    metadata={"mode": mode, "attempt": attempt + 1},
-                )
-                self._end_llm_span(
-                    llm_span,
-                    response=response,
-                    capture=usage_capture.usage,
-                    duration_ms=duration_ms,
-                    attempt=attempt,
-                    concurrent=concurrent,
-                    budget_input=input_tokens,
-                    budget_output=output_tokens,
-                )
-                return response
-            except AuthenticationError as exc:
-                self._budget.reconcile_llm_call(
-                    reservation_id,
-                    actual_input_tokens=None,
-                    actual_output_tokens=None,
-                )
-                self._logger.emit(
-                    "llm_failed",
-                    component="llm_gateway",
-                    agent_role=agent_role,
-                    task_id=task_id,
-                    iteration=iteration,
-                    status="failed",
-                    error_category="authentication",
-                    metadata={"mode": mode},
-                )
-                self._fail_llm_span(
-                    llm_span, exc, started=started, attempt=attempt, concurrent=concurrent,
-                    capture=usage_capture.usage, retryable=False,
-                )
-                raise LLMConfigurationError(str(exc)) from exc
-            except _TRANSIENT_ERRORS as exc:
-                self._budget.reconcile_llm_call(
-                    reservation_id,
-                    actual_input_tokens=None,
-                    actual_output_tokens=None,
-                )
-                last_error = exc
-                duration_ms = (time.perf_counter() - started) * 1000
-                self._logger.emit(
-                    "llm_failed",
-                    component="llm_gateway",
-                    agent_role=agent_role,
-                    task_id=task_id,
-                    iteration=iteration,
-                    duration_ms=duration_ms,
-                    status="retryable",
-                    error_category=exc.__class__.__name__,
-                    metadata={"mode": mode, "attempt": attempt + 1},
-                )
-                self._fail_llm_span(
-                    llm_span, exc, started=started, attempt=attempt, concurrent=concurrent,
-                    capture=usage_capture.usage, retryable=attempt < max_retries,
-                )
-                attempt += 1
-                if attempt > max_retries:
-                    break
-                await asyncio.sleep(0.5 * (2 ** (attempt - 1)))
-            except Exception as exc:
-                self._budget.reconcile_llm_call(
-                    reservation_id,
-                    actual_input_tokens=None,
-                    actual_output_tokens=None,
-                )
-                self._logger.emit(
-                    "llm_failed",
-                    component="llm_gateway",
-                    agent_role=agent_role,
-                    task_id=task_id,
-                    iteration=iteration,
-                    status="failed",
-                    error_category=exc.__class__.__name__,
-                    metadata={"mode": mode, "attempt": attempt + 1},
-                )
-                self._fail_llm_span(
-                    llm_span, exc, started=started, attempt=attempt, concurrent=concurrent,
-                    capture=usage_capture.usage, retryable=False,
-                )
-                raise
-
-        assert last_error is not None
-        raise last_error
-
-    # ----------------------------------------------------------- tracing hooks
-    def _start_llm_span(
-        self,
-        parent: Span | None,
-        messages: list[BaseMessage],
-        *,
-        mode: str,
-        request_kind: str,
-        attempt: int,
-        task_id: str | None,
-        agent_role: str | None,
-        iteration: int | None,
-        estimated_input: int,
-        max_output_tokens: int,
-        tool_count: int,
-        schema_name: str | None,
-    ) -> Span | None:
-        if parent is None:
-            return None
-        model_name = self._settings.contract_analysis_model
-        roles: dict[str, int] = {}
-        for message in messages:
-            roles[message.type] = roles.get(message.type, 0) + 1
-        inputs: dict[str, Any] = {
-            "message_count": len(messages),
-            "message_roles": roles,
-            "tool_count": tool_count,
-        }
-        if parent.tracer.content_mode:
-            inputs["messages"] = [
-                {"role": m.type, "content": m.content} for m in messages
-            ]
-        return parent.child(
-            "Structured Output Generation" if mode == "structured" else "LLM Call",
-            run_type="llm",
-            inputs=inputs,
-            metadata={
-                "ls_provider": "openai",
-                "ls_model_name": model_name,
-                "model": model_name,
-                "agent_role": agent_role,
-                "task_id": task_id,
-                "iteration": iteration,
-                "llm_mode": mode,
-                "request_kind": request_kind,
-                "attempt": attempt + 1,
-                "retry_count": attempt,
-                "structured_schema": schema_name,
-                "estimated_input_tokens": estimated_input,
-                "max_output_tokens": max_output_tokens,
-            },
-            tags=["llm", mode, request_kind],
-        )
-
-    def _end_llm_span(
-        self,
-        span: Span | None,
-        *,
-        response: Any,
-        capture: ProviderUsage,
-        duration_ms: float,
-        attempt: int,
-        concurrent: int,
-        budget_input: int | None,
-        budget_output: int | None,
-    ) -> None:
-        if span is None:
-            return
         try:
-            usage = capture if capture.available else usage_from_message(response)
-            model_name = usage.model_name or self._settings.contract_analysis_model
-            cost = estimate_cost_usd(
-                model_name,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
+            with span_cm as span:
+                kwargs: dict[str, Any] = {
+                    "model": self._model,
+                    "messages": openai_messages,
+                    "temperature": 0,
+                }
+                if tools:
+                    kwargs["tools"] = tools
+                completion = await self._client.chat.completions.create(**kwargs)
+                ended_wall = datetime.now(timezone.utc)
+                duration = time.perf_counter() - started
+                usage = usage_from_openai(
+                    getattr(completion, "usage", None),
+                    model_name=getattr(completion, "model", None) or self._model,
+                    finish_reason=_finish_reason(completion),
+                )
+                tool_call_count = _tool_call_count(completion)
+                cost = estimate_cost_usd(
+                    usage.model_name or self._model,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cached_input_tokens=usage.cached_input_tokens,
+                )
+                self._collector.record_llm(
+                    success=True,
+                    retry=request_kind == "retry",
+                    duration_seconds=duration,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    total_tokens=usage.total_tokens,
+                    cached_input_tokens=usage.cached_input_tokens,
+                    reasoning_tokens=usage.reasoning_tokens,
+                    cost_usd=cost,
+                    model=usage.model_name or self._model,
+                    assumptions=price_assumptions(usage.model_name or self._model),
+                    correction=purpose in {"correction", "structured_repair"},
+                    reassessment=purpose == "reassessment",
+                )
+                if span is not None:
+                    self._finish_model_span(
+                        span,
+                        usage=usage,
+                        duration_ms=duration * 1000,
+                        started_wall=started_wall,
+                        ended_wall=ended_wall,
+                        tool_call_count=tool_call_count,
+                        cost=cost,
+                        purpose=purpose,
+                        request_kind=request_kind,
+                        outcome="success",
+                    )
+                if self._logger is not None:
+                    self._logger.emit(
+                        "llm_completed",
+                        component="openai_review_model",
+                        iteration=iteration,
+                        duration_ms=duration * 1000,
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens,
+                        total_tokens=usage.total_tokens,
+                        cached_input_tokens=usage.cached_input_tokens,
+                        reasoning_tokens=usage.reasoning_tokens,
+                        status="success",
+                        operation="model_call",
+                        metadata={
+                            "purpose": purpose,
+                            "model": self._model,
+                            "tool_call_count": tool_call_count,
+                            "ended_at": ended_wall.isoformat(),
+                            "usage_source": "provider" if usage.available else "unavailable",
+                        },
+                    )
+                return completion
+        except Exception as exc:
+            duration = time.perf_counter() - started
+            category = categorize_error(exc)
+            self._collector.record_llm(
+                success=False,
+                retry=request_kind == "retry",
+                duration_seconds=duration,
+                input_tokens=None,
+                output_tokens=None,
+                total_tokens=None,
+                cached_input_tokens=None,
+                reasoning_tokens=None,
+                cost_usd=None,
+                model=self._model,
+                assumptions=price_assumptions(self._model),
             )
-            outputs: dict[str, Any] = {
-                "outcome": "success",
-                "tool_call_count": len(getattr(response, "tool_calls", None) or []),
-                "finish_reason": usage.finish_reason,
-            }
-            if span.tracer.content_mode:
-                outputs["response"] = _response_content(response)
+            self._collector.record_provider_error(category)
+            if self._logger is not None:
+                self._logger.emit(
+                    "llm_failed",
+                    component="openai_review_model",
+                    iteration=iteration,
+                    duration_ms=duration * 1000,
+                    status="failed",
+                    error_category=category,
+                    operation="model_call",
+                    metadata={"purpose": purpose, "model": self._model},
+                )
+            if isinstance(exc, AuthenticationError):
+                raise LLMConfigurationError("OpenAI authentication failed") from exc
+            raise
+
+    def _finish_model_span(
+        self,
+        span: Span,
+        *,
+        usage: ProviderUsage,
+        duration_ms: float,
+        started_wall: datetime,
+        ended_wall: datetime,
+        tool_call_count: int,
+        cost: float | None,
+        purpose: str,
+        request_kind: str,
+        outcome: str,
+    ) -> None:
+        try:
             span.add_metadata(
                 {
                     "latency_ms": round(duration_ms, 3),
-                    "time_to_first_token_ms": None,
-                    "ttft_available": False,
+                    "started_at": started_wall.isoformat(),
+                    "ended_at": ended_wall.isoformat(),
                     "provider_model": usage.model_name,
                     "usage_source": "provider" if usage.available else "unavailable",
-                    "budget_charged_input_tokens": budget_input,
-                    "budget_charged_output_tokens": budget_output,
-                    "concurrent_llm_requests": concurrent,
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "total_tokens": usage.total_tokens,
+                    "cached_input_tokens": usage.cached_input_tokens,
+                    "reasoning_tokens": usage.reasoning_tokens,
+                    "tool_call_count": tool_call_count,
+                    "response_status": outcome,
+                    "request_purpose": purpose,
+                    "request_kind": request_kind,
                     "estimated_cost_usd": cost,
                     "cost_source": COST_SOURCE if cost is not None else None,
-                    "structured_output_validation_failed": False,
+                    "price_assumptions": price_assumptions(usage.model_name or self._model),
+                    "ttft_available": False,
                 }
             )
             span.set_usage(usage.as_usage_metadata())
-            span.tracer.stats.record_llm(
-                retry=attempt > 0,
-                failed=False,
-                structured_failure=False,
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
-                cost_usd=cost,
-                concurrent=concurrent,
-            )
-            span.end(outputs=outputs)
-        except Exception:  # noqa: BLE001 - tracing must not affect the response
-            span.tracer.stats.record_internal_error()
-
-    def _fail_llm_span(
-        self,
-        span: Span | None,
-        exc: BaseException,
-        *,
-        started: float,
-        attempt: int,
-        concurrent: int,
-        capture: ProviderUsage,
-        retryable: bool,
-    ) -> None:
-        if span is None:
-            return
-        try:
-            structured_failure = is_structured_output_failure(exc)
-            category = categorize_error(exc)
-            cost = estimate_cost_usd(
-                capture.model_name or self._settings.contract_analysis_model,
-                input_tokens=capture.input_tokens,
-                output_tokens=capture.output_tokens,
-            )
-            span.add_metadata(
+            span.set_outputs(
                 {
-                    "latency_ms": round((time.perf_counter() - started) * 1000, 3),
-                    "time_to_first_token_ms": None,
-                    "ttft_available": False,
-                    "usage_source": "provider" if capture.available else "unavailable",
-                    "concurrent_llm_requests": concurrent,
-                    "structured_output_validation_failed": structured_failure,
-                    "will_retry": retryable,
-                    "estimated_cost_usd": cost,
-                    "cost_source": COST_SOURCE if cost is not None else None,
+                    "outcome": outcome,
+                    "tool_call_count": tool_call_count,
+                    "finish_reason": usage.finish_reason,
                 }
-            )
-            span.set_usage(capture.as_usage_metadata())
-            span.tracer.stats.record_llm(
-                retry=attempt > 0,
-                failed=not capture.available,
-                structured_failure=structured_failure,
-                input_tokens=capture.input_tokens,
-                output_tokens=capture.output_tokens,
-                cost_usd=cost,
-                concurrent=concurrent,
-            )
-            span.end(
-                outputs={"outcome": "retryable_error" if retryable else "failed"},
-                error=category,
             )
         except Exception:  # noqa: BLE001
             span.tracer.stats.record_internal_error()
 
 
-def _response_content(response: Any) -> Any:
-    if isinstance(response, BaseModel):
-        return response.model_dump(mode="json")
-    content = getattr(response, "content", None)
-    tool_calls = getattr(response, "tool_calls", None) or []
-    return {
-        "content": content,
-        "tool_calls": [
-            {"name": c.get("name"), "args": c.get("args")} if isinstance(c, dict) else str(c)
-            for c in tool_calls
-        ],
-    }
+def _finish_reason(completion: Any) -> str | None:
+    choices = getattr(completion, "choices", None) or []
+    if not choices:
+        return None
+    return getattr(choices[0], "finish_reason", None)
+
+
+def _tool_call_count(completion: Any) -> int:
+    choices = getattr(completion, "choices", None) or []
+    if not choices:
+        return 0
+    message = getattr(choices[0], "message", None)
+    return len(getattr(message, "tool_calls", None) or [])
+
+
+@contextlib.contextmanager
+def _null_span() -> Any:
+    yield None

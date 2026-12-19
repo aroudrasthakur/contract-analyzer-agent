@@ -11,17 +11,17 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from contract_analysis.core.models import (
-    CriterionEvaluationStatus,
-    DecisionType,
-    IssueType,
-    TaskOutcome,
-    Verdict,
-)
+from contract_analysis.core.models import DecisionType
+from contract_analysis.observability.snapshot import snapshot_from_context
 from contract_analysis.observability.stats import TraceStats
+from contract_analysis.validation.metrics import (
+    citation_validation_metrics,
+    review_coverage_metrics,
+    semantic_review_counts,
+)
 
-METRIC_SCHEMA_VERSION = "1"
-SUBSTANTIVE_MIN_CHARS = 20
+METRIC_SCHEMA_VERSION = "2"
+REVIEW_METRIC_SCHEMA_VERSION = "2"
 
 RATE_KEYS = (
     "rule_coverage_rate",
@@ -29,12 +29,11 @@ RATE_KEYS = (
     "criterion_evaluation_coverage_rate",
     "citation_validity_rate",
     "semantic_verification_rate",
-    "retrieval_cache_hit_rate",
 )
 VALUE_KEYS = (
     "unresolved_finding_count",
     "human_escalation_count",
-    "replanning_round_count",
+    "reassessment_round_count",
     "total_tokens",
     "estimated_cost_usd",
     "active_execution_seconds",
@@ -58,86 +57,6 @@ def _get(state: Mapping[str, Any], key: str, default: Any = None) -> Any:
     return default if value is None else value
 
 
-def _applicable_rule_ids(state: Mapping[str, Any]) -> list[str]:
-    rule_ids = {r.rule_id for r in _get(state, "review_rules", [])}
-    assignments = _get(state, "rule_assignments", {})
-    return sorted(
-        rid for rid, a in assignments.items() if a.applicable and (not rule_ids or rid in rule_ids)
-    )
-
-
-def _current_findings(state: Mapping[str, Any]) -> list[Any]:
-    return [record.current for record in _get(state, "findings", {}).values()]
-
-
-def _clause_review(state: Mapping[str, Any]) -> dict[str, Any]:
-    chunks = _get(state, "clause_chunks", [])
-    substantive = [c.chunk_id for c in chunks if len(c.text.strip()) >= SUBSTANTIVE_MIN_CHARS]
-    if not chunks:
-        return rate(None, None)
-    reviewed: set[str] = set()
-    for finding in _current_findings(state):
-        reviewed.update(finding.related_chunk_ids)
-        reviewed.update(finding.reviewed_chunk_ids)
-        reviewed.update(ev.chunk_id for ev in finding.evidence)
-    plan = _get(state, "plan")
-    outcomes = _get(state, "task_outcomes", {})
-    if plan is not None:
-        for task in plan.tasks:
-            if outcomes.get(task.task_id) == TaskOutcome.SUCCESS.value:
-                reviewed.update(task.initial_chunk_ids)
-                reviewed.update(task.reviewed_chunk_ids)
-    return rate(sum(1 for cid in substantive if cid in reviewed), len(substantive))
-
-
-def _criterion_coverage(state: Mapping[str, Any], applicable: list[str]) -> dict[str, Any]:
-    rules = {r.rule_id: r for r in _get(state, "review_rules", [])}
-    expected = {
-        (rid, idx) for rid in applicable if rid in rules for idx in range(len(rules[rid].criteria))
-    }
-    if not rules:
-        return rate(None, None)
-    assessed: set[tuple[str, int]] = set()
-    for finding in _current_findings(state):
-        for assessment in finding.criterion_assessments:
-            key = (assessment.rule_id, assessment.criterion_index)
-            if key in expected and assessment.evaluation_status != CriterionEvaluationStatus.UNKNOWN:
-                assessed.add(key)
-    return rate(len(assessed), len(expected))
-
-
-def _citation_validity(state: Mapping[str, Any]) -> dict[str, Any]:
-    findings = _current_findings(state)
-    if not findings:
-        return rate(None, None)
-    total = sum(len(f.evidence) for f in findings)
-    current_ids = {f.finding_id for f in findings}
-    invalid = sum(
-        1
-        for issue in _get(state, "validation_issues", {}).values()
-        if issue.issue_type == IssueType.INVALID_CITATION and issue.finding_id in current_ids
-    )
-    invalid = min(invalid, total)
-    return rate(total - invalid, total)
-
-
-def _semantic_verification(state: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, int]]:
-    findings = _current_findings(state)
-    results = _get(state, "verification_results", {})
-    breakdown = {verdict.value: 0 for verdict in Verdict}
-    breakdown["NOT_VERIFIED"] = 0
-    for finding in findings:
-        result = results.get(finding.finding_id)
-        if result is None:
-            breakdown["NOT_VERIFIED"] += 1
-        else:
-            breakdown[result.verdict.value] += 1
-    if not findings:
-        return rate(None, None), breakdown
-    supported = breakdown[Verdict.SUPPORTED.value] + breakdown[Verdict.PARTIALLY_SUPPORTED.value]
-    return rate(supported, len(findings)), breakdown
-
-
 def _unresolved_count(state: Mapping[str, Any]) -> int | None:
     report = _get(state, "final_report")
     if report is not None:
@@ -154,11 +73,97 @@ def _unresolved_count(state: Mapping[str, Any]) -> int | None:
     return len(unresolved)
 
 
-def _retrieval_cache(stats: TraceStats | None) -> dict[str, Any]:
-    if stats is None:
-        return rate(None, None)
-    snap = stats.snapshot()
-    return rate(snap["search_cache_hits"], snap["search_calls"])
+def compute_review_metrics(
+    state: Mapping[str, Any],
+    *,
+    stats: TraceStats | None = None,
+) -> dict[str, Any]:
+    """Deterministic metrics for the single-reviewer graph. Informational only."""
+    snapshot = snapshot_from_context(_get(state, "observability_context", {}))
+    core_metrics = _get(state, "execution_metrics")
+    coverage = review_coverage_metrics(state)
+    citations = citation_validation_metrics(state)
+    semantic = semantic_review_counts(state)
+    document = _get(state, "document")
+    applicable = coverage.applicable_rules
+    reviewed = coverage.reviewed_rules
+    citation_rate = rate(
+        citations.exact_matches if citations.citations_checked else None,
+        citations.citations_checked if citations.citations_checked else None,
+    )
+    semantic_supported = semantic["supported"] + semantic["partially_supported"]
+    finding_count = sum(semantic.values())
+    total_tokens = snapshot.total_tokens
+    if total_tokens is None and not snapshot.tokens_unknown and core_metrics is not None:
+        total_tokens = core_metrics.input_tokens + core_metrics.output_tokens
+    metrics: dict[str, Any] = {
+        "metric_schema_version": REVIEW_METRIC_SCHEMA_VERSION,
+        "analysis_id": _get(state, "analysis_id"),
+        "document_id": document.document_id if document is not None else None,
+        "architecture_version": _get(state, "architecture_version"),
+        "rule_coverage_rate": rate(reviewed if applicable else None, applicable if applicable else None),
+        "citation_validity_rate": citation_rate,
+        "semantic_verification_rate": rate(
+            semantic_supported if finding_count else None,
+            finding_count if finding_count else None,
+        ),
+        "verification_breakdown": semantic,
+        "llm_requests": snapshot.llm_requests or (core_metrics.llm_calls if core_metrics else 0),
+        "review_agent_iterations": snapshot.review_agent_iterations
+        or (core_metrics.review_iterations if core_metrics else 0),
+        "langgraph_node_executions": snapshot.langgraph_node_executions,
+        "tool_calls": snapshot.tool_calls or (core_metrics.tool_calls if core_metrics else 0),
+        "calculator_calls": snapshot.calculator_calls,
+        "source_text_lookups": snapshot.source_text_lookups,
+        "page_lookups": snapshot.page_lookups,
+        "validation_passes": snapshot.validation_passes
+        or (core_metrics.validation_passes if core_metrics else 0),
+        "correction_calls": snapshot.correction_calls,
+        "reassessment_calls": snapshot.reassessment_calls,
+        "retry_count": snapshot.retry_count,
+        "input_tokens": snapshot.input_tokens,
+        "output_tokens": snapshot.output_tokens,
+        "total_tokens": total_tokens,
+        "cached_input_tokens": snapshot.cached_input_tokens,
+        "reasoning_tokens": snapshot.reasoning_tokens,
+        "tokens_unknown": snapshot.tokens_unknown,
+        "estimated_cost_usd": None if snapshot.cost_unknown else snapshot.estimated_cost_usd,
+        "estimated_cost_is_estimate": True,
+        "cost_assumptions": snapshot.cost_assumptions,
+        "active_execution_seconds": snapshot.active_processing_seconds
+        or (core_metrics.active_seconds if core_metrics else None),
+        "wall_clock_seconds": snapshot.wall_clock_seconds,
+        "human_waiting_seconds": snapshot.human_waiting_seconds,
+        "model_call_seconds": snapshot.model_call_seconds,
+        "tool_seconds": snapshot.tool_seconds,
+        "validation_seconds": snapshot.validation_seconds,
+        "ingestion_seconds": snapshot.ingestion_seconds,
+        "reporting_seconds": snapshot.reporting_seconds,
+        "human_review_items": snapshot.human_review_items
+        or len(_get(state, "human_review_items", {})),
+        "supported_findings": snapshot.supported_findings or semantic["supported"],
+        "unsupported_findings": snapshot.unsupported_findings or semantic["unsupported"],
+        "unresolved_ambiguities": snapshot.unresolved_ambiguities,
+        "citation_validation": citations.as_trace_outputs(),
+        "rule_coverage": coverage.as_trace_outputs(),
+        "recursion_limit": snapshot.recursion_limit
+        or _get(state, "recursion_limit")
+        or (core_metrics.recursion_limit if core_metrics else None),
+        "graph_execution_errors": list(snapshot.graph_execution_errors),
+        "provider_error": snapshot.provider_error
+        or (core_metrics.provider_error if core_metrics else None),
+        "tracing_status": snapshot.tracing_status,
+        "tracing_failure": snapshot.tracing_failure,
+        "guardrail_termination_status": "none",
+        "unresolved_finding_count": _unresolved_count(state),
+        "human_escalation_count": len(_get(state, "human_review_items", {})),
+        "reassessment_round_count": snapshot.reassessment_calls,
+        "clause_review_coverage_rate": rate(None, None),
+        "criterion_evaluation_coverage_rate": rate(None, None),
+    }
+    if stats is not None and metrics["estimated_cost_usd"] is None:
+        metrics["estimated_cost_usd"] = stats.estimated_cost()
+    return metrics
 
 
 def compute_deterministic_metrics(
@@ -166,42 +171,8 @@ def compute_deterministic_metrics(
     *,
     stats: TraceStats | None = None,
 ) -> dict[str, Any]:
-    """Compute the deterministic metric set from (partial or final) analysis state."""
-    applicable = _applicable_rule_ids(state)
-    findings_by_rule: set[str] = {f.rule_id for f in _current_findings(state)}
-    rules_known = bool(_get(state, "rule_assignments", {}))
-    semantic, verdicts = _semantic_verification(state)
-    budget = _get(state, "execution_budget")
-    document = _get(state, "document")
-
-    metrics: dict[str, Any] = {
-        "metric_schema_version": METRIC_SCHEMA_VERSION,
-        "analysis_id": _get(state, "analysis_id"),
-        "document_id": document.document_id if document is not None else None,
-        "rule_coverage_rate": rate(
-            sum(1 for rid in applicable if rid in findings_by_rule) if rules_known else None,
-            len(applicable) if rules_known else None,
-        ),
-        "clause_review_coverage_rate": _clause_review(state),
-        "criterion_evaluation_coverage_rate": _criterion_coverage(state, applicable),
-        "citation_validity_rate": _citation_validity(state),
-        "semantic_verification_rate": semantic,
-        "verification_breakdown": verdicts,
-        "retrieval_cache_hit_rate": _retrieval_cache(stats),
-        "unresolved_finding_count": _unresolved_count(state),
-        "human_escalation_count": len(_get(state, "human_review_items", {})),
-        "replanning_round_count": budget.replanning_rounds if budget is not None else None,
-        "total_tokens": (budget.input_tokens + budget.output_tokens) if budget is not None else None,
-        "estimated_cost_usd": stats.estimated_cost() if stats is not None else None,
-        "estimated_cost_is_estimate": True,
-        "active_execution_seconds": (
-            round(budget.active_processing_seconds, 3) if budget is not None else None
-        ),
-        "guardrail_termination_status": (
-            (budget.termination_reason or "none") if budget is not None else None
-        ),
-    }
-    return metrics
+    """Compute the deterministic metric set from (partial or final) review state."""
+    return compute_review_metrics(state, stats=stats)
 
 
 def flatten_metric_values(metrics: Mapping[str, Any]) -> dict[str, Any]:

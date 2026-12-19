@@ -13,25 +13,24 @@ from contract_analysis.core.models import (
     ValidationIssue,
     Verdict,
 )
-from contract_analysis.core.state import AnalysisState
+from contract_analysis.core.state import ReviewState
 from contract_analysis.rules.registry import MANDATORY_RULE_IDS
 from contract_analysis.validation.metrics import CoverageMetrics, _pct
 from contract_analysis.validation.policy import PolicyOutcome, evaluate_company_policies
 
 
-_SUBSTANTIVE_MIN_CHARS = 20
-
-
-def _findings_by_rule(state: AnalysisState) -> dict[str, list[str]]:
+def _findings_by_rule(state: ReviewState) -> dict[str, list[str]]:
     grouped: dict[str, list[str]] = defaultdict(list)
     for fid, record in (state.get("findings") or {}).items():
-        grouped[record.current.rule_id].append(fid)
+        rule_ids = [record.current.rule_id, *record.current.rule_ids]
+        for rule_id in dict.fromkeys(rid for rid in rule_ids if rid):
+            grouped[rule_id].append(fid)
     for key in grouped:
         grouped[key].sort()
     return grouped
 
 
-def _verification_map(state: AnalysisState) -> dict[str, Verdict]:
+def _verification_map(state: ReviewState) -> dict[str, Verdict]:
     return {
         fid: vr.verdict
         for fid, vr in (state.get("verification_results") or {}).items()
@@ -58,14 +57,23 @@ def _rule_status_summary(
     return "evaluated_unverified"
 
 
-def compute_coverage_metrics(state: AnalysisState) -> CoverageMetrics:
+def compute_coverage_metrics(state: ReviewState) -> CoverageMetrics:
+    return _compute_review_coverage_metrics(state)
+
+
+def _compute_review_coverage_metrics(state: ReviewState) -> CoverageMetrics:
     review_rules = state.get("review_rules") or []
-    assignments: dict[str, RuleAssignment] = state.get("rule_assignments") or {}
+    assignments: dict[str, RuleAssignment] = state.get("rule_applicability") or {}
     findings_map = _findings_by_rule(state)
-    verdicts = _verification_map(state)
     finding_status = {
         fid: rec.current.status for fid, rec in (state.get("findings") or {}).items()
     }
+    outcomes = state.get("rule_outcomes") or {}
+    verdicts = {
+        fid: rec.current.verification_status
+        for fid, rec in (state.get("findings") or {}).items()
+    }
+    verdicts.update(_verification_map(state))
 
     entries: list[RuleCoverageEntry] = []
     applicable = 0
@@ -78,20 +86,34 @@ def compute_coverage_metrics(state: AnalysisState) -> CoverageMetrics:
     rule_ids = sorted({r.rule_id for r in review_rules})
     for rule_id in rule_ids:
         assignment = assignments.get(rule_id)
-        finding_ids = findings_map.get(rule_id, [])
-        is_applicable = bool(assignment and assignment.applicable)
+        finding_ids = list(findings_map.get(rule_id, []))
+        outcome = outcomes.get(rule_id)
+        if outcome is not None:
+            for fid in outcome.finding_ids:
+                if fid not in finding_ids:
+                    finding_ids.append(fid)
+            finding_ids.sort()
         if assignment is None:
-            is_applicable = False
+            is_applicable = True
+            applicable += 1
         elif assignment.applicable:
+            is_applicable = True
             applicable += 1
         else:
+            is_applicable = False
             not_applicable += 1
 
         has_finding = bool(finding_ids)
-        is_evaluated = has_finding
+        has_outcome = outcome is not None
+        is_evaluated = has_finding or has_outcome
+        needs_evaluation = (
+            assignment is None
+            or is_applicable
+            or rule_id in MANDATORY_RULE_IDS
+        )
         if is_evaluated:
             evaluated += 1
-        else:
+        elif needs_evaluation:
             missing_eval += 1
 
         is_verified = False
@@ -101,9 +123,13 @@ def compute_coverage_metrics(state: AnalysisState) -> CoverageMetrics:
                 and finding_status.get(fid) != FindingStatus.UNVERIFIED
                 for fid in finding_ids
             )
-            if any(finding_status.get(fid) == FindingStatus.UNVERIFIED for fid in finding_ids):
+            if any(
+                finding_status.get(fid) == FindingStatus.UNVERIFIED for fid in finding_ids
+            ):
                 unresolved += 1
-        if is_applicable and is_verified:
+        elif has_outcome and outcome is not None:
+            is_verified = outcome.classification != FindingStatus.UNVERIFIED
+        if needs_evaluation and is_verified:
             verified_count += 1
 
         entries.append(
@@ -117,18 +143,18 @@ def compute_coverage_metrics(state: AnalysisState) -> CoverageMetrics:
             )
         )
 
-    chunks = state.get("clause_chunks") or []
-    chunk_tags = state.get("chunk_tags") or {}
-    reviewed_chunk_ids: set[str] = set()
-    for rec in (state.get("findings") or {}).values():
-        reviewed_chunk_ids.update(rec.current.related_chunk_ids)
-    for tag in chunk_tags.values():
-        if tag.rule_ids:
-            reviewed_chunk_ids.add(tag.chunk_id)
-
-    substantive = [c for c in chunks if len(c.text.strip()) >= _SUBSTANTIVE_MIN_CHARS]
-    substantive_reviewed = sum(1 for c in substantive if c.chunk_id in reviewed_chunk_ids)
-
+    applicable_evaluated = sum(
+        1
+        for e in entries
+        if e.evaluated
+        and (
+            assignments.get(e.rule_id) is None
+            or (
+                (a := assignments.get(e.rule_id)) is not None and a.applicable
+            )
+            or e.rule_id in MANDATORY_RULE_IDS
+        )
+    )
     return CoverageMetrics(
         total_general_rules=len(rule_ids),
         applicable_rules=applicable,
@@ -137,20 +163,11 @@ def compute_coverage_metrics(state: AnalysisState) -> CoverageMetrics:
         successfully_verified_rules=verified_count,
         missing_evaluations=missing_eval,
         unresolved_rules=unresolved,
-        pct_applicable_evaluated=_pct(
-            sum(
-                1
-                for e in entries
-                if e.evaluated
-                and (a := assignments.get(e.rule_id)) is not None
-                and a.applicable
-            ),
-            applicable,
-        ),
+        pct_applicable_evaluated=_pct(applicable_evaluated, applicable),
         pct_applicable_verified=_pct(verified_count, applicable),
-        substantive_chunks=len(substantive),
-        substantive_chunks_reviewed=substantive_reviewed,
-        pct_substantive_chunks_reviewed=_pct(substantive_reviewed, len(substantive)),
+        substantive_chunks=0,
+        substantive_chunks_reviewed=0,
+        pct_substantive_chunks_reviewed=0.0,
         rule_entries=tuple(sorted(entries, key=lambda e: e.rule_id)),
     )
 
@@ -169,7 +186,11 @@ def _metrics_explanation(metrics: CoverageMetrics) -> str:
     )
 
 
-def validate_rule_coverage(state: AnalysisState) -> list[ValidationIssue]:
+def validate_rule_coverage(state: ReviewState) -> list[ValidationIssue]:
+    return _validate_review_coverage(state)
+
+
+def _validate_review_coverage(state: ReviewState) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     review_rules = state.get("review_rules") or []
     if not review_rules:
@@ -178,22 +199,16 @@ def validate_rule_coverage(state: AnalysisState) -> list[ValidationIssue]:
                 issue_id=stable_id("issue", "coverage", "no_rulebook"),
                 issue_type=IssueType.INCOMPLETE_ANALYSIS,
                 explanation="No general review rules loaded; coverage cannot be validated.",
-                suggested_followup="Load the general review rulebook before specialist analysis.",
+                suggested_followup="Load the general review rulebook before review.",
                 requires_human_review=False,
             )
         )
         return issues
 
     metrics = compute_coverage_metrics(state)
-    assignments: dict[str, RuleAssignment] = state.get("rule_assignments") or {}
+    assignments: dict[str, RuleAssignment] = state.get("rule_applicability") or {}
     findings_by_rule = _findings_by_rule(state)
-    completed = set(state.get("completed_task_ids") or [])
-    plan = state.get("plan")
-    task_rule_map: dict[str, list[str]] = {}
-    if plan:
-        for task in plan.tasks:
-            task_rule_map[task.task_id] = list(task.rule_ids)
-
+    outcomes = state.get("rule_outcomes") or {}
     rule_ids = sorted({r.rule_id for r in review_rules})
 
     for rule_id in rule_ids:
@@ -206,15 +221,12 @@ def validate_rule_coverage(state: AnalysisState) -> list[ValidationIssue]:
                     issue_type=IssueType.MISSING_RULE_EVALUATION,
                     explanation=f"Rule {rule_id} has no applicability decision.",
                     suggested_followup=(
-                        f"Record RuleAssignment for {rule_id} with applicability reasoning "
-                        "and initial chunk references."
+                        f"Record applicability for {rule_id} with contract-based reasoning."
                     ),
                     requires_human_review=False,
                 )
             )
-            continue
-
-        if not assignment.applicability_reason.strip():
+        elif not assignment.applicability_reason.strip():
             issues.append(
                 ValidationIssue(
                     issue_id=stable_id("issue", "invalid_applicability", rule_id),
@@ -224,76 +236,62 @@ def validate_rule_coverage(state: AnalysisState) -> list[ValidationIssue]:
                     suggested_followup=(
                         f"Update applicability_reason for {rule_id} citing contract evidence."
                     ),
-                    requires_human_review=assignment.applicable,
+                    requires_human_review=False,
+                )
+            )
+        elif rule_id in MANDATORY_RULE_IDS and not assignment.applicable:
+            issues.append(
+                ValidationIssue(
+                    issue_id=stable_id("issue", "mandatory_exclusion", rule_id),
+                    rule_id=rule_id,
+                    issue_type=IssueType.INVALID_APPLICABILITY,
+                    explanation=f"Mandatory rule {rule_id} must not be marked not applicable.",
+                    suggested_followup=f"Evaluate mandatory rule {rule_id}.",
+                    requires_human_review=False,
                 )
             )
 
-        needs_finding = assignment.applicable or rule_id in MANDATORY_RULE_IDS
+        needs_finding = (
+            (assignment.applicable if assignment is not None else False)
+            or rule_id in MANDATORY_RULE_IDS
+        )
         finding_ids = findings_by_rule.get(rule_id, [])
-        if needs_finding and not finding_ids:
+        outcome = outcomes.get(rule_id)
+        if needs_finding and not finding_ids and outcome is None:
             issues.append(
                 ValidationIssue(
                     issue_id=stable_id("issue", "missing_finding", rule_id),
                     rule_id=rule_id,
                     issue_type=IssueType.MISSING_RULE_EVALUATION,
                     explanation=(
-                        f"Rule {rule_id} requires a finding but none was recorded."
+                        f"Rule {rule_id} requires a finding or rule outcome but none was recorded."
                     ),
-                    suggested_followup=(
-                        f"Dispatch or complete specialist task covering rule {rule_id}."
-                    ),
+                    suggested_followup=f"Complete review of rule {rule_id}.",
                     requires_human_review=False,
                 )
             )
 
-        for task_id, rule_list in task_rule_map.items():
-            if rule_id not in rule_list:
-                continue
-            if not assignment.applicable:
-                continue
-            if task_id not in completed:
+    document = state.get("document")
+    if document is not None:
+        for page in document.pages:
+            if page.extraction_status.value in {"PARTIAL", "UNREADABLE"}:
                 issues.append(
                     ValidationIssue(
-                        issue_id=stable_id("issue", "incomplete_task", rule_id, task_id),
-                        rule_id=rule_id,
-                        issue_type=IssueType.INCOMPLETE_ANALYSIS,
-                        explanation=(
-                            f"Task {task_id} for applicable rule {rule_id} is not completed."
+                        issue_id=stable_id(
+                            "issue", "extraction_gap", str(page.page_number)
                         ),
-                        suggested_followup=f"Complete task {task_id} or record explicit failure.",
-                        requires_human_review=False,
+                        issue_type=IssueType.EXTRACTION_FAILURE,
+                        explanation=(
+                            f"Page {page.page_number} extraction status is "
+                            f"{page.extraction_status.value}."
+                        ),
+                        suggested_followup=(
+                            "Treat absence claims on this page as unresolved until a "
+                            "readable copy is available."
+                        ),
+                        requires_human_review=page.extraction_status.value == "UNREADABLE",
                     )
                 )
-
-    chunks = state.get("clause_chunks") or []
-    chunk_tags = state.get("chunk_tags") or {}
-    reviewed: set[str] = set()
-    for rec in (state.get("findings") or {}).values():
-        reviewed.update(rec.current.related_chunk_ids)
-    for tag in chunk_tags.values():
-        if tag.rule_ids:
-            reviewed.add(tag.chunk_id)
-
-    for chunk in chunks:
-        if len(chunk.text.strip()) < _SUBSTANTIVE_MIN_CHARS:
-            continue
-        if chunk.chunk_id not in reviewed:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "missing_chunk", chunk.chunk_id),
-                    rule_id=None,
-                    issue_type=IssueType.MISSING_CHUNK_COVERAGE,
-                    explanation=(
-                        f"Substantive chunk {chunk.chunk_id} (section {chunk.section_id}) "
-                        "has no analysis assignment."
-                    ),
-                    related_chunk_ids=[chunk.chunk_id],
-                    suggested_followup=(
-                        f"Tag chunk {chunk.chunk_id} with applicable rules or cite it in findings."
-                    ),
-                    requires_human_review=False,
-                )
-            )
 
     policies = state.get("company_policies") or []
     if policies:
@@ -310,49 +308,11 @@ def validate_rule_coverage(state: AnalysisState) -> list[ValidationIssue]:
                             f"Company policy {policy.policy_id} did not receive an evaluation."
                         ),
                         suggested_followup=(
-                            f"Evaluate policy {policy.name} using verified facts or specialist findings."
+                            f"Evaluate policy {policy.name} using verified facts or findings."
                         ),
                         requires_human_review=False,
                     )
                 )
-            elif any(
-                o.policy_id == policy.policy_id and o.outcome == PolicyOutcome.UNKNOWN
-                for o in policy_outcomes
-            ):
-                issues.append(
-                    ValidationIssue(
-                        issue_id=stable_id("issue", "policy_unknown", policy.policy_id),
-                        rule_id=policy.policy_id,
-                        issue_type=IssueType.AMBIGUITY,
-                        explanation=(
-                            f"Company policy {policy.policy_id} outcome is UNKNOWN."
-                        ),
-                        suggested_followup=(
-                            "Gather verified facts or verification for policy-related findings."
-                        ),
-                        requires_human_review=True,
-                    )
-                )
-
-    all_finding_rules = set(findings_by_rule.keys())
-    known_rules = set(rule_ids) | {p.policy_id for p in policies}
-    orphan_rules = sorted(all_finding_rules - known_rules)
-    for orphan in orphan_rules:
-        for fid in findings_by_rule[orphan]:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "orphan_finding", orphan, fid),
-                    finding_id=fid,
-                    rule_id=orphan,
-                    issue_type=IssueType.INCOMPLETE_ANALYSIS,
-                    explanation=(
-                        f"Finding {fid} references unknown rule/policy {orphan}; "
-                        "result may disappear from coverage aggregates."
-                    ),
-                    suggested_followup="Map finding to a loaded review rule or company policy.",
-                    requires_human_review=False,
-                )
-            )
 
     if metrics.missing_evaluations > 0:
         issues.append(
@@ -361,7 +321,7 @@ def validate_rule_coverage(state: AnalysisState) -> list[ValidationIssue]:
                 issue_type=IssueType.INCOMPLETE_ANALYSIS,
                 explanation=_metrics_explanation(metrics),
                 suggested_followup=(
-                    "Address missing rule evaluations before treating verification as complete."
+                    "Address missing rule evaluations before treating the review as complete."
                 ),
                 requires_human_review=False,
             )

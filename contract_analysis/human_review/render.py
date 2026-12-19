@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 from contract_analysis.core.models import HumanReviewItem
+from contract_analysis.human_review.package import package_from_review_item
 from contract_analysis.human_review.serialize import review_item_to_payload
-from contract_analysis.core.state import AnalysisState
 
 
 def format_review_item_terminal(
     item: HumanReviewItem,
-    state: AnalysisState | None = None,
+    state: Mapping[str, Any] | None = None,
 ) -> str:
     """Human-readable review package for CLI display."""
+    package = package_from_review_item(item)
     lines: list[str] = []
     if state:
         payload = review_item_to_payload(item, state)
@@ -23,6 +26,9 @@ def format_review_item_terminal(
             f"Review ID: {item.review_id}",
             f"Issue type: {item.issue_type.value}",
             f"Title: {item.title}",
+            f"Severity: {package.severity.value}",
+            f"Confidence: {package.confidence.value}",
+            f"Resolution status: {package.resolution_status.value}",
             "",
             item.explanation,
             "",
@@ -32,30 +38,75 @@ def format_review_item_terminal(
     if not item.evidence:
         lines.append("  (no exact quotes attached)")
     for idx, ev in enumerate(item.evidence, start=1):
+        section = ev.section_id or "-"
         lines.append(
-            f"  [{idx}] Section {ev.section_id} p.{ev.page_number} "
+            f"  [{idx}] Section {section} p.{ev.page_number} "
             f"offsets {ev.start_offset}-{ev.end_offset}"
         )
         lines.append(f'      "{ev.exact_quote}"')
-    if item.related_rule_ids:
+    if item.related_finding_ids:
         lines.append("")
+        lines.append(f"Related findings: {', '.join(item.related_finding_ids)}")
+    if item.related_rule_ids:
         lines.append(f"Related rules: {', '.join(item.related_rule_ids)}")
     if item.related_sections:
         lines.append(f"Related sections: {', '.join(item.related_sections)}")
-    if item.investigations_performed:
+    if package.page_numbers:
+        lines.append(
+            "Source pages: " + ", ".join(str(p) for p in package.page_numbers)
+        )
+    if package.affected_parties:
+        lines.append("Affected parties: " + ", ".join(package.affected_parties))
+    investigations = [
+        step
+        for step in item.investigations_performed
+        if not step.startswith(
+            (
+                "severity:",
+                "confidence:",
+                "resolution:",
+                "pages:",
+                "parties:",
+                "question:",
+                "additional:",
+                "interp:",
+            )
+        )
+    ]
+    if investigations:
         lines.append("")
         lines.append("Investigations already performed:")
-        for step in item.investigations_performed:
+        for step in investigations:
             lines.append(f"  - {step}")
-    if item.alternative_interpretations:
+    if package.interpretations:
+        lines.append("")
+        lines.append("Alternative interpretations:")
+        for idx, option in enumerate(package.interpretations, start=1):
+            lines.append(f"  {idx}. {option.text}")
+            if option.consequences:
+                lines.append(f"     Consequences: {option.consequences}")
+            for ev in option.evidence:
+                lines.append(
+                    f'     Evidence p.{ev.page_number}: "{ev.exact_quote}"'
+                )
+    elif item.alternative_interpretations:
         lines.append("")
         lines.append("Alternative interpretations:")
         for idx, alt in enumerate(item.alternative_interpretations, start=1):
             lines.append(f"  {idx}. {alt}")
+    if package.additional_information:
+        lines.append("")
+        lines.append("Additional information required:")
+        for info in package.additional_information:
+            lines.append(f"  - {info}")
     if item.implications:
         lines.append("")
         lines.append(f"Implications: {item.implications}")
-    if item.recommended_action:
+    question = package.question or item.recommended_action
+    if question:
+        lines.append("")
+        lines.append(f"Question: {question}")
+    if item.recommended_action and item.recommended_action != question:
         lines.append(f"Recommended action: {item.recommended_action}")
     lines.extend(
         [

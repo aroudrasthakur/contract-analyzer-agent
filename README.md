@@ -26,23 +26,22 @@ Set `OPENAI_API_KEY` in `.env`. The CLI loads that file on startup. Variables al
 .\.venv\Scripts\python -m contract_analysis metrics ANALYSIS_ID
 ```
 
-A new `analyze` starts a fresh checkpoint for that analysis id (`--fresh` is the default). Pass `--no-fresh` only when you intend to continue an existing thread.
+Pass `--analysis-id` to choose the identifier. The CLI does not overwrite an existing analysis.
 
-The contract text is sent to the configured OpenAI chat and embedding models. Startup prints that notice on stderr. Optional LangSmith tracing is off unless `LANGSMITH_TRACING=true`. `CONTRACT_ANALYSIS_TRACE_CONTENT=true` also sends contract text to LangSmith and prints a warning.
+`--non-interactive` preserves the checkpoint when human review is required, prints the analysis id and pending review items, and does not resume or treat the run as complete.
 
-Runtime files (checkpoints, JSONL trace) go under `.runtime/` and are gitignored.
+The full extracted contract text is sent to the configured OpenAI model. Startup prints that notice on stderr. Optional LangSmith tracing is off unless `LANGSMITH_TRACING=true`. `CONTRACT_ANALYSIS_TRACE_CONTENT=true` also sends contract text to LangSmith and prints a warning.
+
+Runtime files (v2 checkpoints in `{stem}.v2.sqlite`, JSONL trace) go under `.runtime/` and are gitignored.
 
 ## What one run does
 
-1. Parse the PDF with PyMuPDF (no OCR) and split it into clause chunks.
-2. Build an in-memory hybrid index (BM25 + embeddings).
-3. Planning agent classifies the contract, assigns rules, tags clauses, and emits specialist tasks. Deterministic repair fills gaps before validation.
-4. Specialists run in parallel (financial, obligations, legal risk, lifecycle, completeness). They may search and use the calculator.
-5. Coverage and citation checks run in code. The verification agent reviews findings one at a time.
-6. If something is still ambiguous, the process stops for a terminal decision. `resume` continues from the SQLite checkpoint.
-7. The report is printed as text or JSON. Status is `COMPLETE`, `COMPLETE_WITH_UNRESOLVED_ISSUES`, `PARTIAL`, or `FAILED`.
-
-`PARTIAL` means a real budget or failure stop, or incomplete rule coverage. Asking for human review does not by itself keep the report partial after you answer.
+1. Parse the PDF with PyMuPDF (no OCR). Pages that cannot be read stay flagged.
+2. If the contract does not fit the configured model's usable context, the run stops with an unsupported-input failure. Text is not truncated.
+3. One review agent examines the full document against the 27-rule book and any supplied company policy. It may use the calculator, page lookup, and exact text lookup.
+4. Citation and coverage checks run in code. The same reviewer investigates remaining issues when needed.
+5. If a material ambiguity remains, the process stops for a terminal decision. `resume` continues from the SQLite checkpoint.
+6. The report is printed as text or JSON. Status is `COMPLETE`, `COMPLETE_WITH_UNRESOLVED_ISSUES`, `PARTIAL`, or `FAILED`.
 
 ## Tests
 

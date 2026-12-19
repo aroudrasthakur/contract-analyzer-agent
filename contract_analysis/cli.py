@@ -1,4 +1,4 @@
-"""Terminal interface for contract analysis."""
+"""Terminal interface for architecture-v2 contract review."""
 
 from __future__ import annotations
 
@@ -9,98 +9,66 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-from langgraph.types import Command
+from uuid import uuid4
 
 from contract_analysis.core.config import ConfigurationError, Settings
-from contract_analysis.core.models import CompanyPolicy, OverallStatus
-from contract_analysis.core.state import AnalysisState, initial_execution_budget
-from contract_analysis.graph.builder import compile_analysis_graph
-from contract_analysis.graph.tracing import final_status, root_metadata
-from contract_analysis.human_review import format_review_item_terminal, human_review_items_from_payloads
+from contract_analysis.core.ids import stable_id
+from contract_analysis.core.models import (
+    AnalysisRunStatus,
+    ContractReport,
+    HumanReviewItem,
+    OverallStatus,
+)
+from contract_analysis.core.state import new_analysis_id
+from contract_analysis.graph import (
+    get_analysis_metrics,
+    get_analysis_report,
+    get_analysis_status,
+    get_pending_human_review_items,
+    is_review_interrupted,
+    resume_analysis,
+    start_analysis,
+)
+from contract_analysis.human_review import (
+    HumanDecisionValidationError,
+    format_review_item_terminal,
+    package_from_review_item,
+    review_item_to_payload,
+    validate_human_decision,
+)
 from contract_analysis.observability import (
-    CONTINUATION_RUN_NAME,
-    ROOT_RUN_NAME,
     AnalysisTracer,
     ObservabilitySettings,
     create_tracer,
     tracing_notices,
 )
-from contract_analysis.reporting import build_report, format_report_json, format_report_terminal
-from contract_analysis.rules import ValidatedCompanyPolicy, load_company_policies
-from contract_analysis.runtime.adapter import RuntimeAdapter
-from contract_analysis.runtime.checkpoints import CheckpointSession, clear_analysis_thread
-from contract_analysis.runtime.context import Runtime
+from contract_analysis.reporting import (
+    build_report_view,
+    format_report_json,
+    format_report_terminal,
+    write_report_to_path,
+)
+from contract_analysis.rules import PolicyLoadError, load_company_policies_as_core
+from contract_analysis.runtime.checkpoints import (
+    CheckpointInspection,
+    inspect_review_checkpoint,
+)
 
-
-def _policy_to_company(policies: list[ValidatedCompanyPolicy]) -> list[CompanyPolicy]:
-    return [
-        CompanyPolicy(
-            policy_id=p.policy_id,
-            name=p.name,
-            category=p.policy_id,
-            assigned_agent=p.assigned_agent,
-            requirements=p.criteria,
-            applicability_guidance=p.rationale,
-            severity_if_unmet=p.severity,
-        )
-        for p in policies
-    ]
+_EXISTING_ANALYSIS = (
+    "Analysis identifier {analysis_id!r} already exists. "
+    "The CLI will not recreate or overwrite an existing analysis. "
+    "Use resume, status, or metrics with this identifier, or choose a new --analysis-id."
+)
 
 
 def _startup_notice(settings: Settings) -> None:
     print(
-        "Contract analysis uses the configured OpenAI model and embedding APIs. "
-        "Contract excerpts are sent to the external provider for inference; "
-        "this is not a fully local analysis.",
+        "Contract analysis uses the configured OpenAI model. "
+        "The full extracted contract text is sent to the configured LLM provider "
+        "for review; this is not a fully local analysis.",
         file=sys.stderr,
     )
-    print(
-        f"Model={settings.contract_analysis_model} "
-        f"Embeddings={settings.contract_analysis_embedding_model}",
-        file=sys.stderr,
-    )
-
-
-def _collect_human_decisions(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    items = human_review_items_from_payloads(payloads)
-    decisions: list[dict[str, Any]] = []
-    for item, payload in zip(items, payloads, strict=False):
-        format_review_item_terminal(item, payload)
-        print("Options:", file=sys.stderr)
-        print("  1. Accept a listed interpretation", file=sys.stderr)
-        print("  2. Provide a different interpretation", file=sys.stderr)
-        print("  3. Leave unresolved", file=sys.stderr)
-        choice = input("Select option (1/2/3): ").strip()
-        reviewer = input("Reviewer identifier: ").strip()
-        justification = input("Justification: ").strip()
-        decision_type = "LEAVE_UNRESOLVED"
-        selected: str | None = None
-        if choice == "1":
-            decision_type = "ACCEPT_INTERPRETATION"
-            options = item.alternative_interpretations
-            if options:
-                for idx, option in enumerate(options, start=1):
-                    print(f"  {idx}. {option}")
-                pick = input("Select interpretation number: ").strip()
-                try:
-                    selected = options[int(pick) - 1]
-                except (ValueError, IndexError):
-                    selected = options[0] if options else None
-        elif choice == "2":
-            decision_type = "PROVIDE_INTERPRETATION"
-            selected = input("Your interpretation: ").strip()
-        decisions.append(
-            {
-                "review_id": item.review_id,
-                "decision_type": decision_type,
-                "selected_interpretation": selected,
-                "justification": justification,
-                "reviewer": reviewer,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-    return decisions
+    print(f"Model={settings.contract_analysis_model}", file=sys.stderr)
 
 
 def _build_tracer() -> AnalysisTracer:
@@ -125,222 +93,579 @@ def _trace_location_notice(tracer: AnalysisTracer) -> None:
         )
 
 
-async def _invoke_with_interrupts(
-    *,
-    pdf_path: str,
-    settings: Settings,
-    thread_id: str,
-    company_policies: list[CompanyPolicy] | None,
-    interactive: bool,
-    checkpointer,
-    tracer: AnalysisTracer | None = None,
-) -> AnalysisState:
-    runtime = Runtime.from_settings(
-        settings,
-        analysis_id=thread_id,
-        document_id="pending",
-        execution_budget=initial_execution_budget(),
-        thread_id=thread_id,
-        tracer=tracer,
-    )
-    tracer = runtime.tracer
-    adapter = RuntimeAdapter(runtime)
-    config = {
-        "configurable": {
-            "thread_id": thread_id,
-            "runtime_adapter": adapter,
-            "pdf_path": pdf_path,
-            "interactive": interactive,
-        },
-        "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
-    }
-    initial: AnalysisState = {
-        "analysis_id": thread_id,
-        "execution_budget": initial_execution_budget(),
-        "company_policies": company_policies,
-    }
-    compiled = compile_analysis_graph(checkpointer=checkpointer)
-    with tracer.analysis_root(
-        name=ROOT_RUN_NAME,
-        metadata=root_metadata(
-            runtime, thread_id=thread_id, run_kind="analysis", interactive=interactive
-        ),
-        inputs={"filename": Path(pdf_path).name},
-    ):
-        initial["observability_context"] = tracer.correlation_context(
-            analysis_id=thread_id, thread_id=thread_id
-        )
-        result = await compiled.ainvoke(initial, config)
+def _enum_value(value: Any) -> Any:
+    return value.value if hasattr(value, "value") else value
 
-        while isinstance(result, dict) and result.get("__interrupt__"):
-            interrupts = result["__interrupt__"]
-            if not interactive:
-                break
-            payloads: list[dict[str, Any]] = []
-            for entry in interrupts:
-                value = entry.value if hasattr(entry, "value") else entry
-                if isinstance(value, dict) and "review_packages" in value:
-                    payloads.extend(value["review_packages"])
-            decisions = _collect_human_decisions(payloads)
-            result = await compiled.ainvoke(
-                Command(resume={"decisions": decisions}),
-                config,
+
+def _run_status(state: dict[str, Any] | None) -> str | None:
+    if not state:
+        return None
+    return _enum_value(state.get("run_status"))
+
+
+def _json_dump(payload: Any) -> str:
+    return json.dumps(payload, indent=2, default=str)
+
+
+def _review_payloads(items: list[HumanReviewItem], state: dict[str, Any]) -> list[dict[str, Any]]:
+    return [review_item_to_payload(item, state) for item in items]
+
+
+def _print_extraction_warnings(state: dict[str, Any]) -> None:
+    document = state.get("document")
+    warnings = list(getattr(document, "extraction_warnings", None) or [])
+    details = list(getattr(document, "extraction_warning_details", None) or [])
+    if not warnings and not details:
+        return
+    print("Extraction warnings:", file=sys.stderr)
+    for warning in warnings:
+        print(f"  - {warning}", file=sys.stderr)
+    for detail in details:
+        page = getattr(detail, "page_number", None)
+        message = getattr(detail, "message", None) or str(detail)
+        prefix = f"page {page}: " if page is not None else ""
+        line = f"  - {prefix}{message}"
+        if line not in {f"  - {w}" for w in warnings}:
+            print(line, file=sys.stderr)
+
+
+def _print_execution_status(analysis_id: str, state: dict[str, Any]) -> None:
+    status = _run_status(state) or "UNKNOWN"
+    print(f"Analysis ID: {analysis_id}", file=sys.stderr)
+    print(f"Run status: {status}", file=sys.stderr)
+    errors = state.get("errors") or []
+    for error in errors:
+        print(f"Error: {error}", file=sys.stderr)
+
+
+def _display_review_item(item: HumanReviewItem, state: dict[str, Any]) -> None:
+    print(format_review_item_terminal(item, state), file=sys.stderr)
+    package = package_from_review_item(item)
+    if item.related_rule_ids:
+        print(f"Associated rules: {', '.join(item.related_rule_ids)}", file=sys.stderr)
+    if item.related_sections:
+        print(f"Relevant sections: {', '.join(item.related_sections)}", file=sys.stderr)
+    pages = package.page_numbers or sorted({ev.page_number for ev in item.evidence})
+    if pages:
+        print("Original pages: " + ", ".join(str(page) for page in pages), file=sys.stderr)
+    findings = state.get("findings") or {}
+    conflicting: list[str] = []
+    for finding_id in item.related_finding_ids:
+        record = findings.get(finding_id)
+        finding = getattr(record, "current", None)
+        if finding is None:
+            continue
+        for evidence in getattr(finding, "conflicting_evidence", None) or []:
+            conflicting.append(
+                f'p.{evidence.page_number} "{evidence.exact_quote}"'
             )
-        status = final_status(result)
-        tracer.finish(result, status=status, final=status != "interrupted_for_human_review")
-    tracer.flush()
-    return result  # type: ignore[return-value]
+    if conflicting:
+        print("Conflicting provisions:", file=sys.stderr)
+        for line in conflicting:
+            print(f"  - {line}", file=sys.stderr)
+    if item.implications:
+        print(f"Practical consequences: {item.implications}", file=sys.stderr)
+    question = package.question or item.recommended_action
+    if question:
+        print(f"Clarification question: {question}", file=sys.stderr)
+
+
+def _prompt(label: str) -> str:
+    return input(label).strip()
+
+
+def _collect_one_decision(item: HumanReviewItem, state: dict[str, Any]) -> dict[str, Any]:
+    while True:
+        _display_review_item(item, state)
+        print("Options:", file=sys.stderr)
+        print("  1. ACCEPT_INTERPRETATION", file=sys.stderr)
+        print("  2. PROVIDE_INTERPRETATION", file=sys.stderr)
+        print("  3. LEAVE_UNRESOLVED", file=sys.stderr)
+        choice = ""
+        while choice not in {"1", "2", "3"}:
+            choice = _prompt("Select option (1/2/3): ")
+            if choice not in {"1", "2", "3"}:
+                print(
+                    "Enter 1, 2, or 3. A decision is not recorded until you choose.",
+                    file=sys.stderr,
+                )
+        reviewer = ""
+        while not reviewer:
+            reviewer = _prompt("Reviewer identifier: ")
+            if not reviewer:
+                print("Reviewer identifier is required.", file=sys.stderr)
+        justification = _prompt("Justification: ")
+        selected: str | None = None
+        decision_type = "LEAVE_UNRESOLVED"
+        if choice == "1":
+            decision_type = "ACCEPT_INTERPRETATION"
+            options = list(item.alternative_interpretations)
+            if not options:
+                print(
+                    "No listed interpretations are available; provide an interpretation instead.",
+                    file=sys.stderr,
+                )
+                decision_type = "PROVIDE_INTERPRETATION"
+                selected = _prompt("Your interpretation: ")
+            else:
+                for idx, option in enumerate(options, start=1):
+                    print(f"  {idx}. {option}", file=sys.stderr)
+                while selected is None:
+                    pick = _prompt("Select interpretation number: ")
+                    try:
+                        selected = options[int(pick) - 1]
+                    except (ValueError, IndexError):
+                        print("Select a listed interpretation number.", file=sys.stderr)
+        elif choice == "2":
+            decision_type = "PROVIDE_INTERPRETATION"
+            selected = _prompt("Your interpretation: ")
+        raw = {
+            "review_id": item.review_id,
+            "decision_type": decision_type,
+            "selected_interpretation": selected,
+            "justification": justification,
+            "reviewer": reviewer,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            normalized = validate_human_decision(raw, item)
+        except (HumanDecisionValidationError, ValueError) as exc:
+            print(f"Decision was not accepted: {exc}", file=sys.stderr)
+            print("Re-enter this review item. Nothing was submitted to the graph.", file=sys.stderr)
+            continue
+        return normalized.model_dump(mode="json")
+
+
+def _collect_human_decisions(
+    items: list[HumanReviewItem],
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    return [_collect_one_decision(item, state) for item in items]
+
+
+async def _inspect(analysis_id: str, settings: Settings) -> CheckpointInspection:
+    return await inspect_review_checkpoint(analysis_id, settings=settings)
+
+
+async def _locate_analysis(
+    analysis_id: str,
+    settings: Settings,
+) -> tuple[dict[str, Any] | None, str | None]:
+    inspection = await inspect_review_checkpoint(analysis_id, settings=settings)
+    if inspection.health in {"corrupted", "incompatible"}:
+        return None, inspection.error or "checkpoint could not be read"
+    if inspection.found:
+        return inspection.state, None
+    state = await get_analysis_status(analysis_id, settings=settings)
+    if state is not None:
+        return state, None
+    return None, None
+
+
+def _pending_payload(
+    analysis_id: str,
+    state: dict[str, Any],
+    items: list[HumanReviewItem],
+) -> dict[str, Any]:
+    document = state.get("document")
+    return {
+        "analysis_id": analysis_id,
+        "run_status": AnalysisRunStatus.AWAITING_HUMAN.value,
+        "pending_human_review": True,
+        "complete": False,
+        "document_id": getattr(document, "document_id", None),
+        "filename": getattr(document, "filename", None),
+        "review_items": _review_payloads(items, state),
+        "errors": list(state.get("errors") or []),
+    }
+
+
+def _emit_pending(
+    *,
+    analysis_id: str,
+    state: dict[str, Any],
+    items: list[HumanReviewItem],
+    as_json: bool,
+) -> None:
+    payload = _pending_payload(analysis_id, state, items)
+    print(
+        f"Analysis paused for human review. Resume with analysis id: {analysis_id}",
+        file=sys.stderr,
+    )
+    if as_json:
+        print(_json_dump(payload))
+        return
+    print("Pending human review")
+    print(f"Analysis ID: {analysis_id}")
+    print(f"Pending review items: {len(items)}")
+    for item in items:
+        print(f"- {item.review_id}: {item.title}")
+        print(_json_dump(review_item_to_payload(item, state)))
+
+
+def _report_from_state(state: dict[str, Any]) -> ContractReport | None:
+    report = state.get("final_report")
+    return report if isinstance(report, ContractReport) else None
+
+
+def _emit_report(
+    state: dict[str, Any],
+    *,
+    as_json: bool,
+    output_path: str | None,
+) -> ContractReport | None:
+    report = _report_from_state(state)
+    if report is None:
+        return None
+    view = None
+    try:
+        view = build_report_view(state)  # type: ignore[arg-type]
+    except Exception:
+        view = None
+    if as_json:
+        print(format_report_json(report, view=view))
+    else:
+        print(format_report_terminal(report, view=view))
+    if output_path:
+        write_report_to_path(report, output_path, as_json=as_json)
+    return report
+
+
+def _exit_code_for_state(state: dict[str, Any], report: ContractReport | None) -> int:
+    status = _run_status(state)
+    if status in {AnalysisRunStatus.FAILED.value, AnalysisRunStatus.INCOMPLETE.value}:
+        return 1
+    if report is not None and report.overall_analysis_status == OverallStatus.FAILED:
+        return 1
+    return 0
+
+
+async def _awaiting_human(analysis_id: str, settings: Settings, state: dict[str, Any]) -> bool:
+    status = _run_status(state)
+    if status == AnalysisRunStatus.AWAITING_HUMAN.value:
+        return True
+    if status in {
+        AnalysisRunStatus.COMPLETE.value,
+        AnalysisRunStatus.FAILED.value,
+        AnalysisRunStatus.INCOMPLETE.value,
+    }:
+        return False
+    try:
+        return await is_review_interrupted(analysis_id, settings=settings)
+    except Exception:
+        return False
+
+
+async def _handle_human_review_loop(
+    *,
+    analysis_id: str,
+    settings: Settings,
+    state: dict[str, Any],
+    interactive: bool,
+    tracer: AnalysisTracer,
+    as_json: bool,
+    output_path: str | None,
+) -> tuple[dict[str, Any], int]:
+    current = state
+    while await _awaiting_human(analysis_id, settings, current):
+        items = await get_pending_human_review_items(analysis_id, settings=settings)
+        if not items:
+            stored = list((current.get("human_review_items") or {}).values())
+            decided = set((current.get("human_decisions") or {}).keys())
+            items = [item for item in stored if item.review_id not in decided]
+        if not interactive:
+            _emit_pending(
+                analysis_id=analysis_id,
+                state=current,
+                items=items,
+                as_json=as_json,
+            )
+            return current, 0
+        if not items:
+            print("Human review is pending but no review items were found.", file=sys.stderr)
+            return current, 1
+        decisions = _collect_human_decisions(items, current)
+        current = await resume_analysis(
+            analysis_id,
+            decisions,
+            settings=settings,
+            interactive=True,
+            tracer=tracer,
+        )
+        _print_execution_status(analysis_id, current)
+        _print_extraction_warnings(current)
+    report = _emit_report(current, as_json=as_json, output_path=output_path)
+    if report is None and as_json:
+        print(
+            _json_dump(
+                {
+                    "analysis_id": analysis_id,
+                    "run_status": _run_status(current),
+                    "errors": list(current.get("errors") or []),
+                    "complete": False,
+                }
+            )
+        )
+    return current, _exit_code_for_state(current, report)
 
 
 async def _analyze(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     _startup_notice(settings)
-    pdf_path = str(Path(args.pdf_path).resolve())
-    if not Path(pdf_path).is_file():
+    pdf_path = Path(args.pdf_path)
+    if not pdf_path.is_file():
         print(f"Contract file not found: {pdf_path}", file=sys.stderr)
         return 2
+    if pdf_path.suffix.lower() != ".pdf":
+        print(f"Unsupported input: expected a PDF file, got {pdf_path.name}", file=sys.stderr)
+        return 2
 
-    policies: list[CompanyPolicy] | None = None
-    if args.company_policy:
-        validated = load_company_policies(args.company_policy)
-        policies = _policy_to_company(validated)
+    policies = None
+    policy_path = args.company_policy
+    if policy_path:
+        try:
+            policies = load_company_policies_as_core(policy_path)
+        except (PolicyLoadError, OSError, ValueError) as exc:
+            print(f"Company policy could not be loaded: {exc}", file=sys.stderr)
+            return 2
 
-    thread_id = args.analysis_id or f"analysis_{Path(pdf_path).stem}"
+    analysis_id = args.analysis_id or new_analysis_id(
+        stable_id("pending", pdf_path.name, uuid4().hex)
+    )
+    existing, incompatibility = await _locate_analysis(analysis_id, settings)
+    if incompatibility:
+        print(incompatibility, file=sys.stderr)
+        return 2
+    if existing is not None:
+        print(_EXISTING_ANALYSIS.format(analysis_id=analysis_id), file=sys.stderr)
+        return 2
+
     settings.ensure_runtime_dirs()
     tracer = _build_tracer()
-
-    async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
-        if args.fresh:
-            await clear_analysis_thread(checkpointer, thread_id, settings)
-        final_state = await _invoke_with_interrupts(
-            pdf_path=pdf_path,
+    as_json = args.format == "json"
+    interactive = not args.non_interactive
+    print(f"Starting analysis {analysis_id}", file=sys.stderr)
+    try:
+        state = await start_analysis(
+            pdf_path=str(pdf_path.resolve()),
             settings=settings,
-            thread_id=thread_id,
+            analysis_id=analysis_id,
             company_policies=policies,
-            interactive=not args.non_interactive,
-            checkpointer=checkpointer,
+            company_policy_path=policy_path,
+            interactive=interactive,
             tracer=tracer,
         )
-    _trace_location_notice(tracer)
+    finally:
+        tracer.flush()
+        _trace_location_notice(tracer)
 
-    report = final_state.get("final_report")
-    if report is None and final_state.get("document"):
-        try:
-            report = build_report(final_state)
-        except ValueError:
-            report = None
-
-    if args.format == "json":
-        if report is None:
-            print(json.dumps({"analysis_id": thread_id, "errors": final_state.get("errors", [])}))
-        else:
-            print(format_report_json(report))
-    else:
-        if report is not None:
-            print(format_report_terminal(report))
-        for error in final_state.get("errors") or []:
-            print(error, file=sys.stderr)
-
-    if report and report.overall_analysis_status == OverallStatus.FAILED:
-        return 1
-    if final_state.get("awaiting_human_review"):
-        print(f"Analysis paused for human review. Resume with analysis id: {thread_id}")
-        return 0
-    return 0
+    _print_execution_status(analysis_id, state)
+    _print_extraction_warnings(state)
+    _, code = await _handle_human_review_loop(
+        analysis_id=analysis_id,
+        settings=settings,
+        state=state,
+        interactive=interactive,
+        tracer=tracer,
+        as_json=as_json,
+        output_path=args.output,
+    )
+    return code
 
 
 async def _resume(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
-    thread_id = args.analysis_id
+    analysis_id = args.analysis_id
+    inspection = await _inspect(analysis_id, settings)
+    if inspection.health in {"corrupted", "incompatible"}:
+        print(inspection.error or "checkpoint could not be read", file=sys.stderr)
+        return 2
+    state, incompatibility = await _locate_analysis(analysis_id, settings)
+    if incompatibility:
+        print(incompatibility, file=sys.stderr)
+        return 2
+    if state is None:
+        print(f"No analysis found for identifier {analysis_id!r}.", file=sys.stderr)
+        return 2
+
+    as_json = args.format == "json"
     interactive = not args.non_interactive
+    status = _run_status(state)
+    interrupted = await _awaiting_human(analysis_id, settings, state)
+    if not interrupted:
+        print(f"Analysis {analysis_id} is not awaiting human review.", file=sys.stderr)
+        print(f"Run status: {status or 'UNKNOWN'}", file=sys.stderr)
+        report = await get_analysis_report(analysis_id, settings=settings)
+        if report is not None:
+            state = dict(state)
+            state["final_report"] = report
+            _emit_report(state, as_json=as_json, output_path=getattr(args, "output", None))
+        elif as_json:
+            print(
+                _json_dump(
+                    {
+                        "analysis_id": analysis_id,
+                        "run_status": status,
+                        "complete": status == AnalysisRunStatus.COMPLETE.value,
+                        "errors": list(state.get("errors") or []),
+                    }
+                )
+            )
+        return _exit_code_for_state(state, report)
+
     tracer = _build_tracer()
-    async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
-        compiled = compile_analysis_graph(checkpointer=checkpointer)
-        lookup = {"configurable": {"thread_id": thread_id}}
-        if await checkpointer.aget_tuple(lookup) is None:
-            print("No checkpoint found for analysis id.", file=sys.stderr)
-            return 2
-        snapshot = await compiled.aget_state(lookup)
-        values = snapshot.values or {}
-        document = values.get("document")
-        runtime = Runtime.from_settings(
-            settings,
-            analysis_id=values.get("analysis_id") or thread_id,
-            document_id=document.document_id if document is not None else "pending",
-            execution_budget=values.get("execution_budget"),
-            thread_id=thread_id,
+    try:
+        _, code = await _handle_human_review_loop(
+            analysis_id=analysis_id,
+            settings=settings,
+            state=state,
+            interactive=interactive,
             tracer=tracer,
+            as_json=as_json,
+            output_path=getattr(args, "output", None),
         )
-        adapter = RuntimeAdapter(runtime)
-        config = {
-            "configurable": {
-                "thread_id": thread_id,
-                "runtime_adapter": adapter,
-                "interactive": interactive,
-            },
-            "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
-        }
-        previous = dict(values.get("observability_context") or {})
-        with tracer.analysis_root(
-            name=CONTINUATION_RUN_NAME,
-            metadata=root_metadata(
-                runtime,
-                thread_id=thread_id,
-                run_kind="continuation",
-                interactive=interactive,
-                previous_context=previous,
-            ),
-        ):
-            if args.non_interactive:
-                result = await compiled.ainvoke(Command(resume={}), config)
-            else:
-                payloads: list[dict[str, Any]] = []
-                for pending in snapshot.interrupts:
-                    value = pending.value
-                    if isinstance(value, dict):
-                        payloads.extend(value.get("review_packages", []))
-                decisions = _collect_human_decisions(payloads)
-                result = await compiled.ainvoke(Command(resume={"decisions": decisions}), config)
-            status = final_status(result)
-            tracer.finish(result, status=status, final=status != "interrupted_for_human_review")
+    finally:
         tracer.flush()
-    _trace_location_notice(tracer)
-    report = result.get("final_report")
-    if args.format == "json" and report:
-        print(format_report_json(report))
-    elif report:
-        print(format_report_terminal(report))
-    return 0
+        _trace_location_notice(tracer)
+    return code
+
+
+def _status_payload(
+    analysis_id: str,
+    state: dict[str, Any],
+    pending: list[HumanReviewItem],
+) -> dict[str, Any]:
+    document = state.get("document")
+    report = _report_from_state(state)
+    unresolved: list[dict[str, Any]] = []
+    if report is not None:
+        unresolved = [
+            {"finding_id": finding.finding_id, "title": finding.title}
+            for finding in report.unresolved_findings
+        ]
+    else:
+        for record in (state.get("findings") or {}).values():
+            finding = record.current
+            if finding.status.value in {"AMBIGUOUS", "UNVERIFIED"}:
+                unresolved.append({"finding_id": finding.finding_id, "title": finding.title})
+    decisions = [
+        decision.model_dump(mode="json")
+        for decision in (state.get("human_decisions") or {}).values()
+    ]
+    context = dict(state.get("observability_context") or {})
+    return {
+        "analysis_id": analysis_id,
+        "architecture_version": state.get("architecture_version"),
+        "document_id": getattr(document, "document_id", None),
+        "filename": getattr(document, "filename", None),
+        "run_status": _run_status(state),
+        "phase": _enum_value(state.get("phase")),
+        "has_report": report is not None,
+        "overall_analysis_status": (
+            report.overall_analysis_status.value if report is not None else None
+        ),
+        "completed_review": {
+            "human_decisions": decisions,
+            "finding_count": len(state.get("findings") or {}),
+            "rule_outcome_count": len(state.get("rule_outcomes") or {}),
+        },
+        "pending_human_review_items": _review_payloads(pending, state),
+        "unresolved_issues": unresolved,
+        "errors": list(state.get("errors") or []),
+        "observability_context": {
+            key: context.get(key)
+            for key in (
+                "root_trace_id",
+                "root_run_id",
+                "latest_trace_id",
+                "latest_run_id",
+                "continuation_of_trace_id",
+                "continuation_of_run_id",
+                "trace_ids",
+                "tracing_status",
+            )
+            if key in context
+        }
+        or context,
+    }
 
 
 async def _status(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
-    async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
-        config = {"configurable": {"thread_id": args.analysis_id}}
-        if await checkpointer.aget_tuple(config) is None:
-            print("not_found")
-            return 2
-        snapshot = await compile_analysis_graph(checkpointer=checkpointer).aget_state(config)
-        values = snapshot.values or {}
-        print(json.dumps({
-            "analysis_id": args.analysis_id,
-            "awaiting_human_review": values.get("awaiting_human_review"),
-            "has_report": values.get("final_report") is not None,
-            "errors": values.get("errors", []),
-            "observability": values.get("observability_context") or {},
-        }))
+    analysis_id = args.analysis_id
+    inspection = await _inspect(analysis_id, settings)
+    if inspection.health in {"corrupted", "incompatible"}:
+        print(inspection.error or "checkpoint could not be read", file=sys.stderr)
+        print(
+            _json_dump(
+                {
+                    "analysis_id": analysis_id,
+                    "health": inspection.health,
+                    "error": inspection.error,
+                    "checkpoint_path": inspection.checkpoint_path,
+                }
+            )
+        )
+        return 2
+    state, incompatibility = await _locate_analysis(analysis_id, settings)
+    if incompatibility:
+        print(incompatibility, file=sys.stderr)
+        return 2
+    if state is None:
+        print(f"No analysis found for identifier {analysis_id!r}.", file=sys.stderr)
+        return 2
+    pending = await get_pending_human_review_items(analysis_id, settings=settings)
+    print(_json_dump(_status_payload(analysis_id, state, pending)))
     return 0
+
+
+def _metrics_payload(metrics: dict[str, Any]) -> dict[str, Any]:
+    execution = dict(metrics.get("execution_metrics") or {})
+    tokens_unknown = bool(metrics.get("tokens_unknown"))
+    return {
+        "analysis_id": metrics.get("analysis_id"),
+        "document_id": metrics.get("document_id"),
+        "run_status": metrics.get("run_status"),
+        "architecture_version": metrics.get("architecture_version"),
+        "model_calls": metrics.get("llm_requests", execution.get("llm_calls")),
+        "agent_iterations": metrics.get(
+            "review_agent_iterations", execution.get("review_iterations")
+        ),
+        "graph_steps": metrics.get("langgraph_node_executions"),
+        "tool_calls": metrics.get("tool_calls", execution.get("tool_calls")),
+        "token_usage": {
+            "input_tokens": metrics.get("input_tokens"),
+            "output_tokens": metrics.get("output_tokens"),
+            "total_tokens": metrics.get("total_tokens"),
+            "tokens_unknown": tokens_unknown,
+        },
+        "processing_duration_seconds": metrics.get("active_execution_seconds"),
+        "human_waiting_seconds": metrics.get("human_waiting_seconds"),
+        "estimated_cost_usd": metrics.get("estimated_cost_usd"),
+        "cost_unknown": metrics.get("estimated_cost_usd") is None,
+        "recursion_limit": metrics.get("recursion_limit"),
+        "provider_error": metrics.get("provider_error"),
+        "execution_metrics": execution,
+        "raw": metrics,
+    }
 
 
 async def _metrics(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
-    async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
-        config = {"configurable": {"thread_id": args.analysis_id}}
-        if await checkpointer.aget_tuple(config) is None:
-            return 2
-        snapshot = await compile_analysis_graph(checkpointer=checkpointer).aget_state(config)
-        budget = (snapshot.values or {}).get("execution_budget")
-        print(json.dumps(budget.model_dump(mode="json") if budget else {}))
+    analysis_id = args.analysis_id
+    inspection = await _inspect(analysis_id, settings)
+    if inspection.health in {"corrupted", "incompatible"}:
+        print(inspection.error or "checkpoint could not be read", file=sys.stderr)
+        return 2
+    state, incompatibility = await _locate_analysis(analysis_id, settings)
+    if incompatibility:
+        print(incompatibility, file=sys.stderr)
+        return 2
+    if state is None:
+        print(f"No analysis found for identifier {analysis_id!r}.", file=sys.stderr)
+        return 2
+    metrics = await get_analysis_metrics(analysis_id, settings=settings)
+    print(_json_dump(_metrics_payload(metrics)))
     return 0
 
 
@@ -348,29 +673,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="contract_analysis")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    analyze = sub.add_parser("analyze", help="Analyze a user-supplied contract PDF")
+    analyze = sub.add_parser("analyze", help="Review a user-supplied contract PDF")
     analyze.add_argument("pdf_path", help="Path to contract PDF")
     analyze.add_argument("--company-policy", dest="company_policy", default=None)
     analyze.add_argument("--format", choices=("text", "json"), default="text")
     analyze.add_argument("--non-interactive", action="store_true")
     analyze.add_argument("--analysis-id", default=None)
-    analyze.add_argument(
-        "--fresh",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Clear any existing checkpoint for this analysis id before running (default: true)",
-    )
     analyze.add_argument("--output", default=None)
 
-    resume = sub.add_parser("resume", help="Resume interrupted analysis")
+    resume = sub.add_parser("resume", help="Resume an interrupted review")
     resume.add_argument("analysis_id")
     resume.add_argument("--non-interactive", action="store_true")
     resume.add_argument("--format", choices=("text", "json"), default="text")
+    resume.add_argument("--output", default=None)
 
-    status = sub.add_parser("status", help="Inspect analysis checkpoint")
+    status = sub.add_parser("status", help="Inspect persisted review state")
     status.add_argument("analysis_id")
 
-    metrics = sub.add_parser("metrics", help="Show execution metrics")
+    metrics = sub.add_parser("metrics", help="Show accumulated execution metrics")
     metrics.add_argument("analysis_id")
 
     args = parser.parse_args(argv)
@@ -384,6 +704,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "metrics":
             return asyncio.run(_metrics(args))
     except ConfigurationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     return 0

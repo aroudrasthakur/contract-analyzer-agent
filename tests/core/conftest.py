@@ -12,7 +12,6 @@ from contract_analysis.core.models import (
     FindingStatus,
     Page,
     Severity,
-    SourceSpan,
     SpecialistRole,
 )
 
@@ -88,7 +87,3 @@ def make_finding(
         evidence=evidence,
     )
 
-
-@pytest.fixture
-def sample_source_span() -> SourceSpan:
-    return SourceSpan(page_number=1, start_offset=0, end_offset=len(CLAUSE_TEXT))

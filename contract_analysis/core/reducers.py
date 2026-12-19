@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Sequence, TypeVar
+from typing import Any, Callable, TypeVar
 
 from contract_analysis.core.models import (
-    ExecutionBudget,
     Finding,
     FindingRecord,
     FindingRevision,
@@ -43,7 +42,8 @@ def merge_by_key(
 
 
 merge_rule_assignments = merge_by_key("rule_id")
-merge_chunk_tags = merge_by_key("chunk_id")
+merge_rule_outcomes = merge_by_key("rule_id")
+merge_tool_results = merge_by_key("tool_call_id")
 merge_validation_issues = merge_by_key("issue_id")
 merge_human_review_items = merge_by_key("review_id")
 merge_human_decisions = merge_by_key("review_id")
@@ -115,20 +115,6 @@ def merge_findings(
     return base
 
 
-def union_sorted(
-    existing: Sequence[str] | None,
-    update: str | Sequence[str] | None,
-) -> list[str]:
-    merged = set(existing or [])
-    if update is None:
-        return sorted(merged)
-    if isinstance(update, str):
-        merged.add(update)
-    else:
-        merged.update(update)
-    return sorted(merged)
-
-
 def append_unique(
     existing: list[str] | None,
     update: str | list[str] | None,
@@ -145,60 +131,6 @@ def append_unique(
     return base
 
 
-def _max_dict_values(
-    left: dict[str, int],
-    right: dict[str, int],
-) -> dict[str, int]:
-    keys = set(left) | set(right)
-    return {key: max(left.get(key, 0), right.get(key, 0)) for key in keys}
-
-
-def merge_budget(
-    existing: ExecutionBudget | None,
-    update: ExecutionBudget | None,
-) -> ExecutionBudget:
-    """Commutative merge using field-wise max for monotonic counters."""
-    if existing is None and update is None:
-        return ExecutionBudget()
-    if existing is None:
-        return update  # type: ignore[return-value]
-    if update is None:
-        return existing
-
-    left = existing.model_dump()
-    right = update.model_dump()
-    merged: dict[str, Any] = {}
-    for field in ExecutionBudget.model_fields:
-        if field == "retrieval_calls_by_task":
-            merged[field] = _max_dict_values(
-                left.get(field, {}),
-                right.get(field, {}),
-            )
-        elif field == "termination_reason":
-            merged[field] = left.get(field) or right.get(field)
-        elif field == "active_processing_seconds":
-            merged[field] = max(
-                float(left.get(field, 0.0)),
-                float(right.get(field, 0.0)),
-            )
-        else:
-            merged[field] = max(int(left.get(field, 0)), int(right.get(field, 0)))
-    return ExecutionBudget.model_validate(merged)
-
-
 def replace_value(existing: Any, update: Any) -> Any:
     """Last-write reducer for sequential nodes."""
     return update if update is not None else existing
-
-
-def merge_task_outcomes(
-    existing: dict[str, str] | None,
-    update: dict[str, str] | str | None,
-) -> dict[str, str]:
-    base = dict(existing or {})
-    if update is None:
-        return base
-    if isinstance(update, str):
-        raise ValueError("task outcome update must be a dict")
-    base.update(update)
-    return base

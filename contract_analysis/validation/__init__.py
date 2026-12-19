@@ -1,6 +1,9 @@
 """Deterministic validation of coverage, citations, and company policies."""
 
-from contract_analysis.validation.citations import validate_citations
+from contract_analysis.validation.citations import (
+    validate_citations,
+    validate_review_citations,
+)
 from contract_analysis.validation.coverage import (
     compute_coverage_metrics,
     validate_rule_coverage,
@@ -29,5 +32,6 @@ __all__ = [
     "evaluate_structured_requirement",
     "semantic_policy_outcome_from_findings",
     "validate_citations",
+    "validate_review_citations",
     "validate_rule_coverage",
 ]

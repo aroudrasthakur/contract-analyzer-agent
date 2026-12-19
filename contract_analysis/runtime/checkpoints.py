@@ -2,20 +2,123 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 from langgraph.checkpoint.serde.base import SerializerProtocol
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from contract_analysis.core.config import Settings
+from contract_analysis.core.models import ARCHITECTURE_VERSION
 from contract_analysis.core.state import build_checkpoint_serializer
-from contract_analysis.runtime.budget import LLMReservationLedger
+
+REVIEW_CHECKPOINT_NAMESPACE = f"architecture_v{ARCHITECTURE_VERSION}"
+CheckpointHealth = Literal["ok", "missing", "corrupted", "incompatible"]
+
+
+def review_checkpoint_path(db_path: Path) -> Path:
+    """Return the architecture-v2 SQLite path derived from the configured DB path."""
+    return db_path.with_name(f"{db_path.stem}.v2{db_path.suffix}")
+
+
+@dataclass
+class CheckpointInspection:
+    """Result of locating one analysis identifier in the V2 checkpoint file."""
+
+    analysis_id: str
+    health: CheckpointHealth
+    checkpoint_path: str | None = None
+    state: dict[str, Any] | None = None
+    error: str | None = None
+
+    @property
+    def found(self) -> bool:
+        return self.health == "ok" and self.state is not None
+
+
+def _channel_values(checkpoint: Any) -> dict[str, Any] | None:
+    if checkpoint is None:
+        return None
+    if isinstance(checkpoint, dict):
+        values = checkpoint.get("channel_values")
+        if isinstance(values, dict):
+            return dict(values)
+        if "analysis_id" in checkpoint or "document" in checkpoint:
+            return dict(checkpoint)
+    values = getattr(checkpoint, "channel_values", None)
+    if isinstance(values, dict):
+        return dict(values)
+    return None
+
+
+async def inspect_review_checkpoint(
+    analysis_id: str,
+    *,
+    settings: Settings,
+) -> CheckpointInspection:
+    """Read one V2 checkpoint thread without writing."""
+    factory = CheckpointFactory(settings)
+    path = factory.review_db_path
+    inspection = CheckpointInspection(analysis_id=analysis_id, health="missing")
+    if not path.exists():
+        inspection.error = f"No analysis found for identifier {analysis_id!r}."
+        return inspection
+
+    lookup = {"configurable": {"thread_id": analysis_id}}
+    try:
+        async with factory.review_read_session() as checkpointer:
+            tup = await checkpointer.aget_tuple(lookup)
+    except FileNotFoundError:
+        inspection.error = f"No analysis found for identifier {analysis_id!r}."
+        return inspection
+    except sqlite3.Error as exc:
+        inspection.health = "corrupted"
+        inspection.error = f"corrupted checkpoint database: {exc.__class__.__name__}"
+        inspection.checkpoint_path = str(path)
+        return inspection
+    except Exception as exc:  # noqa: BLE001 - inspect must not crash the CLI
+        message = str(exc).lower()
+        inspection.checkpoint_path = str(path)
+        if "not a database" in message or "malformed" in message or "corrupt" in message:
+            inspection.health = "corrupted"
+            inspection.error = f"corrupted checkpoint database: {exc.__class__.__name__}"
+        else:
+            inspection.health = "incompatible"
+            inspection.error = f"incompatible checkpoint payload: {exc.__class__.__name__}"
+        return inspection
+
+    if tup is None:
+        inspection.error = f"No analysis found for identifier {analysis_id!r}."
+        inspection.checkpoint_path = str(path)
+        return inspection
+    try:
+        values = _channel_values(tup.checkpoint)
+    except Exception as exc:  # noqa: BLE001
+        inspection.health = "incompatible"
+        inspection.error = f"incompatible checkpoint payload: {exc.__class__.__name__}"
+        inspection.checkpoint_path = str(path)
+        return inspection
+    if values is None:
+        inspection.health = "incompatible"
+        inspection.error = "incompatible checkpoint payload: missing channel values"
+        inspection.checkpoint_path = str(path)
+        return inspection
+    version = str(values.get("architecture_version") or "")
+    if version and version != ARCHITECTURE_VERSION:
+        inspection.health = "incompatible"
+        inspection.error = (
+            f"checkpoint architecture_version {version!r} is not supported"
+        )
+        inspection.checkpoint_path = str(path)
+        return inspection
+    inspection.health = "ok"
+    inspection.state = values
+    inspection.checkpoint_path = str(path)
+    return inspection
 
 
 async def clear_analysis_thread(
@@ -26,13 +129,10 @@ async def clear_analysis_thread(
     """
     Drop LangGraph checkpoints for ``thread_id`` and reset auxiliary runtime files.
 
-    Used when ``analyze`` starts a new run so stale budgets, errors, and plans are
-    not merged into the fresh invocation.
+    Used when ``analyze`` starts a new run so stale state is not merged into the
+    fresh invocation.
     """
     await checkpointer.adelete_thread(thread_id)
-    BudgetLedgerStore(
-        settings.contract_analysis_db_path.parent / f"{thread_id}.ledger.sqlite"
-    ).clear()
     lock_path = settings.contract_analysis_db_path.parent / f"{thread_id}.resume.lock"
     if lock_path.exists():
         lock_path.unlink(missing_ok=True)
@@ -42,15 +142,28 @@ class CheckpointSession:
     """Async context manager that yields a configured ``AsyncSqliteSaver``."""
 
     def __init__(
-        self, db_path: Path, *, serde: SerializerProtocol | None = None
+        self,
+        db_path: Path,
+        *,
+        serde: SerializerProtocol | None = None,
+        read_only: bool = False,
     ) -> None:
         self._db_path = db_path
         self._serde = serde or build_checkpoint_serializer()
+        self._read_only = read_only
         self._conn: Any = None
         self._saver: AsyncSqliteSaver | None = None
 
     async def __aenter__(self) -> AsyncSqliteSaver:
         import aiosqlite
+
+        if self._read_only:
+            if not self._db_path.exists():
+                raise FileNotFoundError(f"checkpoint database not found: {self._db_path}")
+            uri = self._db_path.resolve().as_uri() + "?mode=ro"
+            self._conn = await aiosqlite.connect(uri, uri=True)
+            self._saver = AsyncSqliteSaver(self._conn, serde=self._serde)
+            return self._saver
 
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         _restrict_permissions(self._db_path)
@@ -77,10 +190,25 @@ class CheckpointFactory:
     def db_path(self) -> Path:
         return self._settings.contract_analysis_db_path
 
+    @property
+    def review_db_path(self) -> Path:
+        return review_checkpoint_path(self._settings.contract_analysis_db_path)
+
     def session(self) -> CheckpointSession:
+        """Open the architecture-v2 checkpoint file."""
+        return self.review_session()
+
+    def review_session(self) -> CheckpointSession:
+        """Open the architecture-v2 checkpoint file."""
         self._settings.ensure_runtime_dirs()
+        path = self.review_db_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return CheckpointSession(path, serde=self._serializer)
+
+    def review_read_session(self) -> CheckpointSession:
+        """Open the architecture-v2 checkpoint file read-only."""
         return CheckpointSession(
-            self._settings.contract_analysis_db_path, serde=self._serializer
+            self.review_db_path, serde=self._serializer, read_only=True
         )
 
     @property
@@ -109,54 +237,6 @@ class ResumeGuard:
         finally:
             if self._lock_path.exists():
                 self._lock_path.unlink(missing_ok=True)
-
-
-class BudgetLedgerStore:
-    """Persist in-flight LLM reservations across crashes."""
-
-    def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self._db_path = db_path
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
-
-    def _init_schema(self) -> None:
-        with sqlite3.connect(self._db_path) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS in_flight_llm (
-                    reservation_id TEXT PRIMARY KEY,
-                    payload TEXT NOT NULL
-                )
-                """
-            )
-            conn.commit()
-
-    def save(self, ledgers: list[LLMReservationLedger]) -> None:
-        with sqlite3.connect(self._db_path) as conn:
-            conn.execute("DELETE FROM in_flight_llm")
-            for ledger in ledgers:
-                conn.execute(
-                    "INSERT INTO in_flight_llm (reservation_id, payload) VALUES (?, ?)",
-                    (ledger.reservation_id, json.dumps(asdict(ledger))),
-                )
-            conn.commit()
-
-    def load(self) -> list[LLMReservationLedger]:
-        with sqlite3.connect(self._db_path) as conn:
-            rows = conn.execute(
-                "SELECT payload FROM in_flight_llm"
-            ).fetchall()
-        ledgers: list[LLMReservationLedger] = []
-        for (payload,) in rows:
-            data = json.loads(payload)
-            ledgers.append(LLMReservationLedger(**data))
-        return ledgers
-
-    def clear(self) -> None:
-        with sqlite3.connect(self._db_path) as conn:
-            conn.execute("DELETE FROM in_flight_llm")
-            conn.commit()
 
 
 def _restrict_permissions(path: Path) -> None:

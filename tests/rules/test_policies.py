@@ -6,11 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from contract_analysis.core.models import CompanyPolicy, SpecialistRole
 from contract_analysis.rules.policies import (
     PolicyLoadError,
     PolicyOutcome,
     load_company_policies,
+    load_company_policies_as_core,
 )
+from contract_analysis.rules.source import BundledRulebookSource
 
 
 def test_policy_outcome_enum_values() -> None:
@@ -57,6 +60,35 @@ policies:
     assert len(policies) == 2
     assert policies[0].operator == "gte"
     assert policies[1].comparison_field is None
+
+
+def test_policy_loads_without_assigned_agent(tmp_path: Path) -> None:
+    path = tmp_path / "no-agent.yaml"
+    path.write_text(
+        """
+policies:
+  - policy_id: POL-PAY
+    name: Payment period
+    applicable_contract_types:
+      - SERVICE_AGREEMENT
+    criteria:
+      - Invoices are payable within 30 days
+    evaluation_type: semantic
+    severity: MEDIUM
+    rationale: Fictional payment-period requirement supplied by the user
+    category: payment periods
+""",
+        encoding="utf-8",
+    )
+    policies = load_company_policies(path)
+    assert len(policies) == 1
+    assert policies[0].assigned_agent == SpecialistRole.COMPLETENESS
+    core_policies = load_company_policies_as_core(path)
+    assert isinstance(core_policies[0], CompanyPolicy)
+    assert core_policies[0].category == "payment periods"
+    source = BundledRulebookSource()
+    loaded = source.load_company_policies(path)
+    assert loaded[0].policy_id == "POL-PAY"
 
 
 @pytest.mark.parametrize(
@@ -123,3 +155,29 @@ def test_rejects_invalid_policy_configurations(
 def test_missing_policy_file_raises() -> None:
     with pytest.raises(PolicyLoadError, match="not found"):
         load_company_policies("/nonexistent/policies.yaml")
+
+
+def test_duplicate_policy_ids_are_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "dup.yaml"
+    path.write_text(
+        """
+policies:
+  - policy_id: POL-DUP
+    name: First
+    applicable_contract_types: [LEASE]
+    criteria: [Notice must be in writing]
+    evaluation_type: semantic
+    severity: LOW
+    rationale: first copy
+  - policy_id: POL-DUP
+    name: Second
+    applicable_contract_types: [LEASE]
+    criteria: [Notice must be in writing]
+    evaluation_type: semantic
+    severity: LOW
+    rationale: second copy
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(PolicyLoadError, match="duplicate policy_id"):
+        load_company_policies(path)

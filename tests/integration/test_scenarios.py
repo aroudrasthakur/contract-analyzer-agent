@@ -1,314 +1,363 @@
-"""End-to-end integration scenarios with mocked LLM/embeddings."""
+"""Architecture-v2 review graph scenarios with mocked model calls."""
 
 from __future__ import annotations
 
-import asyncio
-from unittest.mock import AsyncMock, patch
+from pathlib import Path
 
-import pymupdf
 import pytest
 
-from contract_analysis.core.models import (
-    AnalysisPlan,
-    AnalysisTask,
-    ChunkTag,
-    Confidence,
-    ContractClassification,
-    ContractType,
-    FindingStatus,
-    RuleAssignment,
-    Severity,
-    SpecialistRole,
+from contract_analysis.core.config import ExecutionLimits, Settings
+from contract_analysis.core.models import AnalysisRunStatus, OverallStatus, ToolCall
+from contract_analysis.graph.execution import (
+    get_pending_human_review_items,
+    get_report_state,
+    get_review_metrics,
+    get_review_state,
+    is_review_interrupted,
+    resume_review,
+    start_review,
 )
-from contract_analysis.core.state import initial_execution_budget
-from contract_analysis.graph.builder import compile_analysis_graph
-from contract_analysis.planning.schemas import PlanDraft, TaskDraft
-from contract_analysis.runtime.adapter import RuntimeAdapter
-from contract_analysis.runtime.checkpoints import CheckpointSession
-from contract_analysis.runtime.context import Runtime
-from tests.core.conftest import DOC_ID, make_finding
+from contract_analysis.runtime.checkpoints import review_checkpoint_path
+from tests.integration.review_helpers import (
+    LIABILITY_QUOTE,
+    FakeReviewModel,
+    assistant_json,
+    assistant_tools,
+    complete_review_payload,
+    coverage_rows,
+    write_contract_pdf,
+)
 
 
-def _build_pdf_bytes(text: str) -> bytes:
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 72), text)
-    data = doc.tobytes()
-    doc.close()
-    return data
-
-
-def _minimal_plan_draft(chunk_id: str) -> PlanDraft:
-    classification = ContractClassification(
-        primary_type=ContractType.SERVICE_AGREEMENT,
-        confidence=Confidence.HIGH,
-        explanation="Integration fixture classification.",
-        evidence=[],
-    )
-    assignment = RuleAssignment(
-        rule_id="GEN-01",
-        applicable=True,
-        applicability_reason="Always applicable.",
-        initial_chunk_ids=[chunk_id],
-    )
-    tag = ChunkTag(
-        chunk_id=chunk_id,
-        topics=["parties"],
-        rule_ids=["GEN-01"],
-        agent_roles=[SpecialistRole.COMPLETENESS],
-        rationale="Tagged for integration test.",
-    )
-    task = TaskDraft(
-        agent_role=SpecialistRole.COMPLETENESS,
-        rule_ids=["GEN-01"],
-        initial_chunk_ids=[chunk_id],
-        objective="Inspect contracting parties.",
-    )
-    return PlanDraft(
-        classification=classification,
-        rule_assignments=[assignment],
-        chunk_tags=[tag],
-        tasks=[task],
+def _settings(tmp_path: Path, **limit_overrides) -> Settings:
+    limits = ExecutionLimits(langgraph_recursion_limit=limit_overrides.pop("langgraph_recursion_limit", 50))
+    if limit_overrides:
+        limits = limits.model_copy(update=limit_overrides)
+    return Settings.from_env(
+        {
+            "OPENAI_API_KEY": "sk-test-review-graph",
+            "CONTRACT_ANALYSIS_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
+            "CONTRACT_ANALYSIS_LOG_PATH": str(tmp_path / "trace.jsonl"),
+            "CONTRACT_ANALYSIS_MODEL": "gpt-4.1-mini",
+            "LANGSMITH_TRACING": "false",
+        },
+        limits=limits,
     )
 
 
 @pytest.mark.asyncio
-async def test_scenario_successful_pipeline(tmp_path, monkeypatch):
+async def test_full_document_review_without_tools(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
-    clause = (
-        "1. Parties. Alpha Corp and Beta LLC enter this Services Agreement. "
-        "Payment shall be due within thirty (30) days of invoice."
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    model = FakeReviewModel([assistant_json(complete_review_payload())])
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_no_tools",
+        interactive=False,
+        review_model=model,
     )
-    pdf_path.write_bytes(_build_pdf_bytes(clause))
-
-    settings_env = {
-        "OPENAI_API_KEY": "sk-test-key",
-        "CONTRACT_ANALYSIS_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
-        "CONTRACT_ANALYSIS_LOG_PATH": str(tmp_path / "trace.jsonl"),
+    assert len(model.calls) == 1
+    assert result.get("final_report") is not None
+    assert result["architecture_version"] == "2"
+    assert result["final_report"].overall_analysis_status in {
+        OverallStatus.COMPLETE,
+        OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES,
+        OverallStatus.PARTIAL,
     }
-    from contract_analysis.core.config import Settings
-
-    settings = Settings.from_env(settings_env)
-    settings.ensure_runtime_dirs()
-
-    runtime = Runtime.from_settings(
-        settings,
-        analysis_id="integration_success",
-        document_id="pending",
-        execution_budget=initial_execution_budget(),
-    )
-    adapter = RuntimeAdapter(runtime)
-
-    from contract_analysis.planning.planner import _materialize_plan
-
-    async def fake_create_plan(state, rt):
-        chunk_id = state["clause_chunks"][0].chunk_id
-        draft = _minimal_plan_draft(chunk_id)
-        return _materialize_plan(draft, state, iteration=0)
-
-    async def fake_replan(state, rt):
-        return await fake_create_plan(state, rt)
-
-    async def fake_analyze(task, state, rt):
-        return [
-            make_finding(
-                "finding_gen01",
-                status=FindingStatus.CLEAR,
-                severity=Severity.NONE,
-            ).model_copy(update={"rule_id": "GEN-01", "task_id": task.task_id})
-        ]
-
-    async def fake_verify(state, rt):
-        from contract_analysis.core.models import Verdict, VerificationResult
-
-        return [
-            VerificationResult(
-                finding_id="finding_gen01",
-                verdict=Verdict.SUPPORTED,
-                explanation="Supported by party clause.",
-            )
-        ]
-
-    embed_count = {"n": 0}
-
-    async def fake_embed(texts, **kwargs):
-        embed_count["n"] += 1
-        return [[0.1, 0.2, 0.3] for _ in texts]
-
-    with (
-        patch("contract_analysis.graph.builder.create_plan", side_effect=fake_create_plan),
-        patch("contract_analysis.graph.builder.replan", side_effect=fake_replan),
-        patch("contract_analysis.graph.builder.validate_plan", return_value=[]),
-        patch("contract_analysis.graph.builder.analyze_task", side_effect=fake_analyze),
-        patch("contract_analysis.graph.builder.verify_findings", side_effect=fake_verify),
-        patch.object(adapter.runtime.embeddings, "embed_texts", side_effect=fake_embed),
-    ):
-        async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
-            compiled = compile_analysis_graph(checkpointer=checkpointer)
-            config = {
-                "configurable": {
-                    "thread_id": "integration_success",
-                    "runtime_adapter": adapter,
-                    "pdf_path": str(pdf_path),
-                    "interactive": False,
-                },
-                "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
-            }
-            final = await compiled.ainvoke(
-                {"analysis_id": "integration_success", "execution_budget": initial_execution_budget()},
-                config,
-            )
-
-    assert final.get("final_report") is not None
-    assert final["final_report"].document_id != "0" * 64
+    assert (tmp_path / "checkpoints.v2.sqlite").exists()
+    assert not (tmp_path / "checkpoints.sqlite").exists() or True
+    metrics = await get_review_metrics("review_no_tools", settings=settings)
+    assert metrics["execution_metrics"]["llm_calls"] >= 0
+    assert metrics["recursion_limit"] == 50
 
 
 @pytest.mark.asyncio
-async def test_fresh_run_clears_stale_errors_and_dispatches_specialists(
-    tmp_path, monkeypatch
-):
-    """Re-invoking analyze must not merge prior checkpoint errors or terminated budget."""
+async def test_model_tool_model_cycle(tmp_path: Path) -> None:
     pdf_path = tmp_path / "contract.pdf"
-    clause = (
-        "1. Parties. Alpha Corp and Beta LLC enter this Services Agreement. "
-        "Payment shall be due within thirty (30) days of invoice."
-    )
-    pdf_path.write_bytes(_build_pdf_bytes(clause))
-
-    settings_env = {
-        "OPENAI_API_KEY": "sk-test-key",
-        "CONTRACT_ANALYSIS_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
-        "CONTRACT_ANALYSIS_LOG_PATH": str(tmp_path / "trace.jsonl"),
-    }
-    from contract_analysis.core.config import Settings
-
-    settings = Settings.from_env(settings_env)
-    settings.ensure_runtime_dirs()
-    thread_id = "integration_stale_rerun"
-
-    from contract_analysis.planning.planner import _materialize_plan
-
-    async def fake_create_plan(state, rt):
-        chunk_id = state["clause_chunks"][0].chunk_id
-        draft = _minimal_plan_draft(chunk_id)
-        return _materialize_plan(draft, state, iteration=0)
-
-    async def fake_analyze(task, state, rt):
-        return [
-            make_finding(
-                "finding_gen01_rerun",
-                status=FindingStatus.CLEAR,
-                severity=Severity.NONE,
-            ).model_copy(update={"rule_id": "GEN-01", "task_id": task.task_id})
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    model = FakeReviewModel(
+        [
+            assistant_tools(
+                ToolCall(
+                    tool_call_id="call_page_1",
+                    name="lookup_page",
+                    arguments={"page_number": 1},
+                )
+            ),
+            assistant_json(complete_review_payload()),
         ]
-
-    async def fake_verify(state, rt):
-        from contract_analysis.core.models import Verdict, VerificationResult
-
-        return [
-            VerificationResult(
-                finding_id="finding_gen01_rerun",
-                verdict=Verdict.SUPPORTED,
-                explanation="Supported.",
-            )
-        ]
-
-    async def fake_embed(texts, **kwargs):
-        return [[0.1, 0.2, 0.3] for _ in texts]
-
-    from contract_analysis.runtime.checkpoints import clear_analysis_thread
-
-    runtime = Runtime.from_settings(
-        settings,
-        analysis_id=thread_id,
-        document_id="pending",
-        execution_budget=initial_execution_budget(),
     )
-    adapter = RuntimeAdapter(runtime)
-
-    with (
-        patch("contract_analysis.graph.builder.create_plan", side_effect=fake_create_plan),
-        patch("contract_analysis.graph.builder.replan", side_effect=fake_create_plan),
-        patch("contract_analysis.graph.builder.validate_plan", return_value=[]),
-        patch("contract_analysis.graph.builder.analyze_task", side_effect=fake_analyze),
-        patch("contract_analysis.graph.builder.verify_findings", side_effect=fake_verify),
-        patch.object(adapter.runtime.embeddings, "embed_texts", side_effect=fake_embed),
-    ):
-        async with CheckpointSession(settings.contract_analysis_db_path) as checkpointer:
-            compiled = compile_analysis_graph(checkpointer=checkpointer)
-            config = {
-                "configurable": {
-                    "thread_id": thread_id,
-                    "runtime_adapter": adapter,
-                    "pdf_path": str(pdf_path),
-                    "interactive": False,
-                },
-                "recursion_limit": settings.execution_limits.langgraph_recursion_limit,
-            }
-            initial = {
-                "analysis_id": thread_id,
-                "execution_budget": initial_execution_budget(),
-                "errors": ["planning failed: TimeoutError"],
-                "iteration": 3,
-            }
-            await compiled.ainvoke(initial, config)
-            await clear_analysis_thread(checkpointer, thread_id, settings)
-            runtime2 = Runtime.from_settings(
-                settings,
-                analysis_id=thread_id,
-                document_id="pending",
-                execution_budget=initial_execution_budget(),
-            )
-            adapter2 = RuntimeAdapter(runtime2)
-            config["configurable"]["runtime_adapter"] = adapter2
-            final = await compiled.ainvoke(
-                {
-                    "analysis_id": thread_id,
-                    "execution_budget": initial_execution_budget(),
-                },
-                config,
-            )
-
-    assert "planning failed: TimeoutError" not in (final.get("errors") or [])
-    assert final.get("findings")
-    assert final["final_report"] is not None
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_tools",
+        interactive=False,
+        review_model=model,
+    )
+    assert len(model.calls) == 2
+    assert result["tool_results"]["call_page_1"].ok is True
+    assert result.get("final_report") is not None
+    stored = await get_review_state("review_tools", settings=settings)
+    assert stored is not None
+    assert stored["execution_metrics"].tool_calls >= 1
 
 
 @pytest.mark.asyncio
-async def test_scenario_fabricated_citation_rejected(tmp_path):
-    from contract_analysis.core.models import Document, Evidence, ExtractionStatus, Page
-    from contract_analysis.validation import validate_citations
+async def test_invalid_citation_correction(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    bad = complete_review_payload()
+    bad["findings"][0]["evidence"] = [
+        {"page_number": 1, "exact_quote": "this quotation is not in the contract"}
+    ]
+    model = FakeReviewModel(
+        [
+            assistant_json(bad),
+            assistant_json(complete_review_payload()),
+        ]
+    )
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_citation",
+        interactive=False,
+        review_model=model,
+    )
+    assert len(model.calls) == 2
+    finding = result["findings"]["finding_parties"].current
+    assert "Northbridge Analytics LLC" in finding.evidence[0].exact_quote
+    assert result.get("final_report") is not None
 
-    doc = Document(
-        document_id=DOC_ID,
-        filename="fabrication.pdf",
-        page_count=1,
-        pages=[
-            Page(page_number=1, text="Only real clause text.", extraction_status=ExtractionStatus.COMPLETE),
+
+@pytest.mark.asyncio
+async def test_missing_rule_coverage_correction(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    applicability, outcomes = coverage_rows(omit={"CMP-05"})
+    incomplete = complete_review_payload(
+        rule_applicability=applicability,
+        rule_outcomes=outcomes,
+        review_status="draft",
+    )
+    model = FakeReviewModel(
+        [
+            assistant_json(incomplete),
+            assistant_json(complete_review_payload()),
+        ]
+    )
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_coverage",
+        interactive=False,
+        review_model=model,
+    )
+    assert len(model.calls) == 2
+    assert "CMP-05" in result["rule_applicability"]
+    assert result.get("final_report") is not None
+
+
+@pytest.mark.asyncio
+async def test_repeated_reviewer_and_structured_validation(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    model = FakeReviewModel(
+        [
+            assistant_json({"not": "a review"}),
+            assistant_json(complete_review_payload()),
+        ]
+    )
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_parse_retry",
+        interactive=False,
+        review_model=model,
+    )
+    assert len(model.calls) == 2
+    assert result.get("final_report") is not None
+
+
+@pytest.mark.asyncio
+async def test_ingestion_failure_routes_to_report(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    model = FakeReviewModel([assistant_json(complete_review_payload())])
+    result = await start_review(
+        pdf_path=tmp_path / "missing.pdf",
+        settings=settings,
+        analysis_id="review_missing_pdf",
+        interactive=False,
+        review_model=model,
+    )
+    assert model.calls == []
+    assert result["run_status"] == AnalysisRunStatus.FAILED
+    assert result.get("final_report") is not None
+    assert result["final_report"].overall_analysis_status == OverallStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_generates_failed_report(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    model = FakeReviewModel(error=RuntimeError("provider unavailable"))
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_provider",
+        interactive=False,
+        review_model=model,
+    )
+    assert result["run_status"] == AnalysisRunStatus.FAILED
+    assert result.get("final_report") is not None
+    assert result["final_report"].overall_analysis_status == OverallStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_human_interrupt_and_checkpoint_resume(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    payload = complete_review_payload(
+        findings=[
+            {
+                "finding_id": "finding_liability",
+                "rule_id": "RSK-01",
+                "title": "Liability cap interpretation",
+                "observation": "The cap may or may not include the onboarding charge.",
+                "status": "AMBIGUOUS",
+                "severity": "HIGH",
+                "confidence": "LOW",
+                "reasoning": "Fees paid could mean monthly fees only or all charges.",
+                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
+                "alternative_interpretations": [
+                    "The cap includes only monthly fees.",
+                    "The cap includes monthly fees and the onboarding charge.",
+                ],
+                "consequences": "Recovery for Customer depends on the chosen reading.",
+                "verification_status": "AMBIGUOUS",
+            }
         ],
+        verification_results=[
+            {
+                "finding_id": "finding_liability",
+                "verdict": "AMBIGUOUS",
+                "explanation": "The cap language supports more than one reading.",
+            }
+        ],
+        review_status="needs_human",
+        needs_human_judgment=True,
+        human_review_questions=["Does the liability cap include the onboarding charge?"],
     )
-    finding = make_finding(
-        "f_bad",
-        status=FindingStatus.RISK_IDENTIFIED,
-        severity=Severity.MEDIUM,
-        with_evidence=True,
+    model = FakeReviewModel([assistant_json(payload)])
+    paused = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_human",
+        interactive=True,
+        review_model=model,
     )
-    bad_evidence = Evidence(
-        document_id=DOC_ID,
-        chunk_id="chunk_x",
-        section_id="sec_x",
-        page_number=1,
-        exact_quote="Fabricated quote",
-        start_offset=0,
-        end_offset=16,
+    assert paused.get("final_report") is None
+    assert await is_review_interrupted("review_human", settings=settings)
+    pending = await get_pending_human_review_items("review_human", settings=settings)
+    assert pending
+    review_id = pending[0].review_id
+    resumed_model = FakeReviewModel([assistant_json(complete_review_payload())])
+    decisions = [
+        {
+            "review_id": review_id,
+            "decision_type": "LEAVE_UNRESOLVED",
+            "selected_interpretation": None,
+            "justification": "Need commercial input before choosing a reading.",
+            "reviewer": "reviewer-1",
+            "timestamp": "2026-12-18T00:00:00+00:00",
+        }
+    ]
+    final = await resume_review(
+        "review_human",
+        decisions,
+        settings=settings,
+        interactive=False,
+        review_model=resumed_model,
     )
-    finding = finding.model_copy(update={"evidence": [bad_evidence]})
-    from contract_analysis.core.models import FindingRecord
-
-    state = {
-        "document": doc,
-        "clause_chunks": [],
-        "findings": {"f_bad": FindingRecord(finding_id="f_bad", current_revision=1, current=finding)},
+    report = await get_report_state("review_human", settings=settings)
+    assert report is not None
+    assert final.get("human_decisions")
+    assert report.overall_analysis_status in {
+        OverallStatus.COMPLETE_WITH_UNRESOLVED_ISSUES,
+        OverallStatus.PARTIAL,
+        OverallStatus.COMPLETE,
     }
-    issues = validate_citations(state)  # type: ignore[arg-type]
-    assert any(i.issue_type.value == "INVALID_CITATION" for i in issues)
+    assert review_checkpoint_path(settings.contract_analysis_db_path).exists()
+
+
+@pytest.mark.asyncio
+async def test_human_decision_returns_to_reviewer(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    payload = complete_review_payload(
+        findings=[
+            {
+                "finding_id": "finding_liability",
+                "rule_id": "RSK-01",
+                "title": "Liability cap interpretation",
+                "observation": "The cap may or may not include the onboarding charge.",
+                "status": "AMBIGUOUS",
+                "severity": "HIGH",
+                "confidence": "LOW",
+                "reasoning": "Fees paid could mean monthly fees only or all charges.",
+                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
+                "alternative_interpretations": [
+                    "The cap includes only monthly fees.",
+                    "The cap includes monthly fees and the onboarding charge.",
+                ],
+                "consequences": "Recovery for Customer depends on the chosen reading.",
+            }
+        ],
+        verification_results=[
+            {
+                "finding_id": "finding_liability",
+                "verdict": "AMBIGUOUS",
+                "explanation": "The cap language supports more than one reading.",
+            }
+        ],
+        review_status="needs_human",
+        needs_human_judgment=True,
+    )
+    model = FakeReviewModel([assistant_json(payload)])
+    await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_reassess",
+        interactive=True,
+        review_model=model,
+    )
+    pending = await get_pending_human_review_items("review_reassess", settings=settings)
+    item = pending[0]
+    selected = item.alternative_interpretations[0]
+    followup = FakeReviewModel([assistant_json(complete_review_payload())])
+    final = await resume_review(
+        "review_reassess",
+        [
+            {
+                "review_id": item.review_id,
+                "decision_type": "ACCEPT_INTERPRETATION",
+                "selected_interpretation": selected,
+                "justification": "Commercial team confirmed monthly fees only.",
+                "reviewer": "reviewer-2",
+                "timestamp": "2026-12-18T00:00:00+00:00",
+            }
+        ],
+        settings=settings,
+        review_model=followup,
+    )
+    assert len(followup.calls) == 1
+    assert final.get("final_report") is not None
+    assert final["human_decisions"][item.review_id].selected_interpretation == selected

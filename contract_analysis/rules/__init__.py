@@ -33,9 +33,11 @@ from contract_analysis.rules.registry import (
 )
 from contract_analysis.rules.schema import (
     CompanyPolicyGuidance,
+    DefaultRuleSemantics,
     GeneralFindingRequirements,
     OperationalRule,
     OperationalRulebook,
+    ToolAndContextDependencies,
 )
 from contract_analysis.rules.source import BundledRulebookSource
 
@@ -46,6 +48,7 @@ __all__ = [
     "APPLICABILITY_RULE_IDS",
     "BundledRulebookSource",
     "CompanyPolicyGuidance",
+    "DefaultRuleSemantics",
     "EvaluationType",
     "GeneralFindingRequirements",
     "MANDATORY_RULE_IDS",
@@ -57,6 +60,7 @@ __all__ = [
     "RULE_PREFIX_TO_ROLE",
     "RulebookLoadError",
     "SUPPORTED_OPERATORS",
+    "ToolAndContextDependencies",
     "ValidatedCompanyPolicy",
     "compatibility_assigned_agent",
     "expected_agent_for_rule",

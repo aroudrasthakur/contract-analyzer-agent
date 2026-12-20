@@ -150,7 +150,7 @@ async def test_clean_contract_complete_coverage_without_human_review(tmp_path: P
     assert finding.evidence[0].chunk_id == ""
     assert finding.verification_status.value == "SUPPORTED"
     assert finding.evidence[0].citation_match.value in {"EXACT", "UNCHECKED"}
-    assert len(load_general_rules()) == 27
+    assert len(load_general_rules()) == 31
     nodes = set(compile_review_graph().get_graph().nodes) - {"__start__", "__end__"}
     assert nodes == set(REVIEW_GRAPH_NODES)
 

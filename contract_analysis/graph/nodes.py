@@ -412,7 +412,7 @@ async def initialize_review_node(state: ReviewState, config: RunnableConfig) -> 
         working: ReviewState = dict(state)  # type: ignore[assignment]
         working["review_rules"] = rules
         working["company_policies"] = policies
-        working["rulebook_version"] = book.rulebook_version or "general-27"
+        working["rulebook_version"] = book.rulebook_version or "general-31"
         working["architecture_version"] = ARCHITECTURE_VERSION
         working["analysis_id"] = str(state.get("analysis_id") or _cfg(config).get("thread_id"))
         working["recursion_limit"] = recursion_limit

@@ -186,7 +186,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
         thread_id="rev",
         document_hash="ab" * 32,
         model=app_settings.contract_analysis_model,
-        rulebook_version="general-27",
+        rulebook_version="2.2",
         recursion_limit=50,
     )
     client = FakeOpenAIClient()
@@ -358,7 +358,7 @@ def test_metrics_survive_checkpoint_round_trip(sample_document) -> None:
         thread_id="rev",
         document_hash=sample_document.document_id,
         model="gpt-4.1-mini",
-        rulebook_version="general-27",
+        rulebook_version="2.2",
         recursion_limit=50,
     )
     inst.collector.record_llm(

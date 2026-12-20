@@ -19,7 +19,7 @@ The application uses one review agent. Do not add planning, dispatch, specialist
 ```text
 User-supplied PDF
   -> full-document extraction
-  -> advanced 27-rule rulebook
+  -> advanced 31-rule rulebook
   -> single LangGraph review agent
   -> optional deterministic tools
   -> structured validation
@@ -75,7 +75,7 @@ flowchart TD
 | Node | Behavior |
 |------|----------|
 | `parse_document` | PyMuPDF extraction. Persist `Document`. Unsupported context or parse failure routes to `generate_report` with `FAILED` or incomplete status. |
-| `initialize_review` | Load the 27-rule book and optional company policy. Seed conversation state with the full marked contract. No model call. |
+| `initialize_review` | Load the 31-rule book and optional company policy. Seed conversation state with the full marked contract. No model call. |
 | `review_agent` | One model interaction. Write messages, pending tool calls, classification, applicability, outcomes, and findings. |
 | `execute_tools` | Run pending calculator, page lookup, or exact text lookup. Write tool results. Return to `review_agent`. |
 | `validate_review` | Deterministic citation and coverage checks. If more investigation is warranted, store structured `validation_feedback` and return to `review_agent`. |
@@ -98,13 +98,13 @@ OCR for scanned PDFs is not implemented. Unreadable pages stay flagged and restr
 
 ## Review criteria
 
-All 27 general review rule identifiers remain in `contract_analysis/rules/general_review_rules.yaml`:
+All 31 general review rule identifiers remain in `contract_analysis/rules/general_review_rules.yaml`:
 
 - GEN-01, GEN-02, GEN-03
 - FIN-01, FIN-02, FIN-03, FIN-04
 - LIF-01, LIF-02, LIF-03, LIF-04
-- OBL-01, OBL-02, OBL-03, OBL-04
-- RSK-01, RSK-02, RSK-03, RSK-04, RSK-05, RSK-06, RSK-07
+- OBL-01, OBL-02, OBL-03, OBL-04, OBL-05
+- RSK-01, RSK-02, RSK-03, RSK-04, RSK-05, RSK-06, RSK-07, RSK-08, RSK-09, RSK-10
 - CMP-01, CMP-02, CMP-03, CMP-04, CMP-05
 
 Mandatory rules: GEN-01 through GEN-03 and CMP-01 through CMP-05. They must never be marked not applicable.
@@ -257,7 +257,7 @@ Do not claim review quality, speed, or cost without measured evidence.
 |----------|----------|---------|
 | `OPENAI_API_KEY` | yes | — |
 | `CONTRACT_ANALYSIS_MODEL` | no | `gpt-5.4-mini` |
-| `CONTRACT_ANALYSIS_REASONING_EFFORT` | no | `medium` |
+| `CONTRACT_ANALYSIS_REASONING_EFFORT` | no | `low` |
 | `CONTRACT_ANALYSIS_DB_PATH` | no | `.runtime/checkpoints.sqlite` |
 | `CONTRACT_ANALYSIS_LOG_PATH` | no | `.runtime/trace.jsonl` |
 | `LANGSMITH_TRACING` | no | off |
@@ -297,7 +297,7 @@ Runtime artifacts live under `.runtime/` (gitignored). `.env` and secrets stay g
 |------|----------------|
 | `contract_analysis/core/` | Pydantic models, config, `ReviewState`, reducers, checkpoint serializer |
 | `contract_analysis/ingestion/` | `parse_pdf`, full-document text, exact lookup |
-| `contract_analysis/rules/` | 27-rule book, loaders, company policy |
+| `contract_analysis/rules/` | 31-rule book, loaders, company policy |
 | `contract_analysis/agents/` | Single review agent, prompt, feedback |
 | `contract_analysis/tools/` | Deterministic calculator and review tools |
 | `contract_analysis/validation/` | Coverage, citations, company policy evaluation |

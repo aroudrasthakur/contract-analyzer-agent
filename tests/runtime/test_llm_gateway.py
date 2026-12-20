@@ -82,7 +82,7 @@ async def test_openai_review_model_uses_configured_model_and_records_tokens(sett
     assert client.calls[0]["text"]["format"]["type"] == "json_schema"
     assert client.calls[0]["text"]["format"]["strict"] is True
     assert "json_object" not in str(client.calls[0]["text"])
-    assert client.calls[0]["reasoning"]["effort"] == "medium"
+    assert client.calls[0]["reasoning"]["effort"] == settings.contract_analysis_reasoning_effort
     assert client.calls[0]["include"] == ["reasoning.encrypted_content"]
     assert "temperature" not in client.calls[0]
     assert turn.message.role == "assistant"

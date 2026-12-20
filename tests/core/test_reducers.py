@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contract_analysis.core.models import FindingStatus, Severity
+from contract_analysis.core.models import FindingStatus
 from contract_analysis.core.reducers import append_unique, merge_findings
 from tests.core.conftest import make_finding
 
@@ -8,7 +8,7 @@ from tests.core.conftest import make_finding
 def test_merge_findings_revision_history() -> None:
     first = make_finding("f1", status=FindingStatus.CLEAR)
     second = first.model_copy(
-        update={"observation": "Updated observation", "severity": Severity.LOW}
+        update={"observation": "Updated observation", "reasoning": "Revised reading."}
     )
     merged_once = merge_findings({}, first)
     merged_twice = merge_findings(merged_once, second)

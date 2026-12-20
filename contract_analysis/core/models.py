@@ -370,8 +370,10 @@ class Finding(BaseModel):
                 raise ValueError("RISK_IDENTIFIED requires severity above NONE")
             if not self.evidence:
                 raise ValueError("RISK_IDENTIFIED requires at least one evidence item")
+        elif self.status == FindingStatus.CLEAR:
+            if self.severity != Severity.NONE:
+                raise ValueError("CLEAR requires severity NONE")
         elif self.status in (
-            FindingStatus.CLEAR,
             FindingStatus.NOT_APPLICABLE,
             FindingStatus.MISSING,
         ):

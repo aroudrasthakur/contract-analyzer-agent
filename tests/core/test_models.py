@@ -95,6 +95,36 @@ def test_clear_finding_rejects_high_severity() -> None:
         )
 
 
+def test_clear_finding_requires_severity_none() -> None:
+    with pytest.raises(ValidationError, match="CLEAR requires severity NONE"):
+        Finding(
+            finding_id="f1",
+            task_id="t1",
+            agent_role="FINANCIAL",
+            rule_id="r1",
+            title="t",
+            observation="o",
+            status=FindingStatus.CLEAR,
+            severity=Severity.LOW,
+            reasoning="r",
+        )
+
+
+def test_missing_finding_rejects_medium_severity() -> None:
+    with pytest.raises(ValidationError, match="MISSING allows severity NONE or LOW only"):
+        Finding(
+            finding_id="f1",
+            task_id="t1",
+            agent_role="FINANCIAL",
+            rule_id="r1",
+            title="t",
+            observation="o",
+            status=FindingStatus.MISSING,
+            severity=Severity.MEDIUM,
+            reasoning="r",
+        )
+
+
 def test_human_decision_requires_timezone() -> None:
     with pytest.raises(ValidationError):
         HumanDecision(

@@ -38,7 +38,7 @@ def test_revised_events_include_correlation_and_operation(tmp_path: Path) -> Non
             "architecture_version": "2",
             "git_commit": "deadbeef",
             "model": "gpt-4.1-mini",
-            "rulebook_version": "general-27",
+            "rulebook_version": "2.2",
             "policy_version": "POL-1",
             "current_operation": "review_agent",
             "execution_status": "in_progress",

@@ -136,10 +136,9 @@ def _validate_rulebook(book: OperationalRulebook) -> None:
                 )
         else:
             joined = " ".join(rule.applicability_criteria).lower()
-            if "not sufficient" not in joined and "not grounds" not in joined:
+            if "applicable" not in joined:
                 raise RulebookLoadError(
-                    f"{rule.rule_id} must state that missing language is not "
-                    "sufficient justification for NOT_APPLICABLE"
+                    f"{rule.rule_id} must state when the optional rule is applicable"
                 )
 
     loaded_ids = {rule.rule_id for rule in book.rules}
@@ -151,6 +150,12 @@ def _validate_rulebook(book: OperationalRulebook) -> None:
         )
     if not MANDATORY_RULE_IDS <= loaded_ids:
         raise RulebookLoadError("mandatory rules are missing from the rulebook")
+    instructions = " ".join(book.general_finding_requirements.instructions).lower()
+    if "missing language" not in instructions or "scope reason" not in instructions:
+        raise RulebookLoadError(
+            "general finding requirements must state that missing language is not "
+            "a scope reason for NOT_APPLICABLE"
+        )
 
 
 @lru_cache(maxsize=1)
@@ -170,6 +175,7 @@ def load_operational_rulebook() -> OperationalRulebook:
     payload = {
         "rulebook_version": raw.get("rulebook_version", ""),
         "categories": raw.get("categories", []),
+        "tool_and_context_dependencies": raw.get("tool_and_context_dependencies"),
         "general_finding_requirements": raw.get("general_finding_requirements"),
         "company_policy_evaluation": raw.get("company_policy_evaluation"),
         "rules": parsed_rules,
@@ -184,7 +190,7 @@ def load_operational_rulebook() -> OperationalRulebook:
 
 
 def load_operational_rules() -> list[OperationalRule]:
-    """Return all 27 operational rules for the single review agent."""
+    """Return all operational rules for the single review agent."""
     return list(load_operational_rulebook().rules)
 
 

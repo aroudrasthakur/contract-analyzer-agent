@@ -52,7 +52,7 @@ class EvidenceValidation(Protocol):
 
 
 class RulebookSource(Protocol):
-    """Workstream B. The 27 general rules and optional company policies."""
+    """Workstream B. The 31 general rules and optional company policies."""
 
     def load_general_rules(self) -> list[ReviewRule]:
         """Return every general rule, including GEN-01..03 and CMP-01..05."""

@@ -27,6 +27,12 @@ POLICY_OUTCOME_NAMES: tuple[str, ...] = (
     "NOT_APPLICABLE",
 )
 
+CONFIDENCE_LEVELS: tuple[str, ...] = (
+    "HIGH",
+    "MEDIUM",
+    "LOW",
+)
+
 
 def _non_blank_text(value: str) -> str:
     if not value.strip():
@@ -102,14 +108,46 @@ class OperationalRule(BaseModel):
         return self.model_dump(mode="json")
 
 
+class DefaultRuleSemantics(BaseModel):
+    """Default applicability, evidence, escalation, and unverified semantics."""
+
+    model_config = _BASE
+
+    applicability: str
+    evidence: str
+    escalation: str
+    unverified: str
+
+    @field_validator("applicability", "evidence", "escalation", "unverified")
+    @classmethod
+    def required_text(cls, value: str) -> str:
+        return _non_blank_text(value)
+
+
+class ToolAndContextDependencies(BaseModel):
+    """How the reviewer may use tools, extraction metadata, and page availability."""
+
+    model_config = _BASE
+
+    instructions: list[str]
+
+    @field_validator("instructions")
+    @classmethod
+    def required_lists(cls, value: list[str]) -> list[str]:
+        return _non_empty_text_list(value, field_name="instructions")
+
+
 class GeneralFindingRequirements(BaseModel):
     """Rulebook-level instructions that apply to every review outcome."""
 
     model_config = _BASE
 
     instructions: list[str]
+    materiality_definition: str
+    default_rule_semantics: DefaultRuleSemantics
     classifications: dict[str, str]
     confidence_independent_of_severity: bool = True
+    confidence_scale: dict[str, str]
     severity_guidance: str
     citation_requirements: list[str]
     financial_arithmetic: str
@@ -121,6 +159,7 @@ class GeneralFindingRequirements(BaseModel):
         return _non_empty_text_list(value, field_name=info.field_name)
 
     @field_validator(
+        "materiality_definition",
         "severity_guidance",
         "financial_arithmetic",
         "legal_invalidity_prohibition",
@@ -143,6 +182,21 @@ class GeneralFindingRequirements(BaseModel):
             if not str(text).strip():
                 raise ValueError(f"classification {name} must have a non-blank description")
         return {name: str(value[name]).strip() for name in FINDING_CLASSIFICATIONS}
+
+    @field_validator("confidence_scale")
+    @classmethod
+    def known_confidence_levels(cls, value: dict[str, str]) -> dict[str, str]:
+        missing = [name for name in CONFIDENCE_LEVELS if name not in value]
+        extra = [name for name in value if name not in CONFIDENCE_LEVELS]
+        if missing or extra:
+            raise ValueError(
+                "confidence_scale must be exactly "
+                f"{list(CONFIDENCE_LEVELS)}; missing={missing} extra={extra}"
+            )
+        for name, text in value.items():
+            if not str(text).strip():
+                raise ValueError(f"confidence {name} must have a non-blank description")
+        return {name: str(value[name]).strip() for name in CONFIDENCE_LEVELS}
 
 
 class CompanyPolicyGuidance(BaseModel):
@@ -183,6 +237,7 @@ class OperationalRulebook(BaseModel):
 
     rulebook_version: str
     categories: list[str]
+    tool_and_context_dependencies: ToolAndContextDependencies
     general_finding_requirements: GeneralFindingRequirements
     company_policy_evaluation: CompanyPolicyGuidance
     rules: list[OperationalRule] = Field(default_factory=list)

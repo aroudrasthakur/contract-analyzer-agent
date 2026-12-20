@@ -1,4 +1,4 @@
-"""Concrete RulebookSource for the bundled 27-rule book and optional policies."""
+"""Concrete RulebookSource for the bundled 31-rule book and optional policies."""
 
 from __future__ import annotations
 

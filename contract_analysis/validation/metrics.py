@@ -73,7 +73,7 @@ class CitationValidationMetrics:
 
 @dataclass(frozen=True)
 class ReviewCoverageMetrics:
-    """Rule-coverage counts for the 27-rule book on the revised path."""
+    """Rule-coverage counts for the 31-rule book on the revised path."""
 
     total_rules: int
     mandatory_rules: int

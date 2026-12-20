@@ -81,6 +81,9 @@ def build_document_prefix(
             {
                 "rulebook_version": book.rulebook_version,
                 "categories": book.categories,
+                "tool_and_context_dependencies": book.tool_and_context_dependencies.model_dump(
+                    mode="json"
+                ),
                 "general_finding_requirements": book.general_finding_requirements.model_dump(
                     mode="json"
                 ),

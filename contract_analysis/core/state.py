@@ -124,7 +124,7 @@ def initial_review_state(
     analysis_id: str | None = None,
     review_rules: list[ReviewRule] | None = None,
     company_policies: list[CompanyPolicy] | None = None,
-    rulebook_version: str = "general-27",
+    rulebook_version: str = "general-31",
     recursion_limit: int = 50,
 ) -> ReviewState:
     """State after a successful parse, before initialize_review."""

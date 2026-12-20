@@ -15,6 +15,7 @@ from contract_analysis.runtime.checkpoints import (
     REVIEW_CHECKPOINT_NAMESPACE,
     CheckpointFactory,
     ResumeGuard,
+    checkpoint_id_timestamp,
     clear_analysis_thread,
     review_checkpoint_path,
 )
@@ -71,6 +72,13 @@ def test_checkpoint_serializer_allowlist_covers_document(sample_document) -> Non
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         serializer.loads_typed(payload)
+
+
+def test_checkpoint_id_timestamp_reads_uuid_v6() -> None:
+    stamp = checkpoint_id_timestamp("1f1fcc25-e23a-6bdd-8017-c025c73b56ed")
+    assert stamp == "2026-12-20T22:11:55.844707+00:00"
+    assert checkpoint_id_timestamp("not-a-checkpoint") is None
+    assert checkpoint_id_timestamp("550e8400-e29b-41d4-a716-446655440000") is None
 
 
 def test_review_checkpoint_path_uses_v2_sqlite(settings) -> None:

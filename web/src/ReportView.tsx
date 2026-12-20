@@ -58,6 +58,13 @@ export default function ReportView({
           ))}
         </Section>
       ) : null}
+      {view.calculations?.length ? (
+        <Section title="Calculations">
+          {view.calculations.map((item) => (
+            <p key={item}>{item}</p>
+          ))}
+        </Section>
+      ) : null}
       <Section title="Unresolved issues">
         {report.unresolved_findings.length ? (
           report.unresolved_findings.map((finding) => <p key={finding.finding_id}>{finding.title}</p>)

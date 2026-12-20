@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from contract_analysis.api.serialize import history_row, serialize_analysis, serialize_document
+from contract_analysis.api.serialize import (
+    history_row,
+    serialize_analysis,
+    serialize_document,
+    serialize_report_view,
+)
 from contract_analysis.core.models import (
     Confidence,
     ContractClassification,
@@ -129,3 +134,51 @@ def test_serialize_analysis_survives_partial_document_and_string_status() -> Non
     assert payload["document"]["pages"][0]["extraction_status"] == "COMPLETE"
     assert payload["final_report"]["overall_analysis_status"] == "INCOMPLETE"
     assert payload["run_status"] == "INCOMPLETE"
+
+
+def test_serialize_analysis_hides_provider_continuation_ids() -> None:
+    payload = serialize_analysis(
+        {
+            "analysis_id": "analysis_partial",
+            "run_status": "COMPLETE",
+            "findings": {},
+            "human_review_items": {},
+            "human_decisions": {},
+            "observability_context": {
+                "analysis_id": "analysis_partial",
+                "trace_id": "trace_public",
+                "previous_response_id": "resp_secret",
+                "prompt_cache_key": "analysis_partial",
+            },
+        },
+        analysis_id="analysis_partial",
+    )
+
+    assert payload["observability_context"]["trace_id"] == "trace_public"
+    assert "previous_response_id" not in payload["observability_context"]
+    assert "prompt_cache_key" not in payload["observability_context"]
+
+
+def test_serialize_report_view_accepts_dict_final_report() -> None:
+    report = ContractReport(
+        analysis_id="analysis_partial",
+        document_id=_document_id(),
+        filename="fictional.pdf",
+        classification=_classification(),
+        executive_summary="Review complete.",
+        execution_metrics=ExecutionMetrics(),
+        overall_analysis_status="COMPLETE",
+    )
+
+    payload = serialize_report_view(
+        {
+            "analysis_id": "analysis_partial",
+            "final_report": report.model_dump(mode="json"),
+            "run_status": "COMPLETE",
+            "findings": {},
+        }
+    )
+
+    assert payload is not None
+    assert payload["report"]["analysis_id"] == "analysis_partial"
+    assert payload["report"]["filename"] == "fictional.pdf"

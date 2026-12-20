@@ -573,7 +573,7 @@ async def test_missing_schedule_b_is_qualified(tmp_path: Path) -> None:
                     "is not attached. Pricing in Schedule B cannot be reviewed from this copy."
                 ),
                 "status": "MISSING",
-                "severity": "MEDIUM",
+                "severity": "LOW",
                 "confidence": "HIGH",
                 "reasoning": "The absence claim is limited to the supplied document.",
                 "evidence": [
@@ -625,7 +625,7 @@ async def test_unreadable_page_qualifies_missing_provision_claims(tmp_path: Path
                 "title": "Data protection clause is absent",
                 "observation": "The contract contains no data protection provision.",
                 "status": "MISSING",
-                "severity": "HIGH",
+                "severity": "LOW",
                 "confidence": "HIGH",
                 "reasoning": "No data protection language was found on readable pages.",
                 "evidence": [
@@ -636,7 +636,7 @@ async def test_unreadable_page_qualifies_missing_provision_claims(tmp_path: Path
                     }
                 ],
                 "missing_information": ["The data protection clause referenced on page 2."],
-                "verification_status": "UNVERIFIED",
+                "verification_status": None,
             }
         ],
         verification_results=[

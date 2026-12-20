@@ -20,7 +20,15 @@ from contract_analysis.tools.review import (
 def _stringify_operands(raw: Any) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
-    return {str(key): "" if value is None else str(value) for key, value in raw.items()}
+    operands: dict[str, str] = {}
+    for key, value in raw.items():
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        operands[str(key)] = text
+    return operands
 
 
 def _calculator_operands(arguments: dict[str, Any]) -> dict[str, str]:

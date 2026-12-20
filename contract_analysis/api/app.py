@@ -17,7 +17,12 @@ from pydantic import BaseModel, Field
 
 from contract_analysis.api.events import read_activity
 from contract_analysis.api.jobs import AnalysisJobs
-from contract_analysis.api.serialize import history_row, serialize_analysis, serialize_report_view
+from contract_analysis.api.serialize import (
+    coerce_report,
+    history_row,
+    serialize_analysis,
+    serialize_report_view,
+)
 from contract_analysis.api.storage import (
     analysis_dir,
     contract_pdf_path,
@@ -48,6 +53,7 @@ from contract_analysis.rules.policies import PolicyLoadError, load_company_polic
 from contract_analysis.runtime.checkpoints import (
     inspect_review_checkpoint,
     list_review_thread_ids,
+    list_review_thread_updated_at,
 )
 
 _MAX_PDF_BYTES = 40 * 1024 * 1024
@@ -159,6 +165,7 @@ def create_app(
         obs = ObservabilitySettings.from_env()
         return {
             "model": settings_obj.contract_analysis_model,
+            "reasoning_effort": settings_obj.contract_analysis_reasoning_effort,
             "recursion_limit": settings_obj.execution_limits.langgraph_recursion_limit,
             "llm_request_timeout_seconds": settings_obj.execution_limits.llm_request_timeout_seconds,
             "tracing": obs.redacted(),
@@ -168,9 +175,15 @@ def create_app(
     async def list_analyses() -> dict[str, Any]:
         settings_obj = current_settings()
         ids = set(list_review_thread_ids(settings_obj)) | set(list_upload_ids(settings_obj))
+        checkpoint_times = list_review_thread_updated_at(settings_obj)
         rows: list[dict[str, Any]] = []
         for analysis_id in ids:
             meta = read_upload_meta(settings_obj, analysis_id)
+            checkpoint_time = checkpoint_times.get(analysis_id)
+            if checkpoint_time:
+                meta = dict(meta or {})
+                meta.setdefault("created_at", checkpoint_time)
+                meta.setdefault("updated_at", checkpoint_time)
             try:
                 state = await get_review_state(analysis_id, settings=settings_obj)
             except Exception:
@@ -200,7 +213,10 @@ def create_app(
                         "phase": None,
                     }
                 )
-        rows.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+        rows.sort(
+            key=lambda item: item.get("updated_at") or item.get("created_at") or "",
+            reverse=True,
+        )
         return {"analyses": rows}
 
     @app.post("/api/analyses")
@@ -435,21 +451,22 @@ def create_app(
         if state is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
         view_payload = serialize_report_view(state)
-        if view_payload is None:
+        report = coerce_report(state.get("final_report"))
+        if view_payload is None or report is None:
             raise HTTPException(status_code=409, detail="A report is not available yet.")
+        normalized = dict(state)
+        normalized["final_report"] = report
         if format == "text":
-            report = state.get("final_report")
             view = None
             try:
-                view = build_report_view(state)  # type: ignore[arg-type]
+                view = build_report_view(normalized)  # type: ignore[arg-type]
             except Exception:
                 view = None
             text = format_report_terminal(report, view=view)
             return {"analysis_id": analysis_id, "text": text, "view": view_payload}
-        report = state["final_report"]
         view = None
         try:
-            view = build_report_view(state)  # type: ignore[arg-type]
+            view = build_report_view(normalized)  # type: ignore[arg-type]
         except Exception:
             view = None
         return {

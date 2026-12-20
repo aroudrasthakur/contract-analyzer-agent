@@ -47,6 +47,7 @@ def review_tool_schemas() -> list[dict[str, object]]:
                     "and percentage calculations. Return explicit inputs, operation, "
                     "result, units, and errors."
                 ),
+                "strict": True,
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -61,8 +62,30 @@ def review_tool_schemas() -> list[dict[str, object]]:
                                 "add/subtract/multiply/divide use a and b; "
                                 "percentage uses amount and rate; "
                                 "percentage_change uses old_value and new_value; "
-                                "recurring_total uses amount and periods."
+                                "recurring_total uses amount and periods. "
+                                "Unused operands must be null."
                             ),
+                            "properties": {
+                                "a": {"type": ["string", "null"]},
+                                "b": {"type": ["string", "null"]},
+                                "amount": {"type": ["string", "null"]},
+                                "rate": {"type": ["string", "null"]},
+                                "old_value": {"type": ["string", "null"]},
+                                "new_value": {"type": ["string", "null"]},
+                                "periods": {"type": ["string", "null"]},
+                                "currency": {"type": ["string", "null"]},
+                            },
+                            "required": [
+                                "a",
+                                "b",
+                                "amount",
+                                "rate",
+                                "old_value",
+                                "new_value",
+                                "periods",
+                                "currency",
+                            ],
+                            "additionalProperties": False,
                         },
                     },
                     "required": ["operation", "operands"],
@@ -78,6 +101,7 @@ def review_tool_schemas() -> list[dict[str, object]]:
                     "Return original extracted text and extraction status for one "
                     "one-based page number."
                 ),
+                "strict": True,
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -100,6 +124,7 @@ def review_tool_schemas() -> list[dict[str, object]]:
                     "Literal lookup against original page text. Returns matching "
                     "passages, page numbers, and source offsets. No ranking."
                 ),
+                "strict": True,
                 "parameters": {
                     "type": "object",
                     "properties": {

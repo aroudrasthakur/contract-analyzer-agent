@@ -367,9 +367,12 @@ async def get_review_metrics(
         return {}
     metrics = state.get("execution_metrics")
     payload = compute_review_metrics(state)
-    payload["execution_metrics"] = (
-        metrics.model_dump(mode="json") if isinstance(metrics, ExecutionMetrics) else {}
-    )
+    if isinstance(metrics, ExecutionMetrics):
+        payload["execution_metrics"] = metrics.model_dump(mode="json")
+    elif isinstance(metrics, dict):
+        payload["execution_metrics"] = dict(metrics)
+    else:
+        payload["execution_metrics"] = {}
     payload["recursion_limit"] = state.get("recursion_limit")
     payload["run_status"] = (
         state.get("run_status").value

@@ -82,8 +82,16 @@ def usage_from_openai(usage: Any, *, model_name: str | None = None, finish_reaso
         get("completion_tokens") if get("completion_tokens") is not None else get("output_tokens")
     )
     captured.total_tokens = _int_or_none(get("total_tokens"))
-    prompt_details = get("prompt_tokens_details") or get("input_token_details")
-    completion_details = get("completion_tokens_details") or get("output_token_details")
+    prompt_details = (
+        get("prompt_tokens_details")
+        or get("input_tokens_details")
+        or get("input_token_details")
+    )
+    completion_details = (
+        get("completion_tokens_details")
+        or get("output_tokens_details")
+        or get("output_token_details")
+    )
     captured.cached_input_tokens = _details_int(prompt_details, "cached_tokens", "cache_read")
     captured.reasoning_tokens = _details_int(completion_details, "reasoning_tokens", "reasoning")
     return captured

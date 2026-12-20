@@ -68,6 +68,7 @@ def coverage_rows(*, omit: set[str] | None = None) -> tuple[list[dict], list[dic
                 "rule_id": rule_id,
                 "applicable": applicable,
                 "applicability_reason": reason,
+                "supporting_evidence": [],
             }
         )
         outcomes.append(
@@ -79,6 +80,106 @@ def coverage_rows(*, omit: set[str] | None = None) -> tuple[list[dict], list[dic
             }
         )
     return applicability, outcomes
+
+
+def _strict_quote(item: dict[str, Any] | str) -> dict[str, Any]:
+    if isinstance(item, str):
+        return {"page_number": 1, "exact_quote": item, "section_id": None}
+    return {
+        "page_number": item.get("page_number", 1),
+        "exact_quote": item.get("exact_quote", ""),
+        "section_id": item.get("section_id") if item.get("section_id") not in ("",) else None,
+    }
+
+
+def _strict_calculation(record: dict[str, Any]) -> dict[str, Any]:
+    inputs = record.get("input_values") or []
+    if isinstance(inputs, dict):
+        inputs = [{"name": str(name), "value": str(value)} for name, value in inputs.items()]
+    return {
+        "operation": record.get("operation", ""),
+        "input_values": list(inputs),
+        "result": record.get("result", ""),
+        "unit": record.get("unit", ""),
+        "currency": record.get("currency", ""),
+        "supporting_evidence": [
+            _strict_quote(quote) for quote in record.get("supporting_evidence") or []
+        ],
+    }
+
+
+def strict_finding(item: dict[str, Any]) -> dict[str, Any]:
+    """Fill required StructuredReview finding fields without changing supplied values."""
+    finding = {
+        "finding_id": item.get("finding_id", ""),
+        "issue_id": item.get("issue_id"),
+        "rule_id": item.get("rule_id", ""),
+        "rule_ids": list(item.get("rule_ids") or ([item["rule_id"]] if item.get("rule_id") else [])),
+        "title": item.get("title", ""),
+        "observation": item.get("observation", ""),
+        "status": item.get("status", "UNVERIFIED"),
+        "severity": item.get("severity", "NONE"),
+        "confidence": item.get("confidence", "LOW"),
+        "reasoning": item.get("reasoning", ""),
+        "evidence": [_strict_quote(quote) for quote in item.get("evidence") or []],
+        "related_evidence": [_strict_quote(quote) for quote in item.get("related_evidence") or []],
+        "conflicting_evidence": [_strict_quote(quote) for quote in item.get("conflicting_evidence") or []],
+        "missing_information": list(item.get("missing_information") or []),
+        "alternative_interpretations": list(item.get("alternative_interpretations") or []),
+        "recommended_action": item.get("recommended_action", ""),
+        "affected_parties": list(item.get("affected_parties") or []),
+        "company_policy_ids": list(item.get("company_policy_ids") or []),
+        "criterion_assessments": list(item.get("criterion_assessments") or []),
+        "calculation_records": [
+            _strict_calculation(record) for record in item.get("calculation_records") or []
+        ],
+        "consequences": item.get("consequences", ""),
+        "verification_status": item.get("verification_status"),
+        "human_review_question": item.get("human_review_question"),
+    }
+    return finding
+
+
+def ensure_strict_review_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Complete a test payload so it matches the strict model-facing schema."""
+    completed = dict(payload)
+    classification = dict(completed.get("classification") or {})
+    classification.setdefault("primary_type", "SERVICE_AGREEMENT")
+    classification.setdefault("secondary_types", [])
+    classification.setdefault("confidence", "HIGH")
+    classification.setdefault("explanation", "Classification produced for the test payload.")
+    classification["evidence"] = [_strict_quote(item) for item in classification.get("evidence") or []]
+    completed["classification"] = classification
+    applicability = []
+    for row in completed.get("rule_applicability") or []:
+        item = dict(row)
+        item.setdefault("supporting_evidence", [])
+        item["supporting_evidence"] = [_strict_quote(quote) for quote in item.get("supporting_evidence") or []]
+        applicability.append(item)
+    completed["rule_applicability"] = applicability
+    outcomes = []
+    for row in completed.get("rule_outcomes") or []:
+        item = dict(row)
+        item.setdefault("finding_ids", [])
+        item.setdefault("notes", "")
+        outcomes.append(item)
+    completed["rule_outcomes"] = outcomes
+    completed["findings"] = [strict_finding(item) for item in completed.get("findings") or []]
+    verification = []
+    for row in completed.get("verification_results") or []:
+        item = dict(row)
+        item.setdefault("explanation", item.get("verdict") or "checked")
+        item["additional_evidence"] = [
+            _strict_quote(quote) for quote in item.get("additional_evidence") or []
+        ]
+        verification.append(item)
+    completed["verification_results"] = verification
+    completed.setdefault("review_status", "draft")
+    completed.setdefault("needs_additional_investigation", False)
+    completed.setdefault("needs_human_judgment", False)
+    completed.setdefault("human_review_questions", [])
+    completed.setdefault("investigation_notes", "")
+    return completed
 
 
 def complete_review_payload(**overrides: Any) -> dict[str, Any]:
@@ -93,6 +194,7 @@ def complete_review_payload(**overrides: Any) -> dict[str, Any]:
                 {
                     "page_number": 1,
                     "exact_quote": "This Services Agreement is entered into by Northbridge Analytics LLC",
+                    "section_id": None,
                 }
             ],
         },
@@ -109,7 +211,7 @@ def complete_review_payload(**overrides: Any) -> dict[str, Any]:
                 "severity": "NONE",
                 "confidence": "HIGH",
                 "reasoning": "The preamble names both parties.",
-                "evidence": [{"page_number": 1, "exact_quote": PARTY_QUOTE}],
+                "evidence": [{"page_number": 1, "exact_quote": PARTY_QUOTE, "section_id": None}],
                 "affected_parties": ["Provider", "Customer"],
                 "verification_status": "SUPPORTED",
             }
@@ -119,20 +221,32 @@ def complete_review_payload(**overrides: Any) -> dict[str, Any]:
                 "finding_id": "finding_parties",
                 "verdict": "SUPPORTED",
                 "explanation": "The quoted preamble names both parties.",
+                "additional_evidence": [],
             }
         ],
         "review_status": "complete",
         "needs_additional_investigation": False,
         "needs_human_judgment": False,
         "human_review_questions": [],
+        "investigation_notes": "",
     }
     payload.update(overrides)
-    return payload
+    if "findings" in overrides and "verification_results" not in overrides:
+        finding_ids = {item.get("finding_id") for item in payload.get("findings") or []}
+        payload["verification_results"] = [
+            row
+            for row in payload.get("verification_results") or []
+            if row.get("finding_id") in finding_ids
+        ]
+    return ensure_strict_review_payload(payload)
 
 
 def assistant_json(payload: dict[str, Any]) -> ReviewTurn:
     return ReviewTurn(
-        message=ConversationMessage(role="assistant", content=json.dumps(payload))
+        message=ConversationMessage(
+            role="assistant",
+            content=json.dumps(ensure_strict_review_payload(payload)),
+        )
     )
 
 

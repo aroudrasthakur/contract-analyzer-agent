@@ -57,6 +57,7 @@ def test_absence_commentary_is_not_treated_as_source_quote(document: Document) -
         EvidenceQuoteDraft(
             page_number=1,
             exact_quote="Pages 1-2: No indemnity language found.",
+            section_id=None,
         ),
     )
     assert grounded == []

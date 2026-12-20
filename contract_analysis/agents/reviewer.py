@@ -5,9 +5,15 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from contract_analysis.agents.review_business import (
+    format_business_errors,
+    is_correction_turn,
+    validate_review_business,
+)
 from contract_analysis.agents.review_context import prepare_review_messages
 from contract_analysis.agents.review_parse import (
     coverage_gaps,
+    current_schema_fingerprint,
     materialize_review,
     parse_review_draft,
 )
@@ -23,6 +29,12 @@ from contract_analysis.core.models import (
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.tools.review import review_tool_schemas
+
+_TRANSPORT_FAILURES = {
+    "refusal": "provider refused to produce a structured review",
+    "incomplete": "provider truncated the structured review or stopped for content filtering",
+    "empty": "provider returned empty content without tool calls",
+}
 
 
 def _purpose_for_state(state: ReviewState) -> str:
@@ -64,6 +76,8 @@ async def _complete_once(
     tools: list[dict[str, object]],
     purpose: str,
     iteration: int | None,
+    previous_response_id: str | None = None,
+    prompt_cache_key: str | None = None,
 ) -> ReviewTurn:
     kwargs: dict[str, Any] = {"model": model_name, "tools": tools}
     try:
@@ -74,6 +88,10 @@ async def _complete_once(
             kwargs["iteration"] = iteration
         if "request_kind" in signature.parameters:
             kwargs["request_kind"] = "repair" if purpose == "correction" else "initial"
+        if "previous_response_id" in signature.parameters and previous_response_id:
+            kwargs["previous_response_id"] = previous_response_id
+        if "prompt_cache_key" in signature.parameters and prompt_cache_key:
+            kwargs["prompt_cache_key"] = prompt_cache_key
     except (TypeError, ValueError):
         pass
     return await model.complete(messages, **kwargs)
@@ -136,6 +154,62 @@ def _classify_kind(
     return ReviewTurnKind.REVIEW_DRAFT
 
 
+def _record_schema_outcome(
+    instrumentation: Any | None,
+    *,
+    outcome: str,
+    iteration: int | None,
+    model_name: str,
+    error_category: str | None = None,
+    field_paths: list[str] | None = None,
+    error_count: int | None = None,
+) -> None:
+    if instrumentation is None:
+        return
+    with instrumentation.structured_output_validation(iteration=iteration) as span:
+        instrumentation.record_structured_output_outcome(
+            span,
+            outcome=outcome,
+            error_category=error_category,
+            schema_fingerprint=current_schema_fingerprint(),
+            model=model_name,
+            iteration=iteration,
+            field_paths=field_paths,
+            error_count=error_count,
+        )
+
+
+def _parse_error_result(
+    *,
+    assistant: ConversationMessage,
+    messages: list[ConversationMessage],
+    parse_error: str,
+    metrics: ExecutionMetrics | None,
+    purpose: str,
+    provider_response_id: str | None = None,
+) -> ReviewAgentResult:
+    feedback = (
+        "STRUCTURED OUTPUT PARSING FAILURE\n"
+        f"{parse_error}\n"
+        "Return a StructuredReview object that satisfies the required schema, or tool calls."
+    )
+    return ReviewAgentResult(
+        kind=ReviewTurnKind.PARSE_ERROR,
+        message=assistant,
+        messages=messages,
+        parse_error=parse_error,
+        validation_feedback=feedback,
+        execution_metrics=metrics,
+        request_purpose=purpose,
+        provider_response_id=provider_response_id,
+    )
+
+
+def _provider_response_id(model: Any) -> str | None:
+    value = str(getattr(model, "last_response_id", "") or "").strip()
+    return value or None
+
+
 class ReviewAgent:
     """Single logical reviewer. Each call performs one model interaction."""
 
@@ -173,6 +247,10 @@ class ReviewAgent:
         resolved_iteration = iteration
         if resolved_iteration is None and isinstance(metrics_before, ExecutionMetrics):
             resolved_iteration = metrics_before.review_iterations + 1
+        context = state.get("observability_context") or {}
+        previous_response_id = None
+        if isinstance(context, dict):
+            previous_response_id = str(context.get("previous_response_id") or "") or None
 
         try:
             turn = await _complete_once(
@@ -182,6 +260,8 @@ class ReviewAgent:
                 tools=review_tool_schemas(),
                 purpose=purpose,
                 iteration=resolved_iteration,
+                previous_response_id=previous_response_id,
+                prompt_cache_key=str(state.get("analysis_id") or "") or None,
             )
         except Exception as exc:  # noqa: BLE001 - graph needs a structured model failure
             error = f"{type(exc).__name__}: {exc}"
@@ -194,14 +274,17 @@ class ReviewAgent:
                 validation_feedback=f"MODEL FAILURE\n{error}",
                 execution_metrics=_metrics_from(self._model, self._instrumentation, state),
                 request_purpose=purpose,
+                provider_response_id=_provider_response_id(self._model),
             )
 
         assistant = turn.message
+        provider_response_id = _provider_response_id(self._model)
         if assistant.role != "assistant":
             assistant = ConversationMessage(
                 role="assistant",
                 content=assistant.content,
                 tool_calls=list(assistant.tool_calls or turn.tool_calls),
+                provider_items=list(assistant.provider_items),
             )
         full_messages = [*messages, assistant]
         metrics = _metrics_from(self._model, self._instrumentation, state)
@@ -211,6 +294,12 @@ class ReviewAgent:
             if not assistant.tool_calls:
                 assistant = assistant.model_copy(update={"tool_calls": tool_calls})
                 full_messages = [*messages, assistant]
+            _record_schema_outcome(
+                self._instrumentation,
+                outcome="tool_calls",
+                iteration=resolved_iteration,
+                model_name=self._model_name,
+            )
             return ReviewAgentResult(
                 kind=ReviewTurnKind.TOOL_CALLS,
                 message=assistant,
@@ -219,39 +308,103 @@ class ReviewAgent:
                 pending_tool_calls=tool_calls,
                 execution_metrics=metrics,
                 request_purpose=purpose,
+                provider_response_id=provider_response_id,
+            )
+
+        transport = getattr(self._model, "last_transport_outcome", None)
+        if transport in _TRANSPORT_FAILURES:
+            parse_error = _TRANSPORT_FAILURES[transport]
+            _record_schema_outcome(
+                self._instrumentation,
+                outcome=str(transport),
+                iteration=resolved_iteration,
+                model_name=self._model_name,
+                error_category="structured_output_transport",
+                error_count=1,
+            )
+            return _parse_error_result(
+                assistant=assistant,
+                messages=full_messages,
+                parse_error=parse_error,
+                metrics=metrics,
+                purpose=purpose,
+                provider_response_id=provider_response_id,
             )
 
         draft, parse_error = parse_review_draft(assistant.content)
-        if draft is None and turn.findings:
-            # Protocol-level ReviewTurn already carried structured findings.
-            return ReviewAgentResult(
-                kind=ReviewTurnKind.REVIEW_DRAFT,
-                message=assistant,
-                messages=full_messages,
-                findings=list(turn.findings),
-                classification=turn.classification,
-                rule_applicability=list(turn.rule_applicability),
-                rule_outcomes=list(turn.rule_outcomes),
-                execution_metrics=metrics,
-                request_purpose=purpose,
-            )
         if draft is None:
-            feedback = (
-                "STRUCTURED OUTPUT PARSING FAILURE\n"
-                f"{parse_error or 'unable to parse review output'}\n"
-                "Return valid structured review JSON or tool calls."
+            field_paths = []
+            if parse_error:
+                field_paths = [
+                    line.split(":", 1)[0]
+                    for line in parse_error.splitlines()[1:]
+                    if ":" in line
+                ]
+            _record_schema_outcome(
+                self._instrumentation,
+                outcome="invalid_review",
+                iteration=resolved_iteration,
+                model_name=self._model_name,
+                error_category="structured_output_validation",
+                field_paths=field_paths,
+                error_count=max(len(field_paths), 1),
             )
-            return ReviewAgentResult(
-                kind=ReviewTurnKind.PARSE_ERROR,
-                message=assistant,
+            return _parse_error_result(
+                assistant=assistant,
                 messages=full_messages,
-                parse_error=parse_error,
-                validation_feedback=feedback,
-                execution_metrics=metrics,
-                request_purpose=purpose,
+                parse_error=parse_error or "unable to parse review output",
+                metrics=metrics,
+                purpose=purpose,
+                provider_response_id=provider_response_id,
             )
 
-        materialized = materialize_review(draft, document)
+        business_errors = validate_review_business(draft, state)
+        if business_errors:
+            _record_schema_outcome(
+                self._instrumentation,
+                outcome="business_failure",
+                iteration=resolved_iteration,
+                model_name=self._model_name,
+                error_category="structured_output_business",
+                field_paths=[item.split(":", 1)[0] for item in business_errors],
+                error_count=len(business_errors),
+            )
+            return _parse_error_result(
+                assistant=assistant,
+                messages=full_messages,
+                parse_error=format_business_errors(business_errors),
+                metrics=metrics,
+                purpose=purpose,
+                provider_response_id=provider_response_id,
+            )
+
+        try:
+            materialized = materialize_review(draft, document)
+        except Exception as exc:  # noqa: BLE001 - invalid internal Finding is a business failure
+            parse_error = f"structured review output failed materialization: {exc}"
+            _record_schema_outcome(
+                self._instrumentation,
+                outcome="business_failure",
+                iteration=resolved_iteration,
+                model_name=self._model_name,
+                error_category="structured_output_business",
+                error_count=1,
+            )
+            return _parse_error_result(
+                assistant=assistant,
+                messages=full_messages,
+                parse_error=parse_error,
+                metrics=metrics,
+                purpose=purpose,
+                provider_response_id=provider_response_id,
+            )
+
+        _record_schema_outcome(
+            self._instrumentation,
+            outcome="valid_review",
+            iteration=resolved_iteration,
+            model_name=self._model_name,
+        )
         findings = materialized["findings"]
         coverage = _merged_coverage_gaps(state, materialized)
         investigation_ids = _investigation_ids(findings)
@@ -261,13 +414,13 @@ class ReviewAgent:
             for item in finding.missing_information:
                 if item not in questions and finding.status == FindingStatus.AMBIGUOUS:
                     questions.append(item)
+        status = draft.review_status.value
         needs_human = bool(
             draft.needs_human_judgment
             or human_ids
             or questions
-            or (draft.review_status or "").strip().lower() == "needs_human"
+            or status == "needs_human"
         )
-        status = (draft.review_status or "").strip().lower()
         needs_investigation = bool(
             investigation_ids
             or coverage
@@ -275,10 +428,10 @@ class ReviewAgent:
             or (draft.needs_additional_investigation and status != "complete")
         )
         review_complete = status == "complete" and not coverage and not needs_investigation
-        corrected = bool((state.get("validation_feedback") or "").strip())
+        corrected = bool((state.get("validation_feedback") or "").strip()) or is_correction_turn(state)
         kind = _classify_kind(
-            draft_status=draft.review_status,
-            corrected=corrected,
+            draft_status=status,
+            corrected=corrected and bool((state.get("validation_feedback") or "").strip()),
             needs_investigation=needs_investigation,
             needs_human=needs_human,
             coverage_gaps=coverage,
@@ -312,6 +465,7 @@ class ReviewAgent:
             coverage_gaps=coverage,
             execution_metrics=metrics,
             request_purpose=purpose,
+            provider_response_id=provider_response_id,
         )
 
 

@@ -60,7 +60,11 @@ async def test_health_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         settings = await client.get("/api/settings")
         assert settings.status_code == 200
         payload = settings.json()
+        configured = _settings(tmp_path)
         assert payload["model"] == "gpt-4.1-mini"
+        assert payload["reasoning_effort"] == configured.contract_analysis_reasoning_effort
+        assert payload["llm_request_timeout_seconds"] == configured.execution_limits.llm_request_timeout_seconds
+        assert payload["recursion_limit"] == configured.execution_limits.langgraph_recursion_limit
         assert "api_key" not in payload
         assert payload["tracing"]["api_key"] in {None, "***"}
 

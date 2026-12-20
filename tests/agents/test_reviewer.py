@@ -39,6 +39,7 @@ from contract_analysis.core.state import initial_review_state
 from contract_analysis.ingestion.full_text import full_contract_text
 from contract_analysis.observability import ReviewInstrumentation, create_tracer, ObservabilitySettings
 from contract_analysis.rules.registry import ALL_GENERAL_RULE_IDS, MANDATORY_RULE_IDS
+from tests.integration.review_helpers import ensure_strict_review_payload
 from contract_analysis.runtime.llm_gateway import OpenAIReviewModel
 from contract_analysis.tools.executor import ReviewToolExecutor
 from contract_analysis.validation.citations import validate_review_citations
@@ -105,6 +106,7 @@ def _coverage_rows(*, omit: set[str] | None = None, mandatory_na: bool = False) 
                 "rule_id": rule_id,
                 "applicable": applicable,
                 "applicability_reason": reason,
+                "supporting_evidence": [],
             }
         )
         outcomes.append(
@@ -169,7 +171,14 @@ def _review_payload(**overrides: Any) -> dict[str, Any]:
         "human_review_questions": [],
     }
     payload.update(overrides)
-    return payload
+    if "findings" in overrides and "verification_results" not in overrides:
+        finding_ids = {item.get("finding_id") for item in payload.get("findings") or []}
+        payload["verification_results"] = [
+            row
+            for row in payload.get("verification_results") or []
+            if row.get("finding_id") in finding_ids
+        ]
+    return ensure_strict_review_payload(payload)
 
 
 class FakeReviewModel:
@@ -203,7 +212,7 @@ class FakeReviewModel:
 
 
 def _assistant_json(payload: dict[str, Any]) -> ReviewTurn:
-    content = json.dumps(payload)
+    content = json.dumps(ensure_strict_review_payload(payload))
     return ReviewTurn(message=ConversationMessage(role="assistant", content=content))
 
 
@@ -355,6 +364,9 @@ async def test_multiple_tool_calls_and_response_correlation(review_state) -> Non
     ]
     assert second.kind != ReviewTurnKind.TOOL_CALLS
     assert contract_appears_once(second.messages, review_state["document"])
+    assert second.messages[0].content == first.messages[0].content
+    assert second.messages[1].content == first.messages[1].content
+    assert DOCUMENT_PREFIX_HEADER in second.messages[1].content
 
 
 @pytest.mark.asyncio
@@ -404,9 +416,9 @@ async def test_mandatory_rule_coverage_correction(review_state) -> None:
     model = FakeReviewModel([_assistant_json(incomplete), _assistant_json(complete)])
     agent = ReviewAgent(model, model_name="gpt-4.1-mini")
     first = await agent.invoke(review_state)
-    assert "missing outcome for CMP-05" in first.coverage_gaps
-    gen = next(item for item in first.rule_applicability if item.rule_id == "GEN-01")
-    assert gen.applicable is True
+    assert first.kind == ReviewTurnKind.PARSE_ERROR
+    assert first.parse_error
+    assert "CMP-05" in first.parse_error or "GEN-01" in first.parse_error
     issue = ValidationIssue(
         issue_id="cov-cmp-05",
         rule_id="CMP-05",
@@ -420,6 +432,8 @@ async def test_mandatory_rule_coverage_correction(review_state) -> None:
     second = await agent.invoke(state)
     assert second.kind == ReviewTurnKind.CORRECTED_REVIEW
     assert "CMP-05" in {item.rule_id for item in second.rule_outcomes}
+    gen = next(item for item in second.rule_applicability if item.rule_id == "GEN-01")
+    assert gen.applicable is True
     assert not second.coverage_gaps
 
 
@@ -432,7 +446,7 @@ async def test_reassessment_of_unsupported_finding(review_state) -> None:
                 "rule_id": "RSK-01",
                 "title": "Uncapped liability",
                 "observation": "Provider liability is uncapped.",
-                "status": "RISK_IDENTIFIED",
+                "status": "UNVERIFIED",
                 "severity": "HIGH",
                 "confidence": "LOW",
                 "reasoning": "No cap was cited.",
@@ -797,6 +811,7 @@ async def test_execution_metrics_from_instrumented_model(review_state, settings)
             result = await agent.invoke(review_state, iteration=1)
         ctx = instrumentation.finish(status="completed")
     assert client.calls[0]["model"] == "gpt-4.1-mini"
+    assert client.calls[0]["response_format"]["json_schema"]["strict"] is True
     assert result.execution_metrics is not None
     assert result.execution_metrics.llm_calls == 1
     assert result.execution_metrics.input_tokens == 21

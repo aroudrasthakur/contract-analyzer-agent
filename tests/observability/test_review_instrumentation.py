@@ -90,17 +90,59 @@ class FakeCompletion:
         self.model = model
 
 
+def _responses_from_completion(completion: FakeCompletion) -> SimpleNamespace:
+    message = completion.choices[0].message
+    content = getattr(message, "content", "") or ""
+    output = []
+    if content:
+        output.append(
+            SimpleNamespace(
+                type="message",
+                content=[SimpleNamespace(type="output_text", text=content)],
+            )
+        )
+    usage = completion.usage
+    mapped_usage = None
+    if usage is not None:
+        mapped_usage = SimpleNamespace(
+            input_tokens=getattr(usage, "prompt_tokens", None),
+            output_tokens=getattr(usage, "completion_tokens", None),
+            total_tokens=getattr(usage, "total_tokens", None),
+            input_tokens_details=SimpleNamespace(
+                cached_tokens=getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None)
+            ),
+            output_tokens_details=SimpleNamespace(
+                reasoning_tokens=getattr(
+                    getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None
+                )
+            ),
+        )
+    finish = completion.choices[0].finish_reason
+    status = "incomplete" if finish in {"length", "content_filter"} else "completed"
+    return SimpleNamespace(
+        output=output,
+        output_text=content,
+        status=status,
+        incomplete_details=SimpleNamespace(reason=finish) if status == "incomplete" else None,
+        usage=mapped_usage,
+        model=completion.model,
+    )
+
+
 class FakeOpenAIClient:
     def __init__(self, completion: FakeCompletion | None = None, error: Exception | None = None) -> None:
         self.completion = completion or FakeCompletion()
         self.error = error
         self.calls: list[dict[str, Any]] = []
         self.chat = SimpleNamespace(completions=self)
+        self.responses = SimpleNamespace(create=self.create)
 
-    async def create(self, **kwargs: Any) -> FakeCompletion:
+    async def create(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
+        if "input" in kwargs:
+            return _responses_from_completion(self.completion)
         return self.completion
 
 
@@ -143,7 +185,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
         analysis_id="rev",
         thread_id="rev",
         document_hash="ab" * 32,
-        model="gpt-4.1-mini",
+        model=app_settings.contract_analysis_model,
         rulebook_version="general-27",
         recursion_limit=50,
     )
@@ -159,7 +201,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
             )
         ctx = inst.finish(status="completed")
     assert turn.tool_calls == []
-    assert client.calls[0]["model"] == "gpt-4.1-mini"
+    assert client.calls[0]["model"] == app_settings.contract_analysis_model
     snapshot = snapshot_from_context(ctx)
     assert snapshot.llm_requests == 1
     assert snapshot.input_tokens == 11
@@ -172,7 +214,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
     model_runs = fake_client.by_name(SPAN_MODEL_CALL)
     assert len(model_runs) == 1
     meta = model_runs[0]["metadata"]
-    assert meta["model"] == "gpt-4.1-mini"
+    assert meta["model"] == app_settings.contract_analysis_model
     assert meta["request_purpose"] == "review_agent"
     assert meta["cached_input_tokens"] == 4
     assert meta["reasoning_tokens"] == 2
@@ -189,7 +231,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
 async def test_missing_provider_usage_stays_unknown(app_settings, tmp_path) -> None:
     tracer = make_tracer()
     inst = ReviewInstrumentation(tracer, logger=_logger(tmp_path))
-    inst.start_correlation(analysis_id="rev", thread_id="rev", model="gpt-4.1-mini")
+    inst.start_correlation(analysis_id="rev", thread_id="rev", model=app_settings.contract_analysis_model)
     client = FakeOpenAIClient(FakeCompletion(usage=_Usage(prompt=None, completion=None, total=None, cached=None, reasoning=None)))
     # Force usage object with None fields
     client.completion.usage = SimpleNamespace(
@@ -204,7 +246,7 @@ async def test_missing_provider_usage_stays_unknown(app_settings, tmp_path) -> N
         with inst.review_agent(1):
             await model.complete(
                 [ConversationMessage(role="user", content="hello")],
-                model="gpt-4.1-mini",
+                model=app_settings.contract_analysis_model,
             )
         ctx = inst.finish(status="completed")
     snapshot = snapshot_from_context(ctx)

@@ -542,15 +542,36 @@ class ReviewInstrumentation:
         )
 
     def record_structured_output_outcome(
-        self, span: Span, *, outcome: str, error_category: str | None = None
+        self,
+        span: Span,
+        *,
+        outcome: str,
+        error_category: str | None = None,
+        schema_fingerprint: str | None = None,
+        model: str | None = None,
+        iteration: int | None = None,
+        field_paths: list[str] | None = None,
+        error_count: int | None = None,
     ) -> None:
-        span.add_metadata(
+        metadata = {
+            "structured_output_parsing_outcome": outcome,
+            "error_category": error_category,
+            "schema_fingerprint": schema_fingerprint,
+            "model": model,
+            "iteration": iteration,
+            "field_paths": field_paths,
+            "error_count": error_count,
+        }
+        span.add_metadata(metadata)
+        span.set_outputs(
             {
-                "structured_output_parsing_outcome": outcome,
+                "outcome": outcome,
                 "error_category": error_category,
+                "schema_fingerprint": schema_fingerprint,
+                "error_count": error_count,
+                "field_paths": field_paths,
             }
         )
-        span.set_outputs({"outcome": outcome, "error_category": error_category})
 
     @contextlib.contextmanager
     def citation_validation(self) -> Iterator[Span]:

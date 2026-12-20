@@ -49,7 +49,7 @@ class ExecutionLimits(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    llm_request_timeout_seconds: float = 120.0
+    llm_request_timeout_seconds: float = 300.0
     langgraph_recursion_limit: int = 50
 
     @field_validator("langgraph_recursion_limit")
@@ -85,7 +85,8 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     openai_api_key: SecretStr
-    contract_analysis_model: str = "gpt-4.1-mini"
+    contract_analysis_model: str = "gpt-5.4-mini"
+    contract_analysis_reasoning_effort: str = "medium"
     contract_analysis_db_path: Path = Path(".runtime/checkpoints.sqlite")
     contract_analysis_log_path: Path = Path(".runtime/trace.jsonl")
     execution_limits: ExecutionLimits = Field(default_factory=ExecutionLimits)
@@ -104,7 +105,8 @@ class Settings(BaseModel):
         if not api_key:
             raise ConfigurationError("OPENAI_API_KEY is required")
 
-        model = env.get("CONTRACT_ANALYSIS_MODEL", "gpt-4.1-mini").strip()
+        model = env.get("CONTRACT_ANALYSIS_MODEL", "gpt-5.4-mini").strip()
+        reasoning_effort = env.get("CONTRACT_ANALYSIS_REASONING_EFFORT", "medium").strip().lower()
         db_path = Path(
             env.get("CONTRACT_ANALYSIS_DB_PATH", ".runtime/checkpoints.sqlite")
         )
@@ -112,10 +114,15 @@ class Settings(BaseModel):
 
         if not model:
             raise ConfigurationError("CONTRACT_ANALYSIS_MODEL must not be empty")
+        if reasoning_effort not in {"none", "low", "medium", "high", "xhigh"}:
+            raise ConfigurationError(
+                "CONTRACT_ANALYSIS_REASONING_EFFORT must be one of: none, low, medium, high, xhigh"
+            )
 
         return cls(
             openai_api_key=SecretStr(api_key),
             contract_analysis_model=model,
+            contract_analysis_reasoning_effort=reasoning_effort,
             contract_analysis_db_path=db_path,
             contract_analysis_log_path=log_path,
             execution_limits=limits or execution_limits_from_env(env),

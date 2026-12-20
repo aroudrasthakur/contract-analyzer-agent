@@ -1,0 +1,68 @@
+"""Business validation after strict schema acceptance."""
+
+from __future__ import annotations
+
+import json
+
+from contract_analysis.agents.review_business import validate_review_business
+from contract_analysis.agents.review_parse import parse_review_draft
+from contract_analysis.core.models import Document, ExtractionStatus, Page
+from contract_analysis.core.state import initial_review_state
+from tests.integration.review_helpers import complete_review_payload
+
+
+def _state():
+    document = Document(
+        document_id="ab" * 32,
+        filename="inline.pdf",
+        page_count=1,
+        pages=[Page(page_number=1, text="Services Agreement", extraction_status=ExtractionStatus.COMPLETE)],
+    )
+    return initial_review_state(document, analysis_id="business-test")
+
+
+def test_mandatory_rule_cannot_be_marked_not_applicable() -> None:
+    payload = complete_review_payload()
+    for row in payload["rule_applicability"]:
+        if row["rule_id"] == "GEN-01":
+            row["applicable"] = False
+            row["applicability_reason"] = "The preamble names the parties, but this rule is excluded."
+    for row in payload["rule_outcomes"]:
+        if row["rule_id"] == "GEN-01":
+            row["classification"] = "NOT_APPLICABLE"
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    errors = validate_review_business(draft, _state())
+    assert any("GEN-01" in item and "mandatory" in item for item in errors)
+
+
+def test_initial_review_requires_every_loaded_rule() -> None:
+    payload = complete_review_payload()
+    payload["rule_applicability"] = [
+        row for row in payload["rule_applicability"] if row["rule_id"] != "CMP-05"
+    ]
+    payload["rule_outcomes"] = [
+        row for row in payload["rule_outcomes"] if row["rule_id"] != "CMP-05"
+    ]
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    errors = validate_review_business(draft, _state())
+    assert any("CMP-05" in item for item in errors)
+
+
+def test_correction_turn_allows_partial_rule_arrays() -> None:
+    payload = complete_review_payload(
+        rule_applicability=[],
+        rule_outcomes=[],
+        review_status="corrected",
+    )
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    state = _state()
+    state["validation_feedback"] = "Correct the citation."
+    state["rule_applicability"] = {"GEN-01": object()}
+    errors = validate_review_business(draft, state)
+    assert not any("exactly once" in item for item in errors)

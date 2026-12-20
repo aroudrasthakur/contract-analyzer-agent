@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -197,6 +198,16 @@ def _rule_id_issues(state: ReviewState, findings: list[Finding]) -> list[Validat
     return issues
 
 
+def calculation_results_match(recorded: str, computed: str) -> bool:
+    """Treat numerically equal amounts as a match, including 12000 and 12000.00."""
+    recorded_text = str(recorded).strip()
+    computed_text = str(computed).strip()
+    try:
+        return Decimal(recorded_text) == Decimal(computed_text)
+    except (InvalidOperation, ValueError):
+        return recorded_text == computed_text
+
+
 def _calculation_issues(findings: list[Finding]) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     for finding in findings:
@@ -216,7 +227,7 @@ def _calculation_issues(findings: list[Finding]) -> list[ValidationIssue]:
                     )
                 )
                 continue
-            if str(computed.result) != str(record.result):
+            if not calculation_results_match(record.result, computed.result):
                 issues.append(
                     ValidationIssue(
                         issue_id=stable_id("issue", "calculation_mismatch", finding.finding_id, str(index)),
@@ -278,11 +289,19 @@ def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
     return issues
 
 
+def investigation_still_required(ctx: dict[str, Any]) -> bool:
+    """Continue review only when a named finding or coverage gap still needs work."""
+    if ctx.get("coverage_gaps"):
+        return True
+    investigation_ids = [item for item in (ctx.get("investigation_finding_ids") or []) if item]
+    return bool(ctx.get("needs_additional_investigation") and investigation_ids)
+
+
 def _choose_validate_route(state: ReviewState, issues: list[ValidationIssue]) -> str:
     if any(issue.issue_type in CORRECTABLE_ISSUE_TYPES and not issue.requires_human_review for issue in issues):
         return "review_agent"
     ctx = state.get("observability_context") or {}
-    if ctx.get("needs_additional_investigation") or ctx.get("coverage_gaps"):
+    if investigation_still_required(ctx):
         return "review_agent"
     pending = pending_review_items(state)
     if pending or ctx.get("needs_human_judgment") or any(
@@ -360,7 +379,7 @@ async def initialize_review_node(state: ReviewState, config: RunnableConfig) -> 
     model_name = (
         getattr(getattr(runtime, "settings", None), "contract_analysis_model", None)
         or _cfg(config).get("model_name")
-        or "gpt-4.1-mini"
+        or "gpt-5.4-mini"
     )
     recursion_limit = _recursion_limit(state, config)
     document = state.get("document")
@@ -471,7 +490,7 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
 
             runtime = getattr(adapter, "runtime", None)
             model = getattr(runtime, "review_model", None) or _cfg(config).get("review_model")
-            model_name = getattr(getattr(runtime, "settings", None), "contract_analysis_model", "gpt-4.1-mini")
+            model_name = getattr(getattr(runtime, "settings", None), "contract_analysis_model", "gpt-5.4-mini")
             agent = ReviewAgent(model, model_name=model_name, instrumentation=instrument)
         metadata = _cfg(config).get("document_metadata")
         result = await agent.invoke(state, document_metadata=metadata, iteration=iteration)
@@ -493,6 +512,11 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
                     "human_review_questions": list(result.human_review_questions),
                     "investigation_finding_ids": list(result.investigation_finding_ids),
                     "human_review_finding_ids": list(result.human_review_finding_ids),
+                    **(
+                        {"previous_response_id": result.provider_response_id}
+                        if result.provider_response_id
+                        else {}
+                    ),
                 },
             ),
         }

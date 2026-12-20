@@ -256,6 +256,7 @@ export interface MetricsPayload {
 
 export interface SettingsPayload {
   model: string;
+  reasoning_effort?: string;
   recursion_limit: number;
   llm_request_timeout_seconds: number;
   tracing: {

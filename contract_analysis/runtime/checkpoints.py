@@ -6,8 +6,10 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
+from uuid import UUID
 
 from langgraph.checkpoint.serde.base import SerializerProtocol
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -41,6 +43,55 @@ def list_review_thread_ids(settings: Settings) -> list[str]:
     finally:
         conn.close()
     return [str(row[0]) for row in rows if row and row[0]]
+
+
+_GREGORIAN_TO_UNIX_100NS = 0x01B21DD213814000
+
+
+def checkpoint_id_timestamp(checkpoint_id: str) -> str | None:
+    """Return an ISO timestamp from a LangGraph UUID v6 checkpoint identifier."""
+    try:
+        value = UUID(str(checkpoint_id))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if value.version != 6:
+        return None
+    timestamp = (
+        ((value.int >> 96) << 28)
+        | (((value.int >> 80) & 0xFFFF) << 12)
+        | ((value.int >> 64) & 0x0FFF)
+    )
+    unix_100ns = timestamp - _GREGORIAN_TO_UNIX_100NS
+    if unix_100ns < 0:
+        return None
+    return datetime.fromtimestamp(unix_100ns / 10_000_000, tz=timezone.utc).isoformat()
+
+
+def list_review_thread_updated_at(settings: Settings) -> dict[str, str]:
+    """Map analysis identifiers to the latest checkpoint timestamp when available."""
+    path = review_checkpoint_path(settings.contract_analysis_db_path)
+    if not path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(str(path))
+    except sqlite3.Error:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT thread_id, MAX(checkpoint_id) FROM checkpoints GROUP BY thread_id"
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    updated: dict[str, str] = {}
+    for thread_id, checkpoint_id in rows:
+        if not thread_id or not checkpoint_id:
+            continue
+        stamp = checkpoint_id_timestamp(str(checkpoint_id))
+        if stamp:
+            updated[str(thread_id)] = stamp
+    return updated
 
 
 @dataclass

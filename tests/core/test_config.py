@@ -14,8 +14,12 @@ from contract_analysis.core.config import (
 def test_settings_defaults_from_env(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key")
     monkeypatch.delenv("CONTRACT_ANALYSIS_MODEL", raising=False)
+    monkeypatch.delenv("CONTRACT_ANALYSIS_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS", raising=False)
     settings = Settings.from_env()
-    assert settings.contract_analysis_model == "gpt-4.1-mini"
+    assert settings.contract_analysis_model == "gpt-5.4-mini"
+    assert settings.contract_analysis_reasoning_effort == "medium"
+    assert settings.execution_limits.llm_request_timeout_seconds == 300.0
     assert settings.openai_api_key.get_secret_value() == "sk-test-key"
     assert not hasattr(settings, "contract_analysis_embedding_model")
 
@@ -71,6 +75,11 @@ def test_dotenv_does_not_override_shell(monkeypatch, tmp_path) -> None:
 def test_execution_limits_reject_non_positive() -> None:
     with pytest.raises(Exception):
         ExecutionLimits(langgraph_recursion_limit=0)
+
+
+def test_execution_limits_default_timeout() -> None:
+    limits = execution_limits_from_env({})
+    assert limits.llm_request_timeout_seconds == 300.0
 
 
 def test_execution_limits_from_env_overrides(monkeypatch) -> None:

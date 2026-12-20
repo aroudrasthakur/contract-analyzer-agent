@@ -21,6 +21,8 @@ export default function MetricsDrawer({
     ["Output tokens", data.output_tokens ?? execution.output_tokens],
     ["Total tokens", data.total_tokens],
     ["Cached tokens", data.cached_input_tokens],
+    ["Reasoning tokens", data.reasoning_tokens],
+    ["Recursion limit", data.recursion_limit ?? execution.recursion_limit],
     ["Active processing time", data.active_execution_seconds ?? execution.active_seconds],
     ["Total elapsed time", data.wall_clock_seconds],
     ["Human waiting time", data.human_waiting_seconds],

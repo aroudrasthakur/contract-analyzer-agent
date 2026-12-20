@@ -34,6 +34,7 @@ _PRICES_PER_1M: dict[str, ModelPrice] = {
     "gpt-4.1-nano": ModelPrice(0.10, 0.40, 0.025),
     "gpt-4o": ModelPrice(2.50, 10.00, 1.25),
     "gpt-4o-mini": ModelPrice(0.15, 0.60, 0.075),
+    "gpt-5.4-mini": ModelPrice(0.75, 4.50, 0.075),
 }
 
 

@@ -92,7 +92,11 @@ def route_after_validate(
         for issue in issues
     ):
         return "prepare_human_review"
-    if _ctx(state).get("needs_additional_investigation"):
+    ctx = _ctx(state)
+    investigation_ids = [item for item in (ctx.get("investigation_finding_ids") or []) if item]
+    if ctx.get("coverage_gaps") or (
+        ctx.get("needs_additional_investigation") and investigation_ids
+    ):
         return "review_agent"
     if _ctx(state).get("needs_human_judgment"):
         return "prepare_human_review"

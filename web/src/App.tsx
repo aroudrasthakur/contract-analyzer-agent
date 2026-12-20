@@ -263,6 +263,9 @@ function SettingsPage() {
         <div className="settings-grid">
           <section><h2>Execution</h2><dl className="settings-list">
             <div><dt>Model</dt><dd>{settings.model}</dd></div>
+            {settings.reasoning_effort ? (
+              <div><dt>Reasoning effort</dt><dd>{settings.reasoning_effort}</dd></div>
+            ) : null}
             <div><dt>LangGraph recursion limit</dt><dd className="tabular">{settings.recursion_limit}</dd></div>
             <div><dt>Model request timeout</dt><dd className="tabular">{settings.llm_request_timeout_seconds} seconds</dd></div>
           </dl></section>

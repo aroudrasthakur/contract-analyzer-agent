@@ -644,6 +644,7 @@ class ConversationMessage(BaseModel):
     content: str = ""
     tool_call_id: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
+    provider_items: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("role")
     @classmethod

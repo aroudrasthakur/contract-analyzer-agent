@@ -10,6 +10,10 @@ from typing import Any
 
 from openai import AsyncOpenAI, AuthenticationError
 
+from contract_analysis.agents.review_schema import (
+    openai_review_response_format,
+    openai_review_text_format,
+)
 from contract_analysis.core.config import Settings
 from contract_analysis.core.models import ConversationMessage, ReviewTurn, ToolCall
 from contract_analysis.observability.cost import COST_SOURCE, estimate_cost_usd, price_assumptions
@@ -45,6 +49,103 @@ def conversation_to_openai_messages(messages: list[ConversationMessage]) -> list
     return converted
 
 
+_PROVIDER_ITEM_FIELDS = {
+    "reasoning": ("type", "id", "summary", "content", "encrypted_content"),
+    "function_call": ("type", "id", "call_id", "name", "arguments"),
+    "message": ("type", "id", "role", "content"),
+}
+
+
+def dump_response_output_item(item: Any) -> dict[str, Any] | None:
+    """Keep the Responses output fields needed to resume a later turn."""
+    if hasattr(item, "model_dump"):
+        raw = item.model_dump(mode="json", exclude_none=True)
+    elif isinstance(item, dict):
+        raw = dict(item)
+    else:
+        return None
+    item_type = raw.get("type")
+    fields = _PROVIDER_ITEM_FIELDS.get(str(item_type) if item_type is not None else "")
+    if not fields:
+        return None
+    dumped = {key: raw[key] for key in fields if key in raw}
+    return dumped or None
+
+
+def responses_request_input(
+    messages: list[ConversationMessage],
+    previous_response_id: str | None = None,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Return continuation id and only the new Responses input when possible."""
+    previous = (previous_response_id or "").strip() or None
+    if previous:
+        last_assistant = -1
+        for index, message in enumerate(messages):
+            if message.role == "assistant":
+                last_assistant = index
+        if last_assistant >= 0:
+            delta = messages[last_assistant + 1 :]
+            if delta:
+                return previous, conversation_to_responses_input(delta)
+    return None, conversation_to_responses_input(messages)
+
+
+def previous_response_unavailable(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "previous_response" in text or "previous response" in text
+
+
+def conversation_to_responses_input(messages: list[ConversationMessage]) -> list[dict[str, Any]]:
+    """Convert checkpointed conversation turns into Responses API input items."""
+    converted: list[dict[str, Any]] = []
+    for message in messages:
+        if message.role == "tool":
+            converted.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": message.tool_call_id or "",
+                    "output": message.content,
+                }
+            )
+            continue
+        if message.role == "assistant" and message.provider_items:
+            converted.extend(dict(item) for item in message.provider_items)
+            continue
+        if message.role == "assistant" and message.tool_calls:
+            if message.content:
+                converted.append({"role": "assistant", "content": message.content})
+            for call in message.tool_calls:
+                converted.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call.tool_call_id,
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, default=str),
+                    }
+                )
+            continue
+        converted.append({"role": message.role, "content": message.content})
+    return converted
+
+
+def chat_tools_to_responses_tools(tools: list[dict[str, object]] | None) -> list[dict[str, Any]]:
+    converted: list[dict[str, Any]] = []
+    for tool in tools or []:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(function, dict):
+            continue
+        converted.append(
+            {
+                "type": "function",
+                "name": function.get("name"),
+                "description": function.get("description"),
+                "parameters": function.get("parameters"),
+                "strict": bool(function.get("strict", True)),
+            }
+        )
+    return converted
+
+
 def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
@@ -62,14 +163,15 @@ def _parse_tool_arguments(raw: Any) -> dict[str, Any]:
 def review_turn_from_completion(completion: Any) -> tuple[ReviewTurn, str]:
     """Map one OpenAI chat completion onto a ReviewTurn.
 
-    Tool calls take priority. Structured findings are parsed only when the
-    assistant content is JSON matching ``ReviewTurn`` fields other than the
-    transport message. Parse failures leave findings empty and report the
-    structured-output outcome separately.
+    Tool calls take priority. Review JSON is left unparsed here; the review
+    agent validates it against StructuredReview. Transport failures such as
+    refusal, truncation, or empty content are reported separately.
     """
     choice = (getattr(completion, "choices", None) or [None])[0]
     message = getattr(choice, "message", None) if choice is not None else None
     content = getattr(message, "content", None) or ""
+    refusal = getattr(message, "refusal", None) if message is not None else None
+    finish_reason = getattr(choice, "finish_reason", None) if choice is not None else None
     raw_calls = getattr(message, "tool_calls", None) or []
     tool_calls: list[ToolCall] = []
     for call in raw_calls:
@@ -88,6 +190,10 @@ def review_turn_from_completion(completion: Any) -> tuple[ReviewTurn, str]:
     assistant = ConversationMessage(role="assistant", content=content or "", tool_calls=tool_calls)
     if tool_calls:
         return ReviewTurn(message=assistant, tool_calls=tool_calls), "tool_calls"
+    if refusal:
+        return ReviewTurn(message=assistant), "refusal"
+    if finish_reason in {"length", "content_filter"}:
+        return ReviewTurn(message=assistant), "incomplete"
     if not (content or "").strip():
         return ReviewTurn(message=assistant), "empty"
     try:
@@ -96,20 +202,69 @@ def review_turn_from_completion(completion: Any) -> tuple[ReviewTurn, str]:
         return ReviewTurn(message=assistant), "unstructured"
     if not isinstance(payload, dict):
         return ReviewTurn(message=assistant), "unstructured"
+    return ReviewTurn(message=assistant), "json_received"
+
+
+def review_turn_from_response(response: Any) -> tuple[ReviewTurn, str]:
+    """Map one Responses API result onto a ReviewTurn."""
+    tool_calls: list[ToolCall] = []
+    texts: list[str] = []
+    refusal = None
+    for item in getattr(response, "output", None) or []:
+        item_type = getattr(item, "type", None)
+        if item_type == "function_call":
+            tool_calls.append(
+                ToolCall(
+                    tool_call_id=str(getattr(item, "call_id", None) or getattr(item, "id", "") or ""),
+                    name=str(getattr(item, "name", "") or ""),
+                    arguments=_parse_tool_arguments(getattr(item, "arguments", {})),
+                )
+            )
+            continue
+        if item_type != "message":
+            continue
+        for part in getattr(item, "content", None) or []:
+            part_type = getattr(part, "type", None)
+            if part_type == "refusal":
+                refusal = getattr(part, "refusal", None) or getattr(part, "text", None) or True
+            elif part_type in {"output_text", "text"}:
+                texts.append(getattr(part, "text", "") or "")
+    content = "".join(texts) or (getattr(response, "output_text", None) or "")
+    provider_items = [
+        dumped
+        for item in (getattr(response, "output", None) or [])
+        if (dumped := dump_response_output_item(item)) is not None
+    ]
+    assistant = ConversationMessage(
+        role="assistant",
+        content=content or "",
+        tool_calls=tool_calls,
+        provider_items=provider_items,
+    )
+    if tool_calls:
+        return ReviewTurn(message=assistant, tool_calls=tool_calls), "tool_calls"
+    if refusal:
+        return ReviewTurn(message=assistant), "refusal"
+    status = getattr(response, "status", None)
+    incomplete = getattr(response, "incomplete_details", None)
+    reason = getattr(incomplete, "reason", None) if incomplete is not None else None
+    if status == "incomplete" or reason in {"max_output_tokens", "content_filter"}:
+        return ReviewTurn(message=assistant), "incomplete"
+    if not (content or "").strip():
+        return ReviewTurn(message=assistant), "empty"
     try:
-        parsed = ReviewTurn.model_validate(
-            {
-                "message": assistant.model_dump(mode="json"),
-                "tool_calls": payload.get("tool_calls") or [],
-                "findings": payload.get("findings") or [],
-                "classification": payload.get("classification"),
-                "rule_applicability": payload.get("rule_applicability") or [],
-                "rule_outcomes": payload.get("rule_outcomes") or [],
-            }
-        )
-        return parsed, "parsed"
-    except Exception:  # noqa: BLE001 - schema failure is reported, not raised here
-        return ReviewTurn(message=assistant), "schema_failed"
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return ReviewTurn(message=assistant), "unstructured"
+    if not isinstance(payload, dict):
+        return ReviewTurn(message=assistant), "unstructured"
+    return ReviewTurn(message=assistant), "json_received"
+
+
+def review_turn_from_provider(completion: Any) -> tuple[ReviewTurn, str]:
+    if getattr(completion, "choices", None) is None and getattr(completion, "output", None) is not None:
+        return review_turn_from_response(completion)
+    return review_turn_from_completion(completion)
 
 
 class OpenAIReviewModel:
@@ -141,6 +296,8 @@ class OpenAIReviewModel:
             max_retries=0,
             timeout=timeout,
         )
+        self.last_transport_outcome: str | None = None
+        self.last_response_id: str | None = None
 
     @property
     def model(self) -> str:
@@ -159,6 +316,8 @@ class OpenAIReviewModel:
         purpose: str = "review_agent",
         iteration: int | None = None,
         request_kind: str = "initial",
+        previous_response_id: str | None = None,
+        prompt_cache_key: str | None = None,
     ) -> ReviewTurn:
         requested = (model or "").strip() or self._model
         if requested != self._model:
@@ -171,15 +330,20 @@ class OpenAIReviewModel:
             purpose=purpose,
             iteration=iteration,
             request_kind=request_kind,
+            previous_response_id=previous_response_id,
+            prompt_cache_key=prompt_cache_key,
         )
-        turn, outcome = review_turn_from_completion(completion)
+        turn, outcome = review_turn_from_provider(completion)
+        self.last_transport_outcome = outcome
         instrumentation = self._instrumentation
         if instrumentation is not None:
             with instrumentation.structured_output_validation(iteration=iteration) as span:
                 instrumentation.record_structured_output_outcome(
                     span,
                     outcome=outcome,
-                    error_category="structured_output_validation" if outcome == "schema_failed" else None,
+                    error_category=_transport_error_category(outcome),
+                    model=self._model,
+                    iteration=iteration,
                 )
         return turn
 
@@ -191,8 +355,17 @@ class OpenAIReviewModel:
         purpose: str = "review_agent",
         iteration: int | None = None,
         request_kind: str = "initial",
+        previous_response_id: str | None = None,
+        prompt_cache_key: str | None = None,
     ) -> Any:
-        openai_messages = conversation_to_openai_messages(messages)
+        use_responses = _supports_reasoning_effort(self._model)
+        continuation_id = None
+        if use_responses:
+            continuation_id, openai_messages = responses_request_input(
+                messages, previous_response_id
+            )
+        else:
+            openai_messages = conversation_to_openai_messages(messages)
         estimated_input = estimate_tokens_from_messages(messages)
         started_wall = datetime.now(timezone.utc)
         started = time.perf_counter()
@@ -234,14 +407,42 @@ class OpenAIReviewModel:
             )
         try:
             with span_cm as span:
-                kwargs: dict[str, Any] = {
-                    "model": self._model,
-                    "messages": openai_messages,
-                    "temperature": 0,
-                }
-                if tools:
-                    kwargs["tools"] = tools
-                completion = await self._client.chat.completions.create(**kwargs)
+                reasoning_effort = self._settings.contract_analysis_reasoning_effort
+                if use_responses:
+                    kwargs = {
+                        "model": self._model,
+                        "input": openai_messages,
+                        "reasoning": {"effort": reasoning_effort},
+                        "text": {"format": openai_review_text_format()},
+                        "include": ["reasoning.encrypted_content"],
+                    }
+                    if reasoning_effort == "none":
+                        kwargs["temperature"] = 0
+                    if tools:
+                        kwargs["tools"] = chat_tools_to_responses_tools(tools)
+                    if prompt_cache_key:
+                        kwargs["prompt_cache_key"] = prompt_cache_key
+                    if continuation_id:
+                        kwargs["previous_response_id"] = continuation_id
+                    try:
+                        completion = await self._client.responses.create(**kwargs)
+                    except Exception as exc:
+                        if not continuation_id or not previous_response_unavailable(exc):
+                            raise
+                        kwargs.pop("previous_response_id", None)
+                        kwargs["input"] = conversation_to_responses_input(messages)
+                        completion = await self._client.responses.create(**kwargs)
+                    self.last_response_id = str(getattr(completion, "id", "") or "") or None
+                else:
+                    kwargs = {
+                        "model": self._model,
+                        "messages": openai_messages,
+                        "temperature": 0,
+                    }
+                    if tools:
+                        kwargs["tools"] = tools
+                    kwargs["response_format"] = openai_review_response_format()
+                    completion = await self._client.chat.completions.create(**kwargs)
                 ended_wall = datetime.now(timezone.utc)
                 duration = time.perf_counter() - started
                 usage = usage_from_openai(
@@ -387,19 +588,41 @@ class OpenAIReviewModel:
             span.tracer.stats.record_internal_error()
 
 
+def _transport_error_category(outcome: str) -> str | None:
+    if outcome in {"refusal", "incomplete", "empty", "unstructured"}:
+        return "structured_output_transport"
+    return None
+
+
+def _supports_reasoning_effort(model: str) -> bool:
+    name = (model or "").strip().lower()
+    return name.startswith("gpt-5")
+
+
 def _finish_reason(completion: Any) -> str | None:
     choices = getattr(completion, "choices", None) or []
-    if not choices:
-        return None
-    return getattr(choices[0], "finish_reason", None)
+    if choices:
+        return getattr(choices[0], "finish_reason", None)
+    status = getattr(completion, "status", None)
+    incomplete = getattr(completion, "incomplete_details", None)
+    reason = getattr(incomplete, "reason", None) if incomplete is not None else None
+    if status == "incomplete":
+        return str(reason or "incomplete")
+    if status:
+        return str(status)
+    return None
 
 
 def _tool_call_count(completion: Any) -> int:
     choices = getattr(completion, "choices", None) or []
-    if not choices:
-        return 0
-    message = getattr(choices[0], "message", None)
-    return len(getattr(message, "tool_calls", None) or [])
+    if choices:
+        message = getattr(choices[0], "message", None)
+        return len(getattr(message, "tool_calls", None) or [])
+    return sum(
+        1
+        for item in (getattr(completion, "output", None) or [])
+        if getattr(item, "type", None) == "function_call"
+    )
 
 
 @contextlib.contextmanager

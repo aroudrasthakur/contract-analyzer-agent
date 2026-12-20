@@ -229,7 +229,7 @@ Keep counters on `ExecutionMetrics` for observability.
 
 Expose LangGraph recursion limit through `ExecutionLimits.langgraph_recursion_limit` / `CONTRACT_ANALYSIS_LANGGRAPH_RECURSION_LIMIT` (default 50). Record the effective value on `ReviewState.recursion_limit` and `ExecutionMetrics.recursion_limit`. If `GraphRecursionError` occurs, set `run_status` to `INCOMPLETE` and do not report the run as completed.
 
-Provider request timeout remains `CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS` (default 120). That is a per-request HTTP timeout, not an analysis budget.
+Provider request timeout remains `CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS` (default 300). That is a per-request HTTP timeout, not an analysis budget.
 
 Human review wait time does not count as active processing time.
 
@@ -256,7 +256,8 @@ Do not claim review quality, speed, or cost without measured evidence.
 | Variable | Required | Default |
 |----------|----------|---------|
 | `OPENAI_API_KEY` | yes | — |
-| `CONTRACT_ANALYSIS_MODEL` | no | `gpt-4.1-mini` |
+| `CONTRACT_ANALYSIS_MODEL` | no | `gpt-5.4-mini` |
+| `CONTRACT_ANALYSIS_REASONING_EFFORT` | no | `medium` |
 | `CONTRACT_ANALYSIS_DB_PATH` | no | `.runtime/checkpoints.sqlite` |
 | `CONTRACT_ANALYSIS_LOG_PATH` | no | `.runtime/trace.jsonl` |
 | `LANGSMITH_TRACING` | no | off |
@@ -265,7 +266,7 @@ Do not claim review quality, speed, or cost without measured evidence.
 | `LANGSMITH_ENDPOINT` | no | `https://api.smith.langchain.com` |
 | `CONTRACT_ANALYSIS_TRACE_CONTENT` | no | `false` |
 | `CONTRACT_ANALYSIS_LANGGRAPH_RECURSION_LIMIT` | no | `50` |
-| `CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS` | no | `120` |
+| `CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS` | no | `300` |
 
 Copy `.env.example` to `.env`. Shell variables take precedence.
 

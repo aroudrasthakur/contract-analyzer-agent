@@ -224,12 +224,19 @@ def _public_observability(context: dict[str, Any]) -> dict[str, Any]:
     return {key: context[key] for key in allowed if key in context}
 
 
+def coerce_report(value: Any) -> ContractReport | None:
+    report = _as_model(value, ContractReport)
+    return report if isinstance(report, ContractReport) else None
+
+
 def serialize_report_view(state: dict[str, Any]) -> dict[str, Any] | None:
-    report = state.get("final_report")
-    if not isinstance(report, ContractReport):
+    report = coerce_report(state.get("final_report"))
+    if report is None:
         return None
+    normalized = dict(state)
+    normalized["final_report"] = report
     try:
-        view = build_report_view(state)  # type: ignore[arg-type]
+        view = build_report_view(normalized)  # type: ignore[arg-type]
     except Exception:
         return {"report": report.model_dump(mode="json")}
     return {

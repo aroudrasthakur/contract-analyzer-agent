@@ -86,7 +86,7 @@ class Settings(BaseModel):
 
     openai_api_key: SecretStr
     contract_analysis_model: str = "gpt-5.4-mini"
-    contract_analysis_reasoning_effort: str = "medium"
+    contract_analysis_reasoning_effort: str = "low"
     contract_analysis_db_path: Path = Path(".runtime/checkpoints.sqlite")
     contract_analysis_log_path: Path = Path(".runtime/trace.jsonl")
     execution_limits: ExecutionLimits = Field(default_factory=ExecutionLimits)
@@ -106,7 +106,7 @@ class Settings(BaseModel):
             raise ConfigurationError("OPENAI_API_KEY is required")
 
         model = env.get("CONTRACT_ANALYSIS_MODEL", "gpt-5.4-mini").strip()
-        reasoning_effort = env.get("CONTRACT_ANALYSIS_REASONING_EFFORT", "medium").strip().lower()
+        reasoning_effort = env.get("CONTRACT_ANALYSIS_REASONING_EFFORT", "low").strip().lower()
         db_path = Path(
             env.get("CONTRACT_ANALYSIS_DB_PATH", ".runtime/checkpoints.sqlite")
         )

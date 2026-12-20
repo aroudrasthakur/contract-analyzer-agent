@@ -18,7 +18,7 @@ def test_settings_defaults_from_env(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("CONTRACT_ANALYSIS_LLM_REQUEST_TIMEOUT_SECONDS", raising=False)
     settings = Settings.from_env()
     assert settings.contract_analysis_model == "gpt-5.4-mini"
-    assert settings.contract_analysis_reasoning_effort == "medium"
+    assert settings.contract_analysis_reasoning_effort == "low"
     assert settings.execution_limits.llm_request_timeout_seconds == 300.0
     assert settings.openai_api_key.get_secret_value() == "sk-test-key"
     assert not hasattr(settings, "contract_analysis_embedding_model")

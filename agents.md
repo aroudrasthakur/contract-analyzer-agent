@@ -257,7 +257,7 @@ Do not claim review quality, speed, or cost without measured evidence.
 |----------|----------|---------|
 | `OPENAI_API_KEY` | yes | — |
 | `CONTRACT_ANALYSIS_MODEL` | no | `gpt-5.4-mini` |
-| `CONTRACT_ANALYSIS_REASONING_EFFORT` | no | `medium` |
+| `CONTRACT_ANALYSIS_REASONING_EFFORT` | no | `low` |
 | `CONTRACT_ANALYSIS_DB_PATH` | no | `.runtime/checkpoints.sqlite` |
 | `CONTRACT_ANALYSIS_LOG_PATH` | no | `.runtime/trace.jsonl` |
 | `LANGSMITH_TRACING` | no | off |

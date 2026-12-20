@@ -156,6 +156,17 @@ def _validate_rulebook(book: OperationalRulebook) -> None:
             "general finding requirements must state that missing language is not "
             "a scope reason for NOT_APPLICABLE"
         )
+    severity = book.general_finding_requirements.severity_guidance.lower()
+    if "clear uses none" not in severity:
+        raise RulebookLoadError("severity guidance must state that CLEAR uses NONE")
+    if "missing" not in severity or "none or low" not in severity:
+        raise RulebookLoadError(
+            "severity guidance must state that MISSING uses NONE or LOW only"
+        )
+    if "risk_identified" not in severity:
+        raise RulebookLoadError(
+            "severity guidance must state that RISK_IDENTIFIED uses LOW or higher"
+        )
 
 
 @lru_cache(maxsize=1)

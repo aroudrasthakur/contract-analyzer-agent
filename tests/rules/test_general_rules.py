@@ -109,6 +109,10 @@ def test_rulebook_categories_and_finding_requirements() -> None:
     assert "not_applicable" in instructions
     assert "statutory" in instructions
     assert "31 rules" in instructions
+    severity = book.general_finding_requirements.severity_guidance.lower()
+    assert "clear uses none" in severity
+    assert "missing and not_applicable use none or low only" in severity
+    assert "risk_identified uses low, medium, high or critical" in severity
     policy = book.company_policy_evaluation
     assert set(policy.outcomes) == set(POLICY_OUTCOME_NAMES)
     policy_text = " ".join(policy.instructions).lower()

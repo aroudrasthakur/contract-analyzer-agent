@@ -331,7 +331,7 @@ Runtime artifacts live under `.runtime/` (gitignored). `.env` and secrets stay g
 | `contract_analysis/cli.py` | Terminal commands |
 | `contract_analysis/api/` | FastAPI lifecycle endpoints over the existing review graph |
 | `web/` | React review workspace |
-| `docs/` | Human review, validation, company policy, and API documentation |
+| `docs/` | Human review, validation, and API documentation |
 | `evals/` | Evaluation procedure, measured results, and synthetic golden-set contracts |
 
 ## CLI
@@ -381,7 +381,6 @@ Required integration cases live in `tests/integration/test_required_cases.py`. O
 | [`README.md`](README.md) | Setup, run commands, configuration |
 | [`docs/human-review.md`](docs/human-review.md) | Human-review decisions and resume |
 | [`docs/validation-architecture.md`](docs/validation-architecture.md) | Schema, business, citation, and repair checks |
-| [`docs/company-policy.md`](docs/company-policy.md) | Optional company-policy YAML |
 | [`docs/api.md`](docs/api.md) | Local FastAPI endpoints |
 | [`evals/evals.md`](evals/evals.md) | Evaluation procedure and measured results |
 | [`SECURITY.md`](SECURITY.md) | Secrets, confidentiality, and local runtime data |

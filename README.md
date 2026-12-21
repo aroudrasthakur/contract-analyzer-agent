@@ -61,7 +61,7 @@ Pass `--analysis-id` to choose the identifier. The CLI does not overwrite an exi
 
 `--non-interactive` preserves the checkpoint when human review is required, prints the analysis id and pending review items, and does not resume or treat the run as complete.
 
-Company-policy files are optional. The YAML format is described in [`docs/company-policy.md`](docs/company-policy.md).
+Company-policy files are optional.
 
 The full extracted contract text is sent to the configured OpenAI model. Startup prints that notice on stderr. Optional LangSmith tracing is off unless `LANGSMITH_TRACING=true`. `CONTRACT_ANALYSIS_TRACE_CONTENT=true` also sends contract text to LangSmith and prints a warning.
 
@@ -112,7 +112,6 @@ Tests use fictional clause strings and mocked model calls. Do not add real contr
 | [`agents.md`](agents.md) | Contributors and coding agents |
 | [`docs/human-review.md`](docs/human-review.md) | Human-review decisions and resume behavior |
 | [`docs/validation-architecture.md`](docs/validation-architecture.md) | Schema, business, citation, and repair checks |
-| [`docs/company-policy.md`](docs/company-policy.md) | Optional company-policy YAML |
 | [`docs/api.md`](docs/api.md) | Local FastAPI endpoints |
 | [`evals/evals.md`](evals/evals.md) | Evaluation procedure and measured results |
 | [`SECURITY.md`](SECURITY.md) | Confidentiality, secrets, and local runtime data |

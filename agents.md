@@ -43,45 +43,58 @@ LangGraph remains active for state, routing, checkpointing, and human interventi
 
 ```mermaid
 flowchart TD
-  startNode[START]
-  parseDoc[parse_document]
-  initReview[initialize_review]
-  reviewAgent[review_agent]
-  execTools[execute_tools]
-  validateReview[validate_review]
-  prepHuman[prepare_human_review]
-  interruptNode[human_review_interrupt]
-  recordHuman[record_human_decisions]
-  genReport[generate_report]
-  endNode[END]
+    startNode([START]) --> parseDoc["parse_document<br/>PyMuPDF extraction"]
+    parseDoc -->|Successful| initReview["initialize_review<br/>31 rules + company policy<br/>Full document and context check"]
+    parseDoc -->|Extraction failed| genReport
 
-  startNode --> parseDoc
-  parseDoc -->|parsed and fits context| initReview
-  parseDoc -->|parse failure or unsupported input| genReport
-  initReview --> reviewAgent
-  reviewAgent -->|tool calls| execTools
-  execTools --> reviewAgent
-  reviewAgent -->|structured findings| validateReview
-  validateReview -->|issues warrant further investigation| reviewAgent
-  validateReview -->|material ambiguities remain| prepHuman
-  validateReview -->|review sufficiently complete| genReport
-  prepHuman --> interruptNode
-  interruptNode --> recordHuman
-  recordHuman -->|further interpretation or recalculation needed| reviewAgent
-  recordHuman -->|no further review needed| genReport
-  genReport --> endNode
+    initReview -->|Context fits| reviewAgent
+    initReview -->|Unsupported document| genReport
+
+    subgraph reviewLoop["Single-agent review loop"]
+        reviewAgent["review_agent<br/>OpenAI SDK + strict structured output"]
+        execTools["execute_tools<br/>Calculator / Page lookup / Exact text lookup"]
+        validateReview["validate_review<br/>Citations, coverage, arithmetic,<br/>verification and rule consistency"]
+
+        reviewAgent -->|Tool requested| execTools
+        execTools -->|Tool results| reviewAgent
+        reviewAgent -->|Schema or business validation failed| reviewAgent
+        reviewAgent -->|Valid structured review| validateReview
+        validateReview -->|Correction or investigation required| reviewAgent
+    end
+
+    reviewAgent -->|Unrecoverable model failure or incomplete| genReport
+    validateReview -->|Review complete, failed, or incomplete| genReport
+
+    subgraph hitl["Human-in-the-loop"]
+        prepHuman["prepare_human_review<br/>Evidence, competing interpretations,<br/>consequences and questions"]
+        interruptNode["human_review_interrupt<br/>SQLite checkpoint"]
+        recordHuman["record_human_decisions"]
+
+        prepHuman -->|Questions pending| interruptNode
+        interruptNode -->|Human resumes| recordHuman
+        recordHuman -->|Invalid decision| interruptNode
+        recordHuman -->|Questions remain| prepHuman
+    end
+
+    validateReview -->|Material ambiguity remains| prepHuman
+    prepHuman -->|No pending questions| genReport
+    recordHuman -->|Reassessment required| reviewAgent
+    recordHuman -->|No further review required| genReport
+
+    genReport["generate_report<br/>Deterministic aggregation"]
+    genReport --> endNode([END])
 ```
 
 | Node | Behavior |
 |------|----------|
-| `parse_document` | PyMuPDF extraction. Persist `Document`. Unsupported context or parse failure routes to `generate_report` with `FAILED` or incomplete status. |
-| `initialize_review` | Load the 31-rule book and optional company policy. Seed conversation state with the full marked contract. No model call. |
-| `review_agent` | One model interaction. Write messages, pending tool calls, classification, applicability, outcomes, and findings. |
+| `parse_document` | PyMuPDF extraction. Persist `Document`. Parse failure routes to `generate_report` with `FAILED` status. |
+| `initialize_review` | Load the 31-rule book and optional company policy. Check that the full contract fits the configured model context. Seed conversation state with the full marked contract. No model call. Unsupported context routes to `generate_report`. |
+| `review_agent` | One model interaction. Write messages, pending tool calls, classification, applicability, outcomes, and findings. Schema or business validation failure returns to `review_agent`. Unrecoverable model failure or incomplete status routes to `generate_report`. |
 | `execute_tools` | Run pending calculator, page lookup, or exact text lookup. Write tool results. Return to `review_agent`. |
-| `validate_review` | Deterministic citation and coverage checks. If more investigation is warranted, store structured `validation_feedback` and return to `review_agent`. |
-| `prepare_human_review` | Build review items with stable `review_id` values. |
-| `human_review_interrupt` | LangGraph `interrupt`. Idempotent. No model call. |
-| `record_human_decisions` | Validate and merge decisions by `review_id`. Do not alter original evidence. |
+| `validate_review` | Deterministic citation, coverage, arithmetic, verification, and rule-consistency checks. If more investigation is warranted, store structured `validation_feedback` and return to `review_agent`. |
+| `prepare_human_review` | Build review items with stable `review_id` values, evidence, competing interpretations, consequences, and questions. No pending questions routes to `generate_report`. |
+| `human_review_interrupt` | LangGraph `interrupt`. Idempotent. No model call. Resume continues to `record_human_decisions`. |
+| `record_human_decisions` | Validate and merge decisions by `review_id`. Do not alter original evidence. Invalid decisions return to the interrupt. Remaining questions return to prepare. Reassessment returns to `review_agent`. |
 | `generate_report` | Deterministic aggregation and `ContractReport`. |
 
 The compiled graph is `compile_review_graph`. CLI entry points call `start_analysis` / `resume_analysis` in `contract_analysis.graph.execution`.

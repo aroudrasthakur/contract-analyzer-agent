@@ -58,6 +58,7 @@ from contract_analysis.ingestion.parse_pdf import (
     pdf_metadata_for,
 )
 from contract_analysis.observability.errors import is_graph_interrupt
+from contract_analysis.reporting.llm_summary import rewrite_executive_summary
 from contract_analysis.reporting.report import build_report
 from contract_analysis.reporting.risks import aggregate_risks
 from contract_analysis.rules.loader import load_operational_rulebook
@@ -78,6 +79,11 @@ def _cfg(config: RunnableConfig) -> dict[str, Any]:
 
 def _adapter(config: RunnableConfig):
     return _cfg(config).get("runtime_adapter")
+
+
+def _summary_model(config: RunnableConfig):
+    runtime = getattr(_adapter(config), "runtime", None)
+    return getattr(runtime, "summary_model", None)
 
 
 def _instrument(config: RunnableConfig):
@@ -1006,6 +1012,9 @@ async def generate_report_node(state: ReviewState, config: RunnableConfig) -> di
                     report = report.model_copy(
                         update={"overall_analysis_status": OverallStatus.PARTIAL}
                     )
+                report = await rewrite_executive_summary(
+                    report, working, _summary_model(config)
+                )
         except Exception:
             report = _failed_report(working, config)
         final_status = working.get("run_status") or AnalysisRunStatus.COMPLETE

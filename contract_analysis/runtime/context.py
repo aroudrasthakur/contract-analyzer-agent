@@ -11,6 +11,7 @@ from contract_analysis.observability.tracer import AnalysisTracer
 from contract_analysis.runtime.checkpoints import CheckpointFactory, ResumeGuard
 from contract_analysis.runtime.events import JsonlEventLogger
 from contract_analysis.runtime.llm_gateway import OpenAIReviewModel
+from contract_analysis.runtime.summary_model import OpenAISummaryModel
 from contract_analysis.tools.calculator import Calculator
 from contract_analysis.tools.executor import ReviewToolExecutor
 
@@ -36,6 +37,7 @@ class ReviewRuntime:
         thread_id: str | None = None,
         tracer: AnalysisTracer | None = None,
         review_model: Any | None = None,
+        summary_model: Any | None = None,
         instrumentation: ReviewInstrumentation | None = None,
     ) -> None:
         self.settings = settings
@@ -59,6 +61,17 @@ class ReviewRuntime:
             instrumentation=self.instrumentation,
             collector=self.instrumentation.collector,
         )
+        if summary_model is not None:
+            self.summary_model = summary_model
+        elif review_model is not None:
+            self.summary_model = None
+        else:
+            self.summary_model = OpenAISummaryModel(
+                settings,
+                logger=self.logger,
+                instrumentation=self.instrumentation,
+                collector=self.instrumentation.collector,
+            )
         self.tool_executor = ReviewToolExecutor(instrumentation=self.instrumentation)
         self.calculator = Calculator()
         self.checkpoints = CheckpointFactory(settings)
@@ -78,6 +91,7 @@ class ReviewRuntime:
         thread_id: str | None = None,
         tracer: AnalysisTracer | None = None,
         review_model: Any | None = None,
+        summary_model: Any | None = None,
         instrumentation: ReviewInstrumentation | None = None,
     ) -> ReviewRuntime:
         return cls(
@@ -87,6 +101,7 @@ class ReviewRuntime:
             thread_id=thread_id,
             tracer=tracer,
             review_model=review_model,
+            summary_model=summary_model,
             instrumentation=instrumentation,
         )
 

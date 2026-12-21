@@ -16,6 +16,7 @@ from contract_analysis.runtime.errors import (
 )
 from contract_analysis.runtime.events import JsonlEventLogger
 from contract_analysis.runtime.llm_gateway import OpenAIReviewModel
+from contract_analysis.runtime.summary_model import OpenAISummaryModel
 from contract_analysis.runtime.token_estimate import (
     estimate_tokens_from_messages,
     estimate_tokens_from_text,
@@ -28,6 +29,7 @@ __all__ = [
     "JsonlEventLogger",
     "LLMConfigurationError",
     "OpenAIReviewModel",
+    "OpenAISummaryModel",
     "REVIEW_CHECKPOINT_NAMESPACE",
     "ResumeGuard",
     "ReviewRuntime",

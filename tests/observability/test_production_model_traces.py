@@ -67,7 +67,7 @@ class ScriptedAsyncOpenAI:
         self.init_kwargs = kwargs
         self.calls: list[dict[str, Any]] = []
         self.chat = SimpleNamespace(completions=self)
-        self._script = list(type(self).script)
+        self._script = type(self).script
         ScriptedAsyncOpenAI.instances.append(self)
 
     script: list[dict[str, Any]] = []
@@ -117,6 +117,10 @@ def _install_client(monkeypatch: pytest.MonkeyPatch, script: list[dict[str, Any]
         "contract_analysis.runtime.llm_gateway.AsyncOpenAI",
         ScriptedAsyncOpenAI,
     )
+    monkeypatch.setattr(
+        "contract_analysis.runtime.summary_model.AsyncOpenAI",
+        ScriptedAsyncOpenAI,
+    )
 
 
 def _tool_turn() -> dict[str, Any]:
@@ -131,6 +135,14 @@ def _tool_turn() -> dict[str, Any]:
         ],
         "usage": _Usage(prompt=20, completion=5, total=25, cached=4, reasoning=1),
         "finish_reason": "tool_calls",
+    }
+
+
+def _summary_turn() -> dict[str, Any]:
+    return {
+        "content": "The services agreement sets a monthly fee and a liability cap.",
+        "tool_calls": [],
+        "usage": _Usage(prompt=8, completion=4, total=12, cached=1, reasoning=0),
     }
 
 
@@ -191,7 +203,7 @@ async def test_production_model_graph_trace_hierarchy_tokens_and_privacy(
     monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_pt_fake_test_key_0000")
     _install_client(
         monkeypatch,
-        [_tool_turn(), _json_turn(complete_review_payload())],
+        [_tool_turn(), _json_turn(complete_review_payload()), _summary_turn()],
     )
     client = FakeLangSmithClient()
     tracer = make_tracer(client)
@@ -204,15 +216,16 @@ async def test_production_model_graph_trace_hierarchy_tokens_and_privacy(
     )
     tracer.flush()
     assert result.get("final_report") is not None
-    mocked = ScriptedAsyncOpenAI.instances[0]
-    assert len(mocked.calls) == 2
+    review_calls = sum(len(client.calls) for client in ScriptedAsyncOpenAI.instances)
+    assert review_calls == 3
+    assert result["final_report"].executive_summary.startswith("The services agreement")
     names = {run["name"] for run in client.runs.values()}
     assert "Contract Analysis" in names
     assert SPAN_DOCUMENT_INGESTION in names
     assert "Initialize Review" in names
     assert SPAN_REVIEW_AGENT in names
     model_runs = client.by_name(SPAN_MODEL_CALL)
-    assert len(model_runs) == len(mocked.calls)
+    assert len(model_runs) == review_calls
     assert SPAN_TOOL_EXECUTION in names or SPAN_PAGE_LOOKUP in names
     assert "Validate Review" in names
     assert SPAN_CITATION_VALIDATION in names
@@ -240,19 +253,19 @@ async def test_production_model_graph_trace_hierarchy_tokens_and_privacy(
     assert 1 in iterations and 2 in iterations
     for run in model_runs:
         assert run["metadata"].get("analysis_id") == "prod_trace"
-        assert run["metadata"].get("iteration") in {1, 2}
+        assert run["metadata"].get("iteration") in {1, 2, None}
         assert run["metadata"].get("latency_ms", 0) > 0
         assert run["run_type"] == "llm"
         meta = run["metadata"]
-        assert meta.get("input_tokens") in {20, 30}
-        assert meta.get("output_tokens") in {5, 10}
-        assert meta.get("total_tokens") in {25, 40}
-        assert meta.get("cached_input_tokens") in {4, 6}
-        assert meta.get("reasoning_tokens") in {1, 2}
+        assert meta.get("input_tokens") in {20, 30, 8}
+        assert meta.get("output_tokens") in {5, 10, 4}
+        assert meta.get("total_tokens") in {25, 40, 12}
+        assert meta.get("cached_input_tokens") in {4, 6, 1}
+        assert meta.get("reasoning_tokens") in {1, 2, 0}
         usage = run.get("usage_metadata") or {}
         if usage:
-            assert usage.get("input_tokens") in {20, 30}
-            assert usage.get("total_tokens") in {25, 40}
+            assert usage.get("input_tokens") in {20, 30, 8}
+            assert usage.get("total_tokens") in {25, 40, 12}
 
     tool_runs = [
         run
@@ -261,17 +274,18 @@ async def test_production_model_graph_trace_hierarchy_tokens_and_privacy(
     ]
     assert tool_runs
     metrics = result["execution_metrics"]
-    assert metrics.llm_calls == 2
-    assert metrics.input_tokens == 50
-    assert metrics.output_tokens == 15
-    assert metrics.input_tokens + metrics.output_tokens == 65
+    assert metrics.llm_calls == 3
+    assert metrics.review_iterations == 2
+    assert metrics.input_tokens == 58
+    assert metrics.output_tokens == 19
+    assert metrics.input_tokens + metrics.output_tokens == 77
     snapshot_cached = (result.get("observability_context") or {})
     from contract_analysis.observability.snapshot import snapshot_from_context
 
     snapshot = snapshot_from_context(snapshot_cached)
-    assert snapshot.cached_input_tokens == 10
+    assert snapshot.cached_input_tokens == 11
     assert snapshot.reasoning_tokens == 3
-    assert snapshot.total_tokens == 65
+    assert snapshot.total_tokens == 77
     serialized = client.serialized()
     root = client.one("Contract Analysis")
     assert root["metadata"].get("trace_content_mode") == "metadata"
@@ -310,7 +324,7 @@ async def test_production_model_resume_preserves_trace_correlation(
     previous = dict(paused.get("observability_context") or {})
     items = list((paused.get("human_review_items") or {}).values())
     assert items
-    _install_client(monkeypatch, [_json_turn(complete_review_payload())])
+    _install_client(monkeypatch, [_json_turn(complete_review_payload()), _summary_turn()])
     client2 = FakeLangSmithClient()
     tracer2 = make_tracer(client2)
     resumed = await resume_review(
@@ -353,7 +367,7 @@ async def test_explicit_content_tracing_includes_contract_text_without_secrets(
     pdf_path = tmp_path / "contract.pdf"
     write_contract_pdf(pdf_path)
     settings = _settings(tmp_path)
-    _install_client(monkeypatch, [_json_turn(complete_review_payload())])
+    _install_client(monkeypatch, [_json_turn(complete_review_payload()), _summary_turn()])
     client = FakeLangSmithClient()
     tracer = make_tracer(client, content=True)
     await start_review(

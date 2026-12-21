@@ -164,6 +164,7 @@ async def start_review(
     company_policy_path: str | Path | None = None,
     interactive: bool = True,
     review_model: Any | None = None,
+    summary_model: Any | None = None,
     tracer: Any | None = None,
 ) -> ReviewState:
     """Start a new architecture-v2 analysis. Thread id equals analysis id."""
@@ -177,6 +178,7 @@ async def start_review(
         thread_id=aid,
         tracer=tracer,
         review_model=review_model,
+        summary_model=summary_model,
     )
     adapter = ReviewRuntimeAdapter(runtime)
     factory = CheckpointFactory(settings)
@@ -402,6 +404,7 @@ async def resume_review(
     settings: Settings,
     interactive: bool = True,
     review_model: Any | None = None,
+    summary_model: Any | None = None,
     tracer: Any | None = None,
 ) -> ReviewState:
     """Resume an interrupted review with ``Command(resume=...)``."""
@@ -424,6 +427,7 @@ async def resume_review(
             thread_id=analysis_id,
             tracer=tracer,
             review_model=review_model,
+            summary_model=summary_model,
         )
         runtime.instrumentation.restore_metrics(previous)
         runtime.instrumentation.start_correlation(

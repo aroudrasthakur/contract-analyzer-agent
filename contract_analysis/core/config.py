@@ -86,6 +86,7 @@ class Settings(BaseModel):
 
     openai_api_key: SecretStr
     contract_analysis_model: str = "gpt-5.4-mini"
+    contract_analysis_summary_model: str = "gpt-4.1-mini"
     contract_analysis_reasoning_effort: str = "low"
     contract_analysis_db_path: Path = Path(".runtime/checkpoints.sqlite")
     contract_analysis_log_path: Path = Path(".runtime/trace.jsonl")
@@ -106,6 +107,7 @@ class Settings(BaseModel):
             raise ConfigurationError("OPENAI_API_KEY is required")
 
         model = env.get("CONTRACT_ANALYSIS_MODEL", "gpt-5.4-mini").strip()
+        summary_model = env.get("CONTRACT_ANALYSIS_SUMMARY_MODEL", "gpt-4.1-mini").strip()
         reasoning_effort = env.get("CONTRACT_ANALYSIS_REASONING_EFFORT", "low").strip().lower()
         db_path = Path(
             env.get("CONTRACT_ANALYSIS_DB_PATH", ".runtime/checkpoints.sqlite")
@@ -114,6 +116,8 @@ class Settings(BaseModel):
 
         if not model:
             raise ConfigurationError("CONTRACT_ANALYSIS_MODEL must not be empty")
+        if not summary_model:
+            raise ConfigurationError("CONTRACT_ANALYSIS_SUMMARY_MODEL must not be empty")
         if reasoning_effort not in {"none", "low", "medium", "high", "xhigh"}:
             raise ConfigurationError(
                 "CONTRACT_ANALYSIS_REASONING_EFFORT must be one of: none, low, medium, high, xhigh"
@@ -122,6 +126,7 @@ class Settings(BaseModel):
         return cls(
             openai_api_key=SecretStr(api_key),
             contract_analysis_model=model,
+            contract_analysis_summary_model=summary_model,
             contract_analysis_reasoning_effort=reasoning_effort,
             contract_analysis_db_path=db_path,
             contract_analysis_log_path=log_path,

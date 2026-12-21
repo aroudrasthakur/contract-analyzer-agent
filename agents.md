@@ -25,7 +25,8 @@ User-supplied PDF
   -> structured validation
   -> further review when justified
   -> optional human interruption
-  -> deterministic report
+  -> deterministic report aggregation
+  -> optional presentation rewrite of the executive summary
 ```
 
 LangGraph remains active for state, routing, checkpointing, and human intervention. LangSmith remains available for graph, model, tool, and validation observability.
@@ -33,9 +34,9 @@ LangGraph remains active for state, routing, checkpointing, and human interventi
 1. Retain LangGraph for shared state, conditional routing, the agent/tool cycle, durable checkpoints, interrupts, resume, and observability.
 2. Implement **exactly one** logical LLM review agent. The same agent performs classification, rule applicability, financial review, lifecycle review, obligations review, legal and commercial risk review, completeness review, contradiction identification, ambiguity identification, optional company-policy assessment, finding reassessment, semantic verification, and related-evidence investigation.
 3. The LangGraph cycle **is** the agent loop. `review_agent` performs **one** model interaction per invocation. Do not implement a second independently managed tool loop inside that node.
-4. Use deterministic Python for ingestion, validation, state merging, human-review preparation, risk aggregation, and report generation.
+4. Use deterministic Python for ingestion, validation, state merging, human-review preparation, risk aggregation, and report generation. After that report exists, one presentation-only model call may rewrite `executive_summary`. A failed or empty rewrite keeps the deterministic summary. Findings, severity, evidence, coverage, and human decisions stay unchanged.
 5. Provide the complete contract to the reviewer when it fits the configured model's usable context. If it does not fit, return an explicit unsupported-input condition. Do not truncate. Do not add a long-document retrieval architecture.
-6. Keep the model configurable through `CONTRACT_ANALYSIS_MODEL`. Do not silently select another model or provider. Invoke the model with the direct OpenAI SDK. Keep LangGraph-compatible message and state types where the graph requires them.
+6. Keep the review model configurable through `CONTRACT_ANALYSIS_MODEL` and the summary model configurable through `CONTRACT_ANALYSIS_SUMMARY_MODEL`. Do not silently select another model or provider. Invoke the model with the direct OpenAI SDK. Keep LangGraph-compatible message and state types where the graph requires them. The summary model is not a review agent: it receives a compact report payload, has no tools, and does not see the contract, rulebook, or reviewer conversation.
 7. Application-level execution budgets are removed. Counters remain for observability. Do not substitute new quotas. LangGraph's recursion limit remains a framework behavior: expose it, record the effective value, and do not describe LangGraph as unlimited. Handle `GraphRecursionError` as incomplete execution, never as a completed review.
 8. Preserve provider context limits, provider errors, cancellation, input validation, and evidence validation.
 
@@ -81,7 +82,7 @@ flowchart TD
     recordHuman -->|Reassessment required| reviewAgent
     recordHuman -->|No further review required| genReport
 
-    genReport["generate_report<br/>Deterministic aggregation"]
+    genReport["generate_report<br/>Deterministic aggregation<br/>optional summary rewrite"]
     genReport --> endNode([END])
 ```
 
@@ -95,7 +96,7 @@ flowchart TD
 | `prepare_human_review` | Build review items with stable `review_id` values, evidence, competing interpretations, consequences, and questions. No pending questions routes to `generate_report`. |
 | `human_review_interrupt` | LangGraph `interrupt`. Idempotent. No model call. Resume continues to `record_human_decisions`. |
 | `record_human_decisions` | Validate and merge decisions by `review_id`. Do not alter original evidence. Invalid decisions return to the interrupt. Remaining questions return to prepare. Reassessment returns to `review_agent`. |
-| `generate_report` | Deterministic aggregation and `ContractReport`. |
+| `generate_report` | Deterministic aggregation and `ContractReport`. One presentation call may rewrite `executive_summary`. Failed, incomplete, or empty rewrites keep the deterministic summary. |
 
 The compiled graph is `compile_review_graph`. CLI entry points call `start_analysis` / `resume_analysis` in `contract_analysis.graph.execution`.
 
@@ -270,6 +271,7 @@ Do not claim review quality, speed, or cost without measured evidence.
 |----------|----------|---------|
 | `OPENAI_API_KEY` | yes | — |
 | `CONTRACT_ANALYSIS_MODEL` | no | `gpt-5.4-mini` |
+| `CONTRACT_ANALYSIS_SUMMARY_MODEL` | no | `gpt-4.1-mini` |
 | `CONTRACT_ANALYSIS_REASONING_EFFORT` | no | `low` |
 | `CONTRACT_ANALYSIS_DB_PATH` | no | `.runtime/checkpoints.sqlite` |
 | `CONTRACT_ANALYSIS_LOG_PATH` | no | `.runtime/trace.jsonl` |
@@ -315,8 +317,8 @@ Runtime artifacts live under `.runtime/` (gitignored). `.env` and secrets stay g
 | `contract_analysis/tools/` | Deterministic calculator and review tools |
 | `contract_analysis/validation/` | Coverage, citations, company policy evaluation |
 | `contract_analysis/human_review/` | Review packages, terminal render, interrupt payloads |
-| `contract_analysis/reporting/` | `build_report`, risk aggregation, formatters |
-| `contract_analysis/runtime/` | Checkpoints, OpenAI review model, `ReviewRuntime` |
+| `contract_analysis/reporting/` | `build_report`, risk aggregation, formatters, presentation summary payload |
+| `contract_analysis/runtime/` | Checkpoints, OpenAI review model, OpenAI summary model, `ReviewRuntime` |
 | `contract_analysis/graph/` | Nine-node review graph, routing, execution helpers |
 | `contract_analysis/observability/` | Optional LangSmith tracing and metrics |
 | `contract_analysis/evaluation/` | Report comparison against supplied expected findings |
@@ -364,4 +366,4 @@ Required integration cases live in `tests/integration/test_required_cases.py`. O
 
 ## Definition of done
 
-A user PDF parses through the CLI or web workspace, the nine-node graph runs with one review agent, checkpoints and interrupt/resume work, validation and reporting stay deterministic, oversized contracts fail explicitly, and the pytest suite passes.
+A user PDF parses through the CLI or web workspace, the nine-node graph runs with one review agent, checkpoints and interrupt/resume work, validation and report aggregation stay deterministic, the executive summary may be rewritten by one presentation call with deterministic fallback, oversized contracts fail explicitly, and the pytest suite passes.

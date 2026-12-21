@@ -65,7 +65,7 @@ Runtime files (v2 checkpoints in `{stem}.v2.sqlite`, JSONL trace) go under `.run
 3. One review agent examines the full document against the 31-rule book and any supplied company policy. It may use the calculator, page lookup, and exact text lookup.
 4. Citation and coverage checks run in code. The same reviewer investigates remaining issues when needed.
 5. If a material ambiguity remains, the process stops for a human decision. Terminal `resume` or the web review form continues from the SQLite checkpoint.
-6. The report is printed as text or JSON, or shown in the web workspace. Status is `COMPLETE`, `COMPLETE_WITH_UNRESOLVED_ISSUES`, `PARTIAL`, or `FAILED`.
+6. The report is assembled in code. One presentation call may rewrite the executive summary from the finished findings. If that call fails or returns empty text, the deterministic summary is kept. Findings and human decisions are unchanged. The report is printed as text or JSON, or shown in the web workspace. Status is `COMPLETE`, `COMPLETE_WITH_UNRESOLVED_ISSUES`, `PARTIAL`, or `FAILED`.
 
 ## Tests
 

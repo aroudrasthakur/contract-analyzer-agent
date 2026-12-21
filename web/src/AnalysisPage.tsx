@@ -18,7 +18,8 @@ import HumanReview from "./HumanReview";
 import MetricsDrawer from "./MetricsDrawer";
 import PdfViewer from "./PdfViewer";
 import ReportView from "./ReportView";
-import type { ActivityEvent, AnalysisState, MetricsPayload, ReportView as ReportViewData } from "./types";
+import type { ActivityEvent, AnalysisState, Evidence, MetricsPayload, ReportView as ReportViewData } from "./types";
+import type { HighlightQuote } from "./pdfHighlight";
 
 type View = "findings" | "coverage" | "review" | "report";
 type MobilePane = "document" | "findings";
@@ -50,6 +51,7 @@ export default function AnalysisPage() {
   const shell = useRef<HTMLDivElement>(null);
   const analysisScroll = useRef<HTMLDivElement>(null);
   const [requestedFinding, setRequestedFinding] = useState<string | null>(null);
+  const [highlights, setHighlights] = useState<HighlightQuote[]>([]);
 
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequence.current;
@@ -80,6 +82,8 @@ export default function AnalysisPage() {
     reportReady.current = false;
     setReport(null);
     setReportText(null);
+    setHighlights([]);
+    setPage(1);
     refresh().catch((err: Error) => {
       if (!cancelled) setError(err.message);
     });
@@ -180,6 +184,18 @@ export default function AnalysisPage() {
   const openPage = (next: number) => {
     setPage(next);
     setMobile("document");
+  };
+
+  const highlightEvidence = (quotes: Evidence[]) => {
+    const next = quotes
+      .filter((quote) => quote.exact_quote.trim())
+      .map((quote) => ({ page_number: quote.page_number, exact_quote: quote.exact_quote }));
+    setHighlights(next);
+    const first = next[0];
+    if (first) {
+      setPage(first.page_number);
+      setMobile("document");
+    }
   };
 
   const download = (filenameValue: string, content: string, type: string) => {
@@ -299,6 +315,7 @@ export default function AnalysisPage() {
               page={page}
               zoom={zoom}
               fitWidth={fitWidth}
+              highlights={highlights}
               onPageCount={setPageCount}
               onError={setPdfError}
             />
@@ -368,6 +385,7 @@ export default function AnalysisPage() {
               <CoverageView
                 state={state}
                 onOpenFinding={(id) => { setRequestedFinding(id); setView("findings"); }}
+                onHighlightEvidence={highlightEvidence}
               />
             ) : null}
             {view === "review" ? (

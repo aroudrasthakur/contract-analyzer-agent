@@ -1,13 +1,47 @@
 import { useState } from "react";
 import { asRecord, humanizeToken } from "./format";
-import type { AnalysisState, Finding } from "./types";
+import type { AnalysisState, Evidence, Finding } from "./types";
+
+export function evidenceForRule(
+  ruleId: string,
+  findings: Map<string, Finding>,
+  findingIds: string[],
+): Evidence[] {
+  const selected = new Map<string, Finding>();
+  for (const findingId of findingIds) {
+    const finding = findings.get(findingId);
+    if (finding) selected.set(finding.finding_id, finding);
+  }
+  for (const finding of findings.values()) {
+    if (finding.rule_id === ruleId || finding.rule_ids?.includes(ruleId)) {
+      selected.set(finding.finding_id, finding);
+    }
+  }
+  const quotes: Evidence[] = [];
+  const seen = new Set<string>();
+  for (const finding of selected.values()) {
+    for (const quote of [
+      ...finding.evidence,
+      ...(finding.related_evidence || []),
+      ...(finding.conflicting_evidence || []),
+    ]) {
+      const key = `${quote.page_number}:${quote.exact_quote}`;
+      if (!quote.exact_quote.trim() || seen.has(key)) continue;
+      seen.add(key);
+      quotes.push(quote);
+    }
+  }
+  return quotes;
+}
 
 export default function CoverageView({
   state,
   onOpenFinding,
+  onHighlightEvidence,
 }: {
   state: AnalysisState;
   onOpenFinding: (findingId: string) => void;
+  onHighlightEvidence: (quotes: Evidence[]) => void;
 }) {
   const rules = state.review_rules || [];
   const applicability = asRecord(state.rule_applicability);
@@ -30,6 +64,8 @@ export default function CoverageView({
           const assignment = applicability[rule.rule_id];
           const outcome = outcomes[rule.rule_id];
           const open = openId === rule.rule_id;
+          const findingIds = outcome?.finding_ids || [];
+          const quotes = evidenceForRule(rule.rule_id, findings, findingIds);
           return (
             <RuleRows
               key={rule.rule_id}
@@ -40,11 +76,17 @@ export default function CoverageView({
               reason={assignment?.applicability_reason || ""}
               classification={outcome?.classification || "UNVERIFIED"}
               notes={outcome?.notes || ""}
-              findingIds={outcome?.finding_ids || []}
+              findingIds={findingIds}
               findings={findings}
+              quotes={quotes}
               open={open}
-              onToggle={() => setOpenId(open ? null : rule.rule_id)}
+              onToggle={() => {
+                const nextOpen = open ? null : rule.rule_id;
+                setOpenId(nextOpen);
+                onHighlightEvidence(nextOpen ? quotes : []);
+              }}
               onOpenFinding={onOpenFinding}
+              onHighlightEvidence={onHighlightEvidence}
             />
           );
         })}
@@ -63,9 +105,11 @@ function RuleRows({
   notes,
   findingIds,
   findings,
+  quotes,
   open,
   onToggle,
   onOpenFinding,
+  onHighlightEvidence,
 }: {
   ruleId: string;
   name: string;
@@ -76,9 +120,11 @@ function RuleRows({
   notes: string;
   findingIds: string[];
   findings: Map<string, Finding>;
+  quotes: Evidence[];
   open: boolean;
   onToggle: () => void;
   onOpenFinding: (findingId: string) => void;
+  onHighlightEvidence: (quotes: Evidence[]) => void;
 }) {
   return (
     <li className="coverage-rule">
@@ -93,31 +139,47 @@ function RuleRows({
       </button>
       {open ? (
         <div className="coverage-detail">
-            {reason ? <p><strong>Applicability.</strong> {reason}</p> : applicable === "Excluded" ? <p>No exclusion justification recorded.</p> : null}
-            {classification === "UNVERIFIED" ? (
-              <p className="warning">This rule remains unresolved.</p>
-            ) : null}
-            {notes ? <p className="muted">{notes}</p> : null}
+          {reason ? <p><strong>Applicability.</strong> {reason}</p> : applicable === "Excluded" ? <p>No exclusion justification recorded.</p> : null}
+          {classification === "UNVERIFIED" ? (
+            <p className="warning">This rule remains unresolved.</p>
+          ) : null}
+          {notes ? <p className="muted">{notes}</p> : null}
+          <p>
+            <strong>Criteria</strong>
+          </p>
+          <ul>
+            {criteria.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          {findingIds.length ? (
             <p>
-              <strong>Criteria</strong>
-            </p>
-            <ul>
-              {criteria.map((item) => (
-                <li key={item}>{item}</li>
+              Associated findings:{" "}
+              {findingIds.map((id) => (
+                <button key={id} type="button" className="linkish" onClick={() => onOpenFinding(id)}>
+                  {findings.get(id)?.title || id}{" "}
+                </button>
               ))}
-            </ul>
-            {findingIds.length ? (
-              <p>
-                Associated findings:{" "}
-                {findingIds.map((id) => (
-                  <button key={id} type="button" className="linkish" onClick={() => onOpenFinding(id)}>
-                    {findings.get(id)?.title || id}{" "}
+            </p>
+          ) : (
+            <p className="muted">No associated findings.</p>
+          )}
+          {quotes.length ? (
+            <div className="coverage-evidence">
+              <p><strong>Cited evidence</strong></p>
+              {quotes.map((quote, index) => (
+                <blockquote className="quote" key={`${quote.page_number}-${index}`}>
+                  <button type="button" className="linkish" onClick={() => onHighlightEvidence([quote])}>
+                    Page {quote.page_number}
+                    {quote.section_id ? ` · ${quote.section_id}` : ""}
                   </button>
-                ))}
-              </p>
-            ) : (
-              <p className="muted">No associated findings.</p>
-            )}
+                  <div>{quote.exact_quote}</div>
+                </blockquote>
+              ))}
+            </div>
+          ) : (
+            <p className="muted">No cited evidence for this rule.</p>
+          )}
         </div>
       ) : null}
     </li>

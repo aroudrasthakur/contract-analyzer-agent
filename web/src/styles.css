@@ -146,7 +146,13 @@ input[type=checkbox], input[type=radio] { accent-color: var(--forest); }
 .pane-bar .tabular { font-size: 12px; white-space: nowrap; }
 .pane-scroll { overflow: auto; flex: 1; min-height: 0; min-width: 0; }
 .pdf-stage { position: relative; padding: 18px; display: flex; justify-content: center; min-width: 100%; width: max-content; }
-.pdf-stage canvas { display: block; background: var(--document); border: 1px solid var(--line-strong); box-shadow: 0 3px 10px #263d2d12; flex-shrink: 0; }
+.pdf-page { position: relative; background: var(--document); border: 1px solid var(--line-strong); box-shadow: 0 3px 10px #263d2d12; flex-shrink: 0; }
+.pdf-page canvas { display: block; }
+.pdf-page .textLayer { position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; z-index: 1; }
+.pdf-page .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.pdf-page .textLayer > :not(.markedContent), .pdf-page .textLayer .markedContent span:not(.markedContent) { z-index: 1; }
+.pdf-page .textLayer span.markedContent { top: 0; height: 0; }
+.pdf-page .textLayer span.pdf-highlight { background: rgb(243 232 198 / 0.78); border-radius: 2px; box-shadow: 0 0 0 1px rgb(215 195 140 / 0.7); }
 .pdf-loading { position: absolute; inset: 20px; display: flex; align-items: flex-start; justify-content: center; pointer-events: none; }
 .splitter { background: var(--line); cursor: col-resize; touch-action: none; }
 .splitter:hover, .splitter:focus-visible { background: var(--sage); }
@@ -506,6 +512,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--forest); }
 .coverage-detail { padding: 14px; border-top: 1px solid var(--line); font-size: 14px; }
 .coverage-detail .linkish { display: block; }
 .coverage-detail > :last-child { margin-bottom: 0; }
+.coverage-evidence { margin-top: 8px; }
 
 /* Keep long interpretations, exact quotations and raw report text readable. */
 .review-shell .review-package, .review-shell .report-view { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 12px; }

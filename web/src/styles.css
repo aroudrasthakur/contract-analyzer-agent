@@ -23,8 +23,8 @@
   --evidence: #f3e8c6;
   --focus: #507d61;
   --nav-width: 216px;
-  --sans: "Source Sans 3", "Segoe UI", Arial, sans-serif;
-  --serif: "Source Serif 4", Georgia, serif;
+  --sans: "Chakra Petch", "Segoe UI", sans-serif;
+  --serif: "Chakra Petch", "Segoe UI", sans-serif;
   --text: 15px;
   --dense: 14px;
   --meta: 12px;
@@ -46,8 +46,7 @@ p { margin: 0 0 12px; }
 .app { display: grid; grid-template-columns: var(--nav-width) minmax(0, 1fr); min-height: 100vh; }
 .nav { background: var(--forest-dark); color: #eef4eb; padding: 30px 18px; display: flex; flex-direction: column; gap: 38px; position: sticky; top: 0; height: 100vh; }
 .brand { display: flex; gap: 12px; align-items: center; text-decoration: none; font-family: var(--serif); color: #f8f6ee; font-size: 19px; font-weight: 600; letter-spacing: -.035em; line-height: 1.12; padding: 0 9px; }
-.brand-mark { flex: 0 0 36px; height: 40px; display: grid; place-content: center; border: 1px solid #87978a; border-radius: 2px; font-size: 20px; line-height: 1; letter-spacing: -.11em; grid-auto-flow: column; align-items: baseline; }
-.brand-mark span { font-size: 13px; margin-right: 2px; }
+.brand-mark { flex: 0 0 40px; width: 40px; height: 40px; display: block; border-radius: 8px; object-fit: cover; }
 .brand-name { display: flex; flex-direction: column; }
 .nav nav { display: grid; gap: 4px; }
 .nav nav a { transition: background var(--motion), color var(--motion), border-color var(--motion); display: flex; align-items: center; gap: 8px; color: #d2ddd2; text-decoration: none; padding: 11px 12px; border-left: 2px solid transparent; border-radius: 0 var(--radius) var(--radius) 0; font-size: 14px; font-weight: 500; }
@@ -204,7 +203,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--forest); }
   .app { grid-template-columns: 1fr; }
   .nav { position: static; height: auto; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; }
   .brand { padding: 0; font-size: 17px; }
-  .brand-mark { width: 29px; height: 33px; flex-basis: 29px; font-size: 17px; }
+  .brand-mark { width: 36px; height: 36px; flex-basis: 36px; }
   .nav nav { display: flex; gap: 4px; flex-wrap: wrap; }
   .nav nav a { padding: 8px 10px; border-left: 0; border-bottom: 2px solid transparent; border-radius: 4px 4px 0 0; }
   .nav nav a.active { border-bottom-color: #d4dfc8; }

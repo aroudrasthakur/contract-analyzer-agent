@@ -12,7 +12,7 @@ export default function App() {
     <div className="app">
       <aside className="nav">
         <Link to="/" className="brand" aria-label="Contract Analysis home">
-          <span className="brand-mark" aria-hidden="true">C<span>A</span></span>
+          <img className="brand-mark" src="/logo.png?v=cream" alt="" />
           <span className="brand-name"><span>Contract</span><span>Analysis</span></span>
         </Link>
         <nav aria-label="Workspace">
@@ -74,8 +74,13 @@ function HistoryIcon() {
 function SettingsIcon() {
   return (
     <svg className="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="2.1" stroke="currentColor" strokeWidth="1.3"/>
-      <path d="M8 2.4v1.5M8 12.1v1.5M2.4 8h1.5M12.1 8h1.5M4.05 4.05l1.06 1.06M10.89 10.89l1.06 1.06M11.95 4.05l-1.06 1.06M5.11 10.89l-1.06 1.06" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/>
+      <path
+        d="M6.55 1.7h2.9l.28 1.42c.4.12.78.3 1.12.54l1.28-.72 2.05 2.05-.72 1.28c.24.34.42.72.54 1.12l1.42.28v2.9l-1.42.28a4.7 4.7 0 0 1-.54 1.12l.72 1.28-2.05 2.05-1.28-.72a4.7 4.7 0 0 1-1.12.54l-.28 1.42h-2.9l-.28-1.42a4.7 4.7 0 0 1-1.12-.54l-1.28.72-2.05-2.05.72-1.28a4.7 4.7 0 0 1-.54-1.12L1.7 9.45v-2.9l1.42-.28c.12-.4.3-.78.54-1.12l-.72-1.28 2.05-2.05 1.28.72c.34-.24.72-.42 1.12-.54L6.55 1.7Z"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="2.15" stroke="currentColor" strokeWidth="1.2" />
     </svg>
   );
 }

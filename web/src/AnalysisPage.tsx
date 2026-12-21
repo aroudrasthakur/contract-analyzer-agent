@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   documentUrl,
@@ -21,7 +21,7 @@ import ReportView from "./ReportView";
 import type { ActivityEvent, AnalysisState, MetricsPayload, ReportView as ReportViewData } from "./types";
 
 type View = "findings" | "coverage" | "review" | "report";
-type MobilePane = "document" | "findings" | "review";
+type MobilePane = "document" | "findings";
 
 export default function AnalysisPage() {
   const { analysisId = "" } = useParams();
@@ -39,7 +39,7 @@ export default function AnalysisPage() {
   const [zoom, setZoom] = useState(1.1);
   const [fitWidth, setFitWidth] = useState(true);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const [split, setSplit] = useState(58);
+  const [split, setSplit] = useState(50);
   const [mobile, setMobile] = useState<MobilePane>("findings");
   const [report, setReport] = useState<ReportViewData | null>(null);
   const [reportText, setReportText] = useState<string | null>(null);
@@ -48,14 +48,8 @@ export default function AnalysisPage() {
   const [metricsOpen, setMetricsOpen] = useState(false);
   const drag = useRef(false);
   const shell = useRef<HTMLDivElement>(null);
+  const analysisScroll = useRef<HTMLDivElement>(null);
   const [requestedFinding, setRequestedFinding] = useState<string | null>(null);
-  const [wide, setWide] = useState(() => window.innerWidth > 980);
-
-  useEffect(() => {
-    const onResize = () => setWide(window.innerWidth > 980);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequence.current;
@@ -118,16 +112,18 @@ export default function AnalysisPage() {
       const bounds = shell.current?.getBoundingClientRect();
       if (!bounds) return;
       const ratio = ((event.clientX - bounds.left) / bounds.width) * 100;
-      setSplit(Math.min(72, Math.max(38, ratio)));
+      setSplit(Math.min(65, Math.max(35, ratio)));
     };
     const up = () => {
       drag.current = false;
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
     };
   }, []);
 
@@ -177,6 +173,10 @@ export default function AnalysisPage() {
   const status = displayStatus(state?.run_status, (state?.final_report as { overall_analysis_status?: string } | null)?.overall_analysis_status);
   const warnings = state?.document?.pages.filter((item) => item.extraction_status !== "COMPLETE") || [];
 
+  useEffect(() => {
+    if (!requestedFinding) analysisScroll.current?.scrollTo({ top: 0 });
+  }, [view, requestedFinding]);
+
   const openPage = (next: number) => {
     setPage(next);
     setMobile("document");
@@ -215,53 +215,76 @@ export default function AnalysisPage() {
     <div
       className="review-shell"
       ref={shell}
-      style={
-        wide
-          ? { gridTemplateColumns: `minmax(0, ${split}fr) 6px minmax(0, ${100 - split}fr)` }
-          : undefined
-      }
+      style={{ "--document-share": `${split}fr`, "--analysis-share": `${100 - split}fr` } as CSSProperties}
     >
-      <div className="mobile-switch" style={{ gridColumn: "1 / -1" }}>
-        <button type="button" className={mobile === "document" ? "active" : ""} onClick={() => setMobile("document")}>
+      <header className="review-header">
+        <div className="review-heading">
+          <Link to="/" className="review-back">‹ Dashboard</Link>
+          <h1 className="contract-title">{filename}</h1>
+          <div className="review-summary">
+            <StatusLabel status={status} />
+            <span><strong className="tabular">{concerns}</strong> {concerns === 1 ? "concern" : "concerns"}</span>
+            <span><strong className="tabular">{unresolved}</strong> awaiting review</span>
+          </div>
+        </div>
+        <div className="review-header-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              getMetrics(analysisId)
+                .then(setMetrics)
+                .catch(() => setMetrics(null));
+              setMetricsOpen(true);
+            }}
+          >
+            Metrics
+          </button>
+          <Link className="btn primary" to="/new">New analysis</Link>
+        </div>
+      </header>
+      <div className="mobile-switch" aria-label="Workspace panel">
+        <button type="button" aria-pressed={mobile === "document"} className={mobile === "document" ? "active" : ""} onClick={() => setMobile("document")}>
           Document
         </button>
-        <button type="button" className={mobile !== "document" && view !== "review" ? "active" : ""} onClick={() => { setMobile("findings"); setView("findings"); }}>
-          Findings
-        </button>
-        <button type="button" className={mobile !== "document" && view === "review" ? "active" : ""} onClick={() => { setMobile("review"); setView("review"); }}>
-          Human review
+        <button type="button" aria-pressed={mobile !== "document"} className={mobile !== "document" ? "active" : ""} onClick={() => setMobile("findings")}>
+          Analysis
         </button>
       </div>
       <section className={`doc-pane ${mobile !== "document" ? "hidden-mobile" : ""}`}>
         <div className="pane-bar">
-          <button type="button" className="btn" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page <= 1}>
-            Previous
-          </button>
-          <span className="tabular">
-            Page {page} of {pageCount || state.document?.page_count || "—"}
-          </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setPage((value) => Math.min(pageCount || value + 1, value + 1))}
-            disabled={pageCount > 0 && page >= pageCount}
-          >
-            Next
-          </button>
-          <button type="button" className="btn" onClick={() => { setFitWidth(false); setZoom((value) => Math.max(0.6, value - 0.1)); }}>
-            Zoom out
-          </button>
-          <button type="button" className="btn" onClick={() => { setFitWidth(false); setZoom((value) => Math.min(2.4, value + 0.1)); }}>
-            Zoom in
-          </button>
-          <button type="button" className="btn" onClick={() => setFitWidth(true)}>
-            Fit width
-          </button>
-          {state.document_available ? (
-            <a className="btn" href={documentUrl(analysisId, true)}>
-              Download
-            </a>
-          ) : null}
+          <div className="document-pagination">
+            <button type="button" className="btn" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page <= 1}>
+              Previous
+            </button>
+            <span className="tabular">
+              Page {page} of {pageCount || state.document?.page_count || "—"}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setPage((value) => Math.min(pageCount || value + 1, value + 1))}
+              disabled={pageCount > 0 && page >= pageCount}
+            >
+              Next
+            </button>
+          </div>
+          <div className="document-tools">
+            <button type="button" className="btn zoom-button" aria-label="Zoom out" onClick={() => { setFitWidth(false); setZoom((value) => Math.max(0.6, value - 0.1)); }}>
+              −
+            </button>
+            <button type="button" className="btn zoom-button" aria-label="Zoom in" onClick={() => { setFitWidth(false); setZoom((value) => Math.min(2.4, value + 0.1)); }}>
+              +
+            </button>
+            <button type="button" className="btn" aria-pressed={fitWidth} onClick={() => setFitWidth(true)}>
+              Fit width
+            </button>
+            {state.document_available ? (
+              <a className="btn" href={documentUrl(analysisId, true)}>
+                Download
+              </a>
+            ) : null}
+          </div>
         </div>
         {warnings.length ? (
           <p className="warning" style={{ padding: "8px 12px", margin: 0 }}>
@@ -285,7 +308,7 @@ export default function AnalysisPage() {
             </p>
           )}
           {state.document?.pages.find((item) => item.page_number === page)?.text ? (
-            <details style={{ padding: "0 16px 16px" }}>
+            <details className="extracted-page">
               <summary>Extracted text for this page</summary>
               <p style={{ whiteSpace: "pre-wrap" }}>
                 {state.document.pages.find((item) => item.page_number === page)?.text}
@@ -299,14 +322,14 @@ export default function AnalysisPage() {
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize review panels"
-        aria-valuemin={38}
-        aria-valuemax={72}
+        aria-valuemin={35}
+        aria-valuemax={65}
         aria-valuenow={Math.round(split)}
         tabIndex={0}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
-            setSplit((value) => Math.min(72, Math.max(38, value + (event.key === "ArrowLeft" ? -2 : 2))));
+            setSplit((value) => Math.min(65, Math.max(35, value + (event.key === "ArrowLeft" ? -2 : 2))));
           }
         }}
         onPointerDown={() => {
@@ -314,51 +337,6 @@ export default function AnalysisPage() {
         }}
       />
       <section className={`findings-pane ${mobile === "document" ? "hidden-mobile" : ""}`}>
-        <div className="review-header">
-          <h1 className="contract-title">{filename}</h1>
-          <div className="review-summary">
-            <StatusLabel status={status} />
-            <span><strong className="tabular">{concerns}</strong> concerns</span>
-            <span><strong className="tabular">{unresolved}</strong> awaiting review</span>
-          </div>
-          <div className="review-header-actions">
-            <div className="row">
-              {report ? (
-                <button type="button" className="btn" onClick={() => setView("report")}>
-                  Report
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  getMetrics(analysisId)
-                    .then(setMetrics)
-                    .catch(() => setMetrics(null));
-                  setMetricsOpen(true);
-                }}
-              >
-                Metrics
-              </button>
-            </div>
-            <Link className="btn green" to="/new">New analysis</Link>
-          </div>
-        </div>
-        {offline ? <p className="warning" style={{ padding: "8px 16px" }}>Connection interrupted. Retrying from persisted state.</p> : null}
-        {state.errors?.length ? <p className="error" style={{ padding: "8px 16px" }}>{state.errors.join(" ")}</p> : null}
-        {running ? (
-          <div className="activity-panel" role="status">
-            <div className="row">
-              <span className="spinner" aria-hidden="true" />
-              <strong>{phaseLabel(state.phase)}</strong>
-            </div>
-            <ol className="activity" aria-label="Recent activity">
-              {activity.slice(-8).map((item, index) => (
-                <li key={`${item.timestamp}-${index}`}>{item.message}</li>
-              ))}
-            </ol>
-          </div>
-        ) : null}
         <div className="tabs">
           {(["findings", "coverage", "review", "report"] as View[]).map((item) => (
             <button key={item} type="button" className={view === item ? "active" : ""} aria-pressed={view === item} onClick={() => { setView(item); setRequestedFinding(null); }}>
@@ -366,39 +344,58 @@ export default function AnalysisPage() {
             </button>
           ))}
         </div>
-        <div className="pane-scroll">
-          {view === "findings" ? <FindingsPanel key={requestedFinding || "all"} findings={state.findings || []} initialOpenId={requestedFinding} running={running} onOpenPage={openPage} /> : null}
-          {view === "coverage" ? (
-            <CoverageView
-              state={state}
-              onOpenFinding={(id) => { setRequestedFinding(id); setView("findings"); }}
-            />
-          ) : null}
-          {view === "review" ? (
-            <HumanReview
-              items={state.pending_review_items || []}
-              decisions={state.human_decisions || []}
-              allItems={state.human_review_items || []}
-              onOpenPage={openPage}
-              canSubmit={canSubmit}
-              submitting={submitting}
-              onSubmitDecisions={submitHumanDecisions}
-            />
-          ) : null}
-          {view === "report" ? (
-            report ? (
-              <ReportView
-                view={report}
-                text={reportText}
-                onOpenPage={openPage}
-                onDownloadText={() => { if (reportText) download(`${analysisId}.txt`, reportText, "text/plain"); }}
+        <div className="pane-scroll analysis-scroll" ref={analysisScroll}>
+          <div className="workspace-notices">
+            {offline ? <p className="warning" style={{ padding: "8px 16px" }}>Connection interrupted. Retrying from persisted state.</p> : null}
+            {state.errors?.length ? <p className="error" style={{ padding: "8px 16px" }}>{state.errors.join(" ")}</p> : null}
+            {running ? (
+              <div className="activity-panel" role="status">
+                <div className="row">
+                  <span className="spinner" aria-hidden="true" />
+                  <strong>{phaseLabel(state.phase)}</strong>
+                </div>
+                <ol className="activity" aria-label="Recent activity">
+                  {activity.slice(-8).map((item, index) => (
+                    <li key={`${item.timestamp}-${index}`}>{item.message}</li>
+                  ))}
+                </ol>
+              </div>
+            ) : null}
+          </div>
+          <div className="analysis-view" key={view}>
+            {view === "findings" ? <FindingsPanel key={requestedFinding || "all"} findings={state.findings || []} initialOpenId={requestedFinding} running={running} onOpenPage={openPage} /> : null}
+            {view === "coverage" ? (
+              <CoverageView
+                state={state}
+                onOpenFinding={(id) => { setRequestedFinding(id); setView("findings"); }}
               />
-            ) : (
-              <p className="muted" style={{ padding: 16 }}>
-                The report is not available yet.
-              </p>
-            )
-          ) : null}
+            ) : null}
+            {view === "review" ? (
+              <HumanReview
+                items={state.pending_review_items || []}
+                decisions={state.human_decisions || []}
+                allItems={state.human_review_items || []}
+                onOpenPage={openPage}
+                canSubmit={canSubmit}
+                submitting={submitting}
+                onSubmitDecisions={submitHumanDecisions}
+              />
+            ) : null}
+            {view === "report" ? (
+              report ? (
+                <ReportView
+                  view={report}
+                  text={reportText}
+                  onOpenPage={openPage}
+                  onDownloadText={() => { if (reportText) download(`${analysisId}.txt`, reportText, "text/plain"); }}
+                />
+              ) : (
+                <p className="muted" style={{ padding: 16 }}>
+                  The report is not available yet.
+                </p>
+              )
+            ) : null}
+          </div>
         </div>
       </section>
       {metricsOpen ? <MetricsDrawer metrics={metrics} onClose={() => setMetricsOpen(false)} /> : null}

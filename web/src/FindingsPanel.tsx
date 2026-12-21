@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { categoryLabel } from "./format";
+import { categoryLabel, humanizeToken } from "./format";
 import type { Finding } from "./types";
 
 const CATEGORIES = [
@@ -78,7 +78,7 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
             <option value="AMBIGUOUS">Ambiguous</option>
           </select>
         </label>
-        <label className="meta">
+        <label className="meta unresolved-filter">
           <input
             type="checkbox"
             checked={unresolvedOnly}
@@ -86,6 +86,10 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
           />{" "}
           Unresolved ambiguity
         </label>
+      </div>
+      <div className="analysis-section-heading findings-heading">
+        <h2>Findings</h2>
+        <span className="meta">{visible.length} of {findings.length} shown</span>
       </div>
       {visible.length === 0 ? (
         <p className="muted" style={{ padding: "16px" }}>
@@ -105,15 +109,15 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
                   onClick={() => setOpenId(open ? null : finding.finding_id)}
                   aria-expanded={open}
                 >
-                  <p className="finding-title">{finding.title}<span className="finding-chevron" aria-hidden="true">{open ? "−" : "+"}</span></p>
-                  <div className="finding-meta">
+                  <span className="finding-title"><span>{finding.title}</span><span className="finding-chevron" aria-hidden="true">{open ? "−" : "+"}</span></span>
+                  <span className="finding-meta">
                     <span>{categoryLabel(finding.category)}</span>
-                    <span className={`status-${finding.status}`}>{finding.status.replaceAll("_", " ")}</span>
-                    <span className={`sev-${finding.severity}`}>{finding.severity}</span>
+                    <span className={`status-${finding.status}`}>{humanizeToken(finding.status)}</span>
+                    <span className={`sev-${finding.severity}`}>{humanizeToken(finding.severity)} severity</span>
                     {section ? <span>Section {section}</span> : null}
                     {page ? <span className="tabular">p. {page}</span> : null}
-                    <span>{finding.verification_status || "Unverified"}</span>
-                  </div>
+                    <span>{finding.verification_status ? humanizeToken(finding.verification_status) : "Unverified"}</span>
+                  </span>
                 </button>
                 {open ? <FindingDetail finding={finding} onOpenPage={onOpenPage} /> : null}
               </li>

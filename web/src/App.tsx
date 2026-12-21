@@ -3,7 +3,7 @@ import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { createAnalysis, getSettings, listAnalyses } from "./api";
 import AnalysisPage from "./AnalysisPage";
 import Dashboard from "./Dashboard";
-import { displayStatus, formatBytes, formatWhen, statusLabel } from "./format";
+import { displayStatus, formatBytes, formatNumber, formatWhen, humanizeToken, statusLabel } from "./format";
 import StatusLabel from "./StatusLabel";
 import type { HistoryRow, SettingsPayload } from "./types";
 
@@ -240,7 +240,7 @@ function HistoryPage() {
     <div className="page">
       <header className="page-heading heading-with-action">
         <div><h1>Analysis history</h1><p className="muted">Open a previous contract or continue a review.</p></div>
-        <Link className="btn green" to="/new">New analysis</Link>
+        <Link className="btn primary" to="/new">New analysis</Link>
       </header>
       {!!rows?.length && (
         <div className="history-filters">
@@ -279,7 +279,7 @@ function HistoryTable({ rows }: { rows: HistoryRow[] }) {
                 <td data-label="Status"><StatusLabel status={displayStatus(row.run_status, row.overall_analysis_status)} /></td>
                 <td data-label="Concerns" className="tabular count-cell">{row.material_concerns}</td>
                 <td data-label="Updated" className="tabular date-cell">{formatWhen(row.updated_at)}</td>
-                <td className="open-cell"><Link to={path} aria-label={`Open ${name}`} className="row-link" tabIndex={-1}>↗</Link></td>
+                <td className="open-cell"><Link to={path} aria-label={`Open ${name}`} className="row-link" tabIndex={-1}>›</Link></td>
               </tr>
             );
           })}
@@ -292,30 +292,109 @@ function HistoryTable({ rows }: { rows: HistoryRow[] }) {
 function SettingsPage() {
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+
+  const refresh = () => {
+    setLoading(true);
+    setError(null);
+    setSettings(null);
+    setRevision((value) => value + 1);
+  };
+
   useEffect(() => {
-    getSettings().then(setSettings).catch((err: Error) => setError(err.message));
-  }, []);
+    let live = true;
+    getSettings()
+      .then((payload) => { if (live) setSettings(payload); })
+      .catch((err: Error) => { if (live) setError(err.message); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [revision]);
+
+  const traceStatus = settings?.tracing.status?.toLowerCase();
+  const traceEnabled = traceStatus === "enabled";
+  const traceDisabled = traceStatus === "disabled" || traceStatus === "disabled_by_config";
+  const traceTone = traceEnabled ? "success" : traceDisabled ? "neutral" : "attention";
+
   return (
-    <div className="page">
-      <header className="page-heading"><h1>Settings</h1><p className="muted">Current backend configuration.</p></header>
-      {error ? <p className="error notice" role="alert">{error}</p> : null}
-      {settings ? (
-        <div className="settings-grid">
-          <section><h2>Execution</h2><dl className="settings-list">
-            <div><dt>Model</dt><dd>{settings.model}</dd></div>
-            {settings.reasoning_effort ? (
-              <div><dt>Reasoning effort</dt><dd>{settings.reasoning_effort}</dd></div>
-            ) : null}
-            <div><dt>LangGraph recursion limit</dt><dd className="tabular">{settings.recursion_limit}</dd></div>
-            <div><dt>Model request timeout</dt><dd className="tabular">{settings.llm_request_timeout_seconds} seconds</dd></div>
-          </dl></section>
-          <section><h2>Observability</h2><dl className="settings-list">
-            <div><dt>LangSmith tracing</dt><dd>{settings.tracing.status.replaceAll("_", " ")}</dd></div>
-            <div><dt>Trace content</dt><dd>{settings.tracing.trace_content ? "Enabled" : "Disabled"}</dd></div>
-            <div><dt>LangSmith project</dt><dd>{settings.tracing.project}</dd></div>
-          </dl></section>
+    <div className="page settings-page">
+      <header className="page-heading heading-with-action">
+        <div>
+          <h1>Settings</h1>
+          <p className="muted">Read-only configuration from the backend.</p>
         </div>
-      ) : !error ? <p role="status" className="muted">Loading settings…</p> : null}
+        <button type="button" className="btn" onClick={refresh} disabled={loading}>
+          {loading && <span className="spinner" aria-hidden="true" />}
+          {loading ? "Loading settings…" : "Refresh settings"}
+        </button>
+      </header>
+
+      {error ? (
+        <section className="settings-state" role="alert">
+          <h2>Settings unavailable</h2>
+          <p className="error">{error}</p>
+          <button type="button" className="btn" onClick={refresh}>Try again</button>
+        </section>
+      ) : settings ? (
+        <div className="settings-grid">
+          <section className="settings-panel" aria-labelledby="execution-settings">
+            <header className="settings-panel-heading">
+              <div>
+                <h2 id="execution-settings">Execution</h2>
+                <p className="muted">Model and orchestration limits.</p>
+              </div>
+            </header>
+            <dl className="settings-list">
+              <div className="settings-model-row">
+                <dt>Model</dt>
+                <dd>{settings.model || "Not reported"}</dd>
+              </div>
+              {settings.reasoning_effort && (
+                <div><dt>Reasoning effort</dt><dd>{humanizeToken(settings.reasoning_effort)}</dd></div>
+              )}
+              <div><dt>LangGraph recursion limit</dt><dd className="tabular">{formatNumber(settings.recursion_limit)}</dd></div>
+              <div><dt>Model request timeout</dt><dd className="tabular">{formatNumber(settings.llm_request_timeout_seconds)} seconds</dd></div>
+            </dl>
+          </section>
+
+          <section className="settings-panel" aria-labelledby="observability-settings">
+            <header className="settings-panel-heading">
+              <div>
+                <h2 id="observability-settings">Observability</h2>
+                <p className="muted">LangSmith tracing and content capture.</p>
+              </div>
+              <span className={`status-indicator tone-${traceTone}`}>
+                <span className="status-dot" aria-hidden="true" />
+                {traceEnabled ? "Configured" : traceDisabled ? "Disabled" : "Needs attention"}
+              </span>
+            </header>
+            <dl className="settings-list">
+              <div><dt>Tracing status</dt><dd className={`tone-${traceTone}`}>{humanizeToken(settings.tracing.status).replace(/\bapi\b/gi, "API").replace(/\bsdk\b/gi, "SDK").replace(/langsmith/gi, "LangSmith")}</dd></div>
+              <div><dt>Tracing requested</dt><dd>{settings.tracing.tracing_requested ? "Yes" : "No"}</dd></div>
+              <div><dt>LangSmith project</dt><dd>{settings.tracing.project || "Not reported"}</dd></div>
+              <div>
+                <dt>Trace content</dt>
+                <dd className={settings.tracing.trace_content ? "tone-attention" : ""}>
+                  {settings.tracing.trace_content ? "Full content" : "Metadata only"}
+                </dd>
+              </div>
+            </dl>
+            <div className={`settings-privacy ${settings.tracing.trace_content ? "settings-privacy-attention" : ""}`}>
+              <strong>{settings.tracing.trace_content ? "Contract content capture configured" : "Metadata-only capture configured"}</strong>
+              <p>
+                {settings.tracing.trace_content
+                  ? "When tracing is enabled, contract text, prompts and model responses may be exported to LangSmith."
+                  : "When tracing is enabled, trace content is excluded. This does not change what is sent to the configured model provider."}
+              </p>
+            </div>
+          </section>
+          <p className="settings-footnote meta">Change these values in the backend configuration, then refresh to see the reported settings. Tracing status reflects configuration, not a live connectivity test.</p>
+        </div>
+      ) : (
+        <div className="settings-state row" role="status">
+          <span className="spinner" aria-hidden="true" /> Loading backend configuration…
+        </div>
+      )}
     </div>
   );
 }

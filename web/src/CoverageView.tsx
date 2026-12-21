@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { asRecord } from "./format";
+import { asRecord, humanizeToken } from "./format";
 import type { AnalysisState, Finding } from "./types";
 
 export default function CoverageView({
@@ -20,16 +20,12 @@ export default function CoverageView({
   }
 
   return (
-    <table className="coverage">
-      <thead>
-        <tr>
-          <th>Rule</th>
-          <th>Name</th>
-          <th>Applicability</th>
-          <th>Outcome</th>
-        </tr>
-      </thead>
-      <tbody>
+    <div className="coverage-view">
+      <div className="analysis-section-heading">
+        <h2>Rule coverage</h2>
+        <span className="meta">{rules.filter((rule) => Boolean(outcomes[rule.rule_id])).length} of {rules.length} outcomes recorded</span>
+      </div>
+      <ul className="coverage-list">
         {rules.map((rule) => {
           const assignment = applicability[rule.rule_id];
           const outcome = outcomes[rule.rule_id];
@@ -52,8 +48,8 @@ export default function CoverageView({
             />
           );
         })}
-      </tbody>
-    </table>
+      </ul>
+    </div>
   );
 }
 
@@ -85,21 +81,19 @@ function RuleRows({
   onOpenFinding: (findingId: string) => void;
 }) {
   return (
-    <>
-      <tr>
-        <td className="tabular">
-          <button type="button" className="linkish" aria-expanded={open} onClick={onToggle}>
-            {ruleId}
-          </button>
-        </td>
-        <td>{name}</td>
-        <td>{applicable}</td>
-        <td className={`status-${classification}`}>{classification.replaceAll("_", " ")}</td>
-      </tr>
+    <li className="coverage-rule">
+      <button className="coverage-toggle" type="button" aria-expanded={open} onClick={onToggle}>
+        <span className="coverage-rule-id tabular">{ruleId}</span>
+        <span className="coverage-name">{name}</span>
+        <span className="coverage-chevron" aria-hidden="true">{open ? "−" : "+"}</span>
+        <span className="coverage-meta">
+          <span>{applicable}</span>
+          <span className={`status-${classification}`}>{humanizeToken(classification)}</span>
+        </span>
+      </button>
       {open ? (
-        <tr>
-          <td colSpan={4}>
-            {applicable === "Excluded" ? <p>{reason || "No exclusion justification recorded."}</p> : null}
+        <div className="coverage-detail">
+            {reason ? <p><strong>Applicability.</strong> {reason}</p> : applicable === "Excluded" ? <p>No exclusion justification recorded.</p> : null}
             {classification === "UNVERIFIED" ? (
               <p className="warning">This rule remains unresolved.</p>
             ) : null}
@@ -124,9 +118,8 @@ function RuleRows({
             ) : (
               <p className="muted">No associated findings.</p>
             )}
-          </td>
-        </tr>
+        </div>
       ) : null}
-    </>
+    </li>
   );
 }

@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { createAnalysis, getSettings, listAnalyses } from "./api";
 import AnalysisPage from "./AnalysisPage";
+import Dashboard from "./Dashboard";
 import { displayStatus, formatBytes, formatWhen, statusLabel } from "./format";
 import StatusLabel from "./StatusLabel";
 import type { HistoryRow, SettingsPayload } from "./types";
@@ -15,20 +16,67 @@ export default function App() {
           <span className="brand-name"><span>Contract</span><span>Analysis</span></span>
         </Link>
         <nav aria-label="Workspace">
-          <NavLink to="/" end>New analysis</NavLink>
-          <NavLink to="/history">Analysis history</NavLink>
-          <NavLink to="/settings">Settings</NavLink>
+          <NavLink to="/" end>
+            <HomeIcon />
+            Home
+          </NavLink>
+          <NavLink to="/new">
+            <NewAnalysisIcon />
+            New analysis
+          </NavLink>
+          <NavLink to="/history">
+            <HistoryIcon />
+            Analysis history
+          </NavLink>
+          <NavLink to="/settings">
+            <SettingsIcon />
+            Settings
+          </NavLink>
         </nav>
       </aside>
       <main className="workspace">
         <Routes>
-          <Route path="/" element={<NewAnalysis />} />
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/new" element={<NewAnalysis />} />
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/analyses/:analysisId" element={<AnalysisPage />} />
         </Routes>
       </main>
     </div>
+  );
+}
+
+function HomeIcon() {
+  return (
+    <svg className="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.5 7.2 8 2.5l5.5 4.7V13a1 1 0 0 1-1 1H9.2V9.6H6.8V14H3.5a1 1 0 0 1-1-1V7.2Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round"/>
+    </svg>
+  );
+}
+
+function NewAnalysisIcon() {
+  return (
+    <svg className="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/>
+    </svg>
+  );
+}
+
+function HistoryIcon() {
+  return (
+    <svg className="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3.2 4.2h9.6M3.2 8h9.6M3.2 11.8h6.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/>
+    </svg>
+  );
+}
+
+function SettingsIcon() {
+  return (
+    <svg className="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.1" stroke="currentColor" strokeWidth="1.3"/>
+      <path d="M8 2.4v1.5M8 12.1v1.5M2.4 8h1.5M12.1 8h1.5M4.05 4.05l1.06 1.06M10.89 10.89l1.06 1.06M11.95 4.05l-1.06 1.06M5.11 10.89l-1.06 1.06" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/>
+    </svg>
   );
 }
 
@@ -65,7 +113,6 @@ function NewAnalysis() {
   const [busy, setBusy] = useState(false);
   const contractInput = useRef<HTMLInputElement>(null);
   const policyInput = useRef<HTMLInputElement>(null);
-  const history = useHistory();
 
   const choose = (file: File | undefined) => {
     if (!file || busy) return;
@@ -175,13 +222,6 @@ function NewAnalysis() {
           </button>
         </div>
       </form>
-      <section className="history-section" aria-labelledby="recent-heading">
-        <div className="section-heading">
-          <h2 id="recent-heading">Recent analyses</h2>
-          {!!history.rows?.length && <Link className="text-action" to="/history">View all <span aria-hidden="true">↗</span></Link>}
-        </div>
-        <HistoryContent rows={history.rows?.slice(0, 5) ?? null} error={history.error} retry={history.retry} />
-      </section>
     </div>
   );
 }
@@ -200,7 +240,7 @@ function HistoryPage() {
     <div className="page">
       <header className="page-heading heading-with-action">
         <div><h1>Analysis history</h1><p className="muted">Open a previous contract or continue a review.</p></div>
-        <Link className="btn primary" to="/">New analysis</Link>
+        <Link className="btn green" to="/new">New analysis</Link>
       </header>
       {!!rows?.length && (
         <div className="history-filters">

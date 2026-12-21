@@ -317,6 +317,13 @@ def _interpretations_for_finding(finding: Finding) -> list[InterpretationOption]
 
 
 def _question_for_finding(finding: Finding) -> str:
+    requested = [info.strip() for info in finding.missing_information if info.strip()]
+    for question in requested:
+        if "?" in question:
+            return question
+    for question in requested:
+        if question.lower().startswith("please "):
+            return question
     if finding.recommended_action.strip():
         action = finding.recommended_action.strip()
         if "?" in action:

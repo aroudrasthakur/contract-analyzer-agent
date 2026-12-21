@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -27,17 +28,43 @@ def review_checkpoint_path(db_path: Path) -> Path:
     return db_path.with_name(f"{db_path.stem}.v2{db_path.suffix}")
 
 
+_LATEST_CHECKPOINT_SQL = """
+SELECT c.thread_id, c.checkpoint_id, c.type, c.checkpoint
+FROM checkpoints AS c
+INNER JOIN (
+    SELECT thread_id, MAX(checkpoint_id) AS checkpoint_id
+    FROM checkpoints
+    WHERE checkpoint_ns = ''
+    GROUP BY thread_id
+) AS latest
+  ON c.thread_id = latest.thread_id
+ AND c.checkpoint_ns = ''
+ AND c.checkpoint_id = latest.checkpoint_id
+"""
+
+
+def _connect_checkpoint_db(path: Path, *, read_only: bool) -> sqlite3.Connection:
+    if read_only:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    else:
+        conn = sqlite3.connect(str(path))
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
 def list_review_thread_ids(settings: Settings) -> list[str]:
     """Return analysis thread identifiers stored in the review checkpoint file."""
     path = review_checkpoint_path(settings.contract_analysis_db_path)
     if not path.exists():
         return []
     try:
-        conn = sqlite3.connect(str(path))
+        conn = _connect_checkpoint_db(path, read_only=True)
     except sqlite3.Error:
         return []
     try:
-        rows = conn.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
+        rows = conn.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints WHERE checkpoint_ns = ''"
+        ).fetchall()
     except sqlite3.Error:
         return []
     finally:
@@ -73,12 +100,17 @@ def list_review_thread_updated_at(settings: Settings) -> dict[str, str]:
     if not path.exists():
         return {}
     try:
-        conn = sqlite3.connect(str(path))
+        conn = _connect_checkpoint_db(path, read_only=True)
     except sqlite3.Error:
         return {}
     try:
         rows = conn.execute(
-            "SELECT thread_id, MAX(checkpoint_id) FROM checkpoints GROUP BY thread_id"
+            """
+            SELECT thread_id, MAX(checkpoint_id)
+            FROM checkpoints
+            WHERE checkpoint_ns = ''
+            GROUP BY thread_id
+            """
         ).fetchall()
     except sqlite3.Error:
         return {}
@@ -190,6 +222,48 @@ async def inspect_review_checkpoint(
     return inspection
 
 
+def _deserialize_checkpoint(serde: Any, type_name: Any, payload: Any) -> dict[str, Any] | None:
+    if not type_name or payload is None:
+        return None
+    checkpoint = serde.loads_typed((type_name, payload))
+    return _channel_values(checkpoint)
+
+
+def load_latest_review_states(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Load the newest checkpoint for every analysis with one SQLite query."""
+    path = review_checkpoint_path(settings.contract_analysis_db_path)
+    if not path.exists():
+        return {}
+    serde = build_checkpoint_serializer()
+    try:
+        conn = _connect_checkpoint_db(path, read_only=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        rows = conn.execute(_LATEST_CHECKPOINT_SQL).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+    states: dict[str, dict[str, Any]] = {}
+    for thread_id, _checkpoint_id, type_name, payload in rows:
+        if not thread_id:
+            continue
+        try:
+            values = _deserialize_checkpoint(serde, type_name, payload)
+        except Exception:
+            continue
+        if values:
+            states[str(thread_id)] = values
+    return states
+
+
+async def load_latest_review_states_async(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Load latest checkpoint states without blocking the event loop."""
+    return await asyncio.to_thread(load_latest_review_states, settings)
+
+
 async def clear_analysis_thread(
     checkpointer: AsyncSqliteSaver,
     thread_id: str,
@@ -231,12 +305,14 @@ class CheckpointSession:
                 raise FileNotFoundError(f"checkpoint database not found: {self._db_path}")
             uri = self._db_path.resolve().as_uri() + "?mode=ro"
             self._conn = await aiosqlite.connect(uri, uri=True)
+            await self._conn.execute("PRAGMA busy_timeout=5000")
             self._saver = AsyncSqliteSaver(self._conn, serde=self._serde)
             return self._saver
 
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         _restrict_permissions(self._db_path)
         self._conn = await aiosqlite.connect(str(self._db_path))
+        await self._conn.execute("PRAGMA busy_timeout=5000")
         self._saver = AsyncSqliteSaver(self._conn, serde=self._serde)
         await self._saver.setup()
         return self._saver

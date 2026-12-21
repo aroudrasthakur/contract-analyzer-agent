@@ -40,6 +40,7 @@ from contract_analysis.graph.execution import (
     get_review_metrics,
     get_review_state,
     is_review_interrupted,
+    read_review_snapshot,
 )
 from contract_analysis.human_review.decisions import (
     HumanDecisionValidationError,
@@ -51,9 +52,9 @@ from contract_analysis.reporting.format import format_report_json, format_report
 from contract_analysis.reporting.report import build_report_view
 from contract_analysis.rules.policies import PolicyLoadError, load_company_policies_as_core
 from contract_analysis.runtime.checkpoints import (
-    inspect_review_checkpoint,
     list_review_thread_ids,
     list_review_thread_updated_at,
+    load_latest_review_states_async,
 )
 
 _MAX_PDF_BYTES = 40 * 1024 * 1024
@@ -117,30 +118,27 @@ def create_app(
             raise HTTPException(status_code=400, detail="Invalid analysis identifier.")
         return analysis_id
 
-    async def load_state(analysis_id: str) -> dict[str, Any] | None:
+    async def load_snapshot(analysis_id: str) -> tuple[dict[str, Any] | None, bool]:
         settings_obj = current_settings()
         require_id(analysis_id)
-        inspection = await inspect_review_checkpoint(analysis_id, settings=settings_obj)
-        if inspection.health in {"corrupted", "incompatible"}:
-            raise HTTPException(status_code=409, detail=inspection.error or "checkpoint unreadable")
-        state = await get_review_state(analysis_id, settings=settings_obj)
-        return dict(state) if state is not None else None
+        state, interrupted, error = await read_review_snapshot(analysis_id, settings=settings_obj)
+        if error:
+            raise HTTPException(status_code=409, detail=error)
+        return (dict(state) if state is not None else None), interrupted
+
+    async def load_state(analysis_id: str) -> dict[str, Any] | None:
+        state, _interrupted = await load_snapshot(analysis_id)
+        return state
 
     async def apply_execution_status(
         analysis_id: str,
         state: dict[str, Any] | None,
         payload: dict[str, Any],
         settings_obj: Settings,
+        interrupted: bool = False,
     ) -> None:
         # A prepared review package is not proof that LangGraph has interrupted.
-        # Check the persisted interrupt before exposing actionable review controls.
-        interrupted = False
-        if state is not None and not jobs.running(analysis_id):
-            try:
-                interrupted = await is_review_interrupted(analysis_id, settings=settings_obj)
-            except Exception:
-                # Fail closed; a subsequent status refresh can confirm the pause.
-                payload.setdefault("errors", []).append("Could not confirm the human review checkpoint.")
+        # The snapshot reader already confirmed the persisted interrupt.
         job = jobs.get(analysis_id)
         if jobs.running(analysis_id):
             payload["run_status"] = AnalysisRunStatus.IN_PROGRESS.value
@@ -176,6 +174,7 @@ def create_app(
         settings_obj = current_settings()
         ids = set(list_review_thread_ids(settings_obj)) | set(list_upload_ids(settings_obj))
         checkpoint_times = list_review_thread_updated_at(settings_obj)
+        latest_states = await load_latest_review_states_async(settings_obj)
         rows: list[dict[str, Any]] = []
         for analysis_id in ids:
             meta = read_upload_meta(settings_obj, analysis_id)
@@ -184,10 +183,7 @@ def create_app(
                 meta = dict(meta or {})
                 meta.setdefault("created_at", checkpoint_time)
                 meta.setdefault("updated_at", checkpoint_time)
-            try:
-                state = await get_review_state(analysis_id, settings=settings_obj)
-            except Exception:
-                state = None
+            state = latest_states.get(analysis_id)
             job = jobs.get(analysis_id)
             job_status = job.status if job and jobs.running(analysis_id) else None
             try:
@@ -292,12 +288,12 @@ def create_app(
     @app.get("/api/analyses/{analysis_id}")
     async def get_analysis(analysis_id: str) -> dict[str, Any]:
         settings_obj = current_settings()
-        state = await load_state(analysis_id)
+        state, interrupted = await load_snapshot(analysis_id)
         job = jobs.get(analysis_id)
         if state is None and job is None and read_upload_meta(settings_obj, analysis_id) is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
         payload = serialize_analysis(state, analysis_id=analysis_id)
-        await apply_execution_status(analysis_id, state, payload, settings_obj)
+        await apply_execution_status(analysis_id, state, payload, settings_obj, interrupted)
         payload["document_available"] = contract_pdf_path(settings_obj, analysis_id).is_file()
         meta = read_upload_meta(settings_obj, analysis_id)
         if meta:
@@ -324,10 +320,16 @@ def create_app(
                     after=cursor,
                 )
                 state = None
+                interrupted = False
                 try:
-                    state = await get_review_state(analysis_id, settings=settings_obj)
+                    state, interrupted, error = await read_review_snapshot(
+                        analysis_id, settings=settings_obj
+                    )
+                    if error:
+                        state = None
                 except Exception:
                     state = None
+                    interrupted = False
                 snapshot = serialize_analysis(dict(state) if state else None, analysis_id=analysis_id)
                 snapshot["document_available"] = contract_pdf_path(settings_obj, analysis_id).is_file()
                 meta = read_upload_meta(settings_obj, analysis_id)
@@ -339,7 +341,7 @@ def create_app(
                         "policy_filename": meta.get("policy_filename"),
                     }
                 await apply_execution_status(
-                    analysis_id, dict(state) if state else None, snapshot, settings_obj
+                    analysis_id, dict(state) if state else None, snapshot, settings_obj, interrupted
                 )
                 job = jobs.get(analysis_id)
                 yield f"event: activity\ndata: {json.dumps({'events': events, 'state': snapshot}, default=str)}\n\n"
@@ -381,11 +383,11 @@ def create_app(
 
     @app.get("/api/analyses/{analysis_id}/review")
     async def get_review(analysis_id: str) -> dict[str, Any]:
-        state = await load_state(analysis_id)
+        state, interrupted = await load_snapshot(analysis_id)
         if state is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
         payload = serialize_analysis(state, analysis_id=analysis_id)
-        await apply_execution_status(analysis_id, state, payload, current_settings())
+        await apply_execution_status(analysis_id, state, payload, current_settings(), interrupted)
         return {
             "analysis_id": analysis_id,
             "run_status": payload["run_status"],
@@ -415,6 +417,11 @@ def create_app(
             ids = [decision.review_id for decision in body.decisions]
             if len(ids) != len(set(ids)):
                 raise HTTPException(status_code=400, detail="A review item may only be submitted once.")
+            if set(ids) != set(pending):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Submit a decision for every pending review item in one request.",
+                )
             normalized: list[dict[str, Any]] = []
             for decision in body.decisions:
                 item = pending.get(decision.review_id)
@@ -481,7 +488,7 @@ def create_app(
         state = await load_state(analysis_id)
         if state is None:
             raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
-        metrics = await get_review_metrics(analysis_id, settings=settings_obj)
+        metrics = await get_review_metrics(analysis_id, settings=settings_obj, state=state)
         obs = ObservabilitySettings.from_env()
         context = state.get("observability_context") or {}
         trace_id = context.get("root_trace_id") or context.get("trace_id")

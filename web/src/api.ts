@@ -78,12 +78,12 @@ export interface ResumeDecision {
 
 export async function resumeAnalysis(
   analysisId: string,
-  decision: ResumeDecision,
+  decisions: ResumeDecision[],
 ): Promise<{ analysis_id: string; run_status: string }> {
   return request(`/api/analyses/${encodeURIComponent(analysisId)}/resume`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decisions: [decision] }),
+    body: JSON.stringify({ decisions }),
   });
 }
 

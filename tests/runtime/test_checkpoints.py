@@ -11,12 +11,14 @@ from contract_analysis.core.state import (
     initial_review_state,
 )
 from contract_analysis.graph.execution import start_review
+from contract_analysis.graph.execution import get_review_state, read_review_snapshot
 from contract_analysis.runtime.checkpoints import (
     REVIEW_CHECKPOINT_NAMESPACE,
     CheckpointFactory,
     ResumeGuard,
     checkpoint_id_timestamp,
     clear_analysis_thread,
+    load_latest_review_states,
     review_checkpoint_path,
 )
 from tests.integration.review_helpers import (
@@ -104,3 +106,27 @@ def test_checkpoint_serializer_round_trips_review_state(sample_document) -> None
     restored = serializer.loads_typed(payload)
     assert restored["analysis_id"] == "review-checkpoint"
     assert restored["architecture_version"] == "2"
+
+
+@pytest.mark.asyncio
+async def test_latest_checkpoint_query_loads_history_without_graph(settings, tmp_path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="history_query",
+        interactive=False,
+        review_model=FakeReviewModel([assistant_json(complete_review_payload())]),
+    )
+    latest = load_latest_review_states(settings)
+    assert "history_query" in latest
+    stored = await get_review_state("history_query", settings=settings)
+    assert stored is not None
+    assert latest["history_query"]["analysis_id"] == "history_query"
+    assert latest["history_query"]["run_status"] == stored["run_status"]
+    snapshot, interrupted, error = await read_review_snapshot("history_query", settings=settings)
+    assert error is None
+    assert interrupted is False
+    assert snapshot is not None
+    assert snapshot["analysis_id"] == "history_query"

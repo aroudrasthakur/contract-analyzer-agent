@@ -72,6 +72,25 @@ export function categoryLabel(category: string | undefined): string {
   return category.charAt(0).toUpperCase() + category.slice(1);
 }
 
+export function humanizeToken(value: string | null | undefined): string {
+  if (!value) return "Not recorded";
+  return value
+    .replaceAll("_", " ")
+    .toLowerCase()
+    .replace(/^\w/, (letter) => letter.toUpperCase());
+}
+
+export function humanizeReportText(value: string | null | undefined): string {
+  if (!value) return "";
+  return value
+    .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, (token) => humanizeToken(token))
+    .replace(/\b(CRITICAL|HIGH|MEDIUM|LOW|NONE)\b/g, (token) => humanizeToken(token));
+}
+
+export function severityClass(severity: string | null | undefined): string {
+  return `sev-box-${severity || "NONE"}`;
+}
+
 export function asRecord<T>(value: Record<string, T> | T[] | undefined): Record<string, T> {
   if (!value) return {};
   if (Array.isArray(value)) {

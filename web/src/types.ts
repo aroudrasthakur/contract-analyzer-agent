@@ -121,7 +121,11 @@ export interface HumanReviewPackage {
     section_id: string;
     page_number: number;
     exact_quote: string;
+    start_offset?: number;
+    end_offset?: number;
   }>;
+  confidence?: string;
+  resolution_status?: string;
   rule_criteria: Array<{ rule_id: string; name: string; criteria: string[] }>;
   remaining_unavailable_information: string[];
   page_numbers: number[];

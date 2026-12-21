@@ -7,6 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.serde.types import INTERRUPT
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
@@ -30,6 +31,7 @@ from contract_analysis.runtime.adapter import ReviewRuntimeAdapter
 from contract_analysis.runtime.checkpoints import (
     REVIEW_CHECKPOINT_NAMESPACE,
     CheckpointFactory,
+    _channel_values,
     review_checkpoint_path,
 )
 from contract_analysis.runtime.context import ReviewRuntime
@@ -242,18 +244,25 @@ async def persist_review_state(
         return values  # type: ignore[return-value]
 
 
+def _tuple_interrupted(tup: Any) -> bool:
+    for write in getattr(tup, "pending_writes", None) or ():
+        channel = write[1] if isinstance(write, (tuple, list)) and len(write) > 1 else None
+        if channel == INTERRUPT:
+            return True
+    return False
+
+
 async def get_review_state(
     analysis_id: str,
     *,
     settings: Settings,
 ) -> ReviewState | None:
     factory = CheckpointFactory(settings)
-    async with factory.review_session() as checkpointer:
+    if not factory.review_db_path.exists():
+        return None
+    async with factory.review_read_session() as checkpointer:
         compiled = compile_review_graph(checkpointer=checkpointer)
-        lookup = _lookup_config(analysis_id)
-        if await checkpointer.aget_tuple(lookup) is None:
-            return None
-        snapshot = await compiled.aget_state(lookup)
+        snapshot = await compiled.aget_state(_lookup_config(analysis_id))
         if not snapshot.values:
             return None
         return dict(snapshot.values)  # type: ignore[return-value]
@@ -261,11 +270,54 @@ async def get_review_state(
 
 async def is_review_interrupted(analysis_id: str, *, settings: Settings) -> bool:
     factory = CheckpointFactory(settings)
-    async with factory.review_session() as checkpointer:
+    if not factory.review_db_path.exists():
+        return False
+    async with factory.review_read_session() as checkpointer:
+        tup = await checkpointer.aget_tuple(_lookup_config(analysis_id))
+        if tup is None:
+            return False
+        if _tuple_interrupted(tup):
+            return True
         compiled = compile_review_graph(checkpointer=checkpointer)
-        lookup = _lookup_config(analysis_id)
-        snapshot = await compiled.aget_state(lookup)
+        snapshot = await compiled.aget_state(_lookup_config(analysis_id))
         return _interrupted(snapshot)
+
+
+async def read_review_snapshot(
+    analysis_id: str,
+    *,
+    settings: Settings,
+) -> tuple[dict[str, Any] | None, bool, str | None]:
+    """Read merged review state and interrupt flag in one checkpoint session."""
+    from contract_analysis.core.models import ARCHITECTURE_VERSION
+
+    factory = CheckpointFactory(settings)
+    if not factory.review_db_path.exists():
+        return None, False, None
+    try:
+        async with factory.review_read_session() as checkpointer:
+            lookup = _lookup_config(analysis_id)
+            tup = await checkpointer.aget_tuple(lookup)
+            if tup is None:
+                return None, False, None
+            values = _channel_values(tup.checkpoint) or {}
+            version = str(values.get("architecture_version") or "")
+            if version and version != ARCHITECTURE_VERSION:
+                return None, False, f"checkpoint architecture_version {version!r} is not supported"
+            interrupted = _tuple_interrupted(tup)
+            compiled = compile_review_graph(checkpointer=checkpointer)
+            snapshot = await compiled.aget_state(lookup)
+            merged = dict(snapshot.values or values)
+            if not interrupted:
+                interrupted = _interrupted(snapshot)
+            return merged, interrupted, None
+    except FileNotFoundError:
+        return None, False, None
+    except Exception as exc:  # noqa: BLE001 - API maps unreadable checkpoints to 409
+        message = str(exc).lower()
+        if "not a database" in message or "malformed" in message or "corrupt" in message:
+            return None, False, f"corrupted checkpoint database: {exc.__class__.__name__}"
+        return None, False, f"incompatible checkpoint payload: {exc.__class__.__name__}"
 
 
 async def get_pending_human_review_items(
@@ -361,8 +413,10 @@ async def get_review_metrics(
     analysis_id: str,
     *,
     settings: Settings,
+    state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    state = await get_review_state(analysis_id, settings=settings)
+    if state is None:
+        state = await get_review_state(analysis_id, settings=settings)
     if state is None:
         return {}
     metrics = state.get("execution_metrics")

@@ -42,8 +42,8 @@ export default function AnalysisPage() {
   const [split, setSplit] = useState(58);
   const [mobile, setMobile] = useState<MobilePane>("findings");
   const [report, setReport] = useState<ReportViewData | null>(null);
-  const [reportJson, setReportJson] = useState<unknown>(null);
   const [reportText, setReportText] = useState<string | null>(null);
+  const reportReady = useRef(false);
   const [metrics, setMetrics] = useState<MetricsPayload | null>(null);
   const [metricsOpen, setMetricsOpen] = useState(false);
   const drag = useRef(false);
@@ -65,13 +65,16 @@ export default function AnalysisPage() {
     setOffline(false);
     setError(null);
     if (next.final_report && ["COMPLETE", "INCOMPLETE", "FAILED"].includes(next.run_status || "")) {
+      if (reportReady.current) return;
       try {
         const payload = await getReport(analysisId);
         if (refreshSequence.current !== sequence) return;
         setReport(payload.view);
-        setReportJson(payload.json);
         const readable = await getTextReport(analysisId);
-        if (refreshSequence.current === sequence) setReportText(readable.text);
+        if (refreshSequence.current === sequence) {
+          setReportText(readable.text);
+          reportReady.current = true;
+        }
       } catch {
         /* report may still be assembling */
       }
@@ -80,6 +83,9 @@ export default function AnalysisPage() {
 
   useEffect(() => {
     let cancelled = false;
+    reportReady.current = false;
+    setReport(null);
+    setReportText(null);
     refresh().catch((err: Error) => {
       if (!cancelled) setError(err.message);
     });
@@ -135,18 +141,18 @@ export default function AnalysisPage() {
     }
   }, [reviewReady]);
 
-  const submitHumanDecision = async (decision: ResumeDecision) => {
+  const submitHumanDecisions = async (decisions: ResumeDecision[]) => {
     if (!canSubmit || resumeLock.current) throw new Error("An analysis or decision is already in progress.");
     resumeLock.current = true;
     setSubmitting(true);
     try {
-      await resumeAnalysis(analysisId, decision);
+      await resumeAnalysis(analysisId, decisions);
       // Invalidate any status request started before the successful POST.
       ++refreshSequence.current;
       setState((current) => current ? { ...current, run_status: "IN_PROGRESS", interrupted: false } : current);
       setReport(null);
-      setReportJson(null);
       setReportText(null);
+      reportReady.current = false;
       // The original SSE stream closes at the human interrupt.
       setStreamRevision((value) => value + 1);
     } catch (err) {
@@ -191,7 +197,7 @@ export default function AnalysisPage() {
       <div className="page">
         <h1>Analysis</h1>
         <p className="error">{error}</p>
-        <Link to="/history">Return to history</Link>
+        <Link to="/">Return to dashboard</Link>
       </div>
     );
   }
@@ -315,25 +321,27 @@ export default function AnalysisPage() {
             <span><strong className="tabular">{concerns}</strong> concerns</span>
             <span><strong className="tabular">{unresolved}</strong> awaiting review</span>
           </div>
-          <div className="row">
-            {report ? (
-              <button type="button" className="btn" onClick={() => setView("report")}>
-                Report
+          <div className="review-header-actions">
+            <div className="row">
+              {report ? (
+                <button type="button" className="btn" onClick={() => setView("report")}>
+                  Report
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  getMetrics(analysisId)
+                    .then(setMetrics)
+                    .catch(() => setMetrics(null));
+                  setMetricsOpen(true);
+                }}
+              >
+                Metrics
               </button>
-            ) : null}
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                getMetrics(analysisId)
-                  .then(setMetrics)
-                  .catch(() => setMetrics(null));
-                setMetricsOpen(true);
-              }}
-            >
-              Metrics
-            </button>
-            <Link to="/">New analysis</Link>
+            </div>
+            <Link className="btn green" to="/new">New analysis</Link>
           </div>
         </div>
         {offline ? <p className="warning" style={{ padding: "8px 16px" }}>Connection interrupted. Retrying from persisted state.</p> : null}
@@ -374,7 +382,7 @@ export default function AnalysisPage() {
               onOpenPage={openPage}
               canSubmit={canSubmit}
               submitting={submitting}
-              onSubmitDecision={submitHumanDecision}
+              onSubmitDecisions={submitHumanDecisions}
             />
           ) : null}
           {view === "report" ? (
@@ -383,7 +391,6 @@ export default function AnalysisPage() {
                 view={report}
                 text={reportText}
                 onOpenPage={openPage}
-                onDownloadJson={() => download(`${analysisId}.json`, JSON.stringify(reportJson, null, 2), "application/json")}
                 onDownloadText={() => { if (reportText) download(`${analysisId}.txt`, reportText, "text/plain"); }}
               />
             ) : (

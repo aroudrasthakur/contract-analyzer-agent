@@ -90,6 +90,12 @@ p { margin: 0 0 12px; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn.primary:disabled { color: #59675b; background: var(--pale-green); border-color: var(--line); }
 .btn.danger { color: var(--rust); border-color: var(--rust); }
+.btn.danger:hover:not(:disabled) { background: #f8ece8; border-color: var(--rust); }
+.run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.run-actions.compact .btn { min-height: 32px; padding: 6px 10px; font-size: 12px; }
+.run-actions-error { flex-basis: 100%; margin: 0; font-size: 12px; }
+.actions-cell { white-space: nowrap; }
+.dashboard-detail-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .linkish { background: none; border: 0; padding: 3px 0; color: var(--forest); text-decoration: underline; text-underline-offset: 3px; }
 .linkish:disabled { color: var(--muted); }
 .field { display: flex; flex-direction: column; gap: 7px; margin: 14px 0; font-weight: 500; }
@@ -245,6 +251,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--forest); }
   .analysis-history .contract-cell { grid-column: 1 / -1; padding-right: 24px; }
   .analysis-history td[data-label]:not(.contract-cell)::before { display: block; content: attr(data-label); font-size: 11px; font-weight: 500; color: var(--muted); margin-bottom: 3px; }
   .analysis-history .open-cell { position: absolute; top: 12px; right: 0; }
+  .analysis-history .actions-cell { grid-column: 1 / -1; }
   .results-count { margin-left: 0; width: 100%; }
   .review-header { padding: 16px; }
   .contract-title { font-size: 21px; }

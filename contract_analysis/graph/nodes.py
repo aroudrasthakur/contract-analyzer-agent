@@ -28,6 +28,7 @@ from contract_analysis.core.models import (
     ExecutionMetrics,
     ExtractionStatus,
     Finding,
+    FindingStatus,
     IssueType,
     OverallStatus,
     Page,
@@ -35,6 +36,12 @@ from contract_analysis.core.models import (
     Verdict,
 )
 from contract_analysis.core.state import ReviewState, initial_review_state, new_analysis_id
+from contract_analysis.graph.repair import (
+    REPAIR_STOP_MESSAGE,
+    clear_repair_state,
+    register_repair_attempt,
+    validation_repair_text,
+)
 from contract_analysis.graph.routing import CORRECTABLE_ISSUE_TYPES, HUMAN_ISSUE_TYPES
 from contract_analysis.graph.tracing import instrumentation_from_config
 from contract_analysis.human_review.decisions import (
@@ -261,29 +268,35 @@ def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
                 )
             )
             continue
-        if result.verdict in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "verification", finding_id, result.verdict.value),
-                    finding_id=finding_id,
-                    rule_id=findings[finding_id].current.rule_id,
-                    issue_type=IssueType.UNSUPPORTED_CONCLUSION,
-                    explanation=result.explanation or f"Finding {finding_id} is {result.verdict.value}.",
-                    suggested_followup="Investigate additional source text or revise the finding.",
-                    requires_human_review=result.verdict == Verdict.UNSUPPORTED
-                    and findings[finding_id].current.severity.value in {"HIGH", "CRITICAL"},
-                )
-            )
-        elif result.verdict == Verdict.AMBIGUOUS:
+        finding = findings[finding_id].current
+        finding_is_ambiguous = (
+            finding.status == FindingStatus.AMBIGUOUS
+            or finding.verification_status == Verdict.AMBIGUOUS
+            or result.verdict == Verdict.AMBIGUOUS
+        )
+        if finding_is_ambiguous:
             issues.append(
                 ValidationIssue(
                     issue_id=stable_id("issue", "verification_ambiguous", finding_id),
                     finding_id=finding_id,
-                    rule_id=findings[finding_id].current.rule_id,
+                    rule_id=finding.rule_id,
                     issue_type=IssueType.AMBIGUITY,
                     explanation=result.explanation or f"Finding {finding_id} remains ambiguous.",
                     suggested_followup="Request human judgment if the ambiguity is material.",
                     requires_human_review=True,
+                )
+            )
+        elif result.verdict in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
+            issues.append(
+                ValidationIssue(
+                    issue_id=stable_id("issue", "verification", finding_id, result.verdict.value),
+                    finding_id=finding_id,
+                    rule_id=finding.rule_id,
+                    issue_type=IssueType.UNSUPPORTED_CONCLUSION,
+                    explanation=result.explanation or f"Finding {finding_id} is {result.verdict.value}.",
+                    suggested_followup="Investigate additional source text or revise the finding.",
+                    requires_human_review=result.verdict == Verdict.UNSUPPORTED
+                    and finding.severity.value in {"HIGH", "CRITICAL"},
                 )
             )
     return issues
@@ -530,9 +543,38 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
                 )
             return updates
         if result.kind == ReviewTurnKind.PARSE_ERROR:
+            repair_state, exhausted = register_repair_attempt(
+                state.get("observability_context") if isinstance(state.get("observability_context"), dict) else {},
+                kind="parse_error",
+                error_text=result.parse_error or result.validation_feedback,
+            )
+            updates["observability_context"] = _persist_obs(
+                state,
+                config,
+                extra={
+                    "last_review_kind": result.kind.value,
+                    "needs_additional_investigation": result.needs_additional_investigation,
+                    "needs_human_judgment": result.needs_human_judgment,
+                    "review_complete": result.review_complete,
+                    "coverage_gaps": list(result.coverage_gaps),
+                    "human_review_questions": list(result.human_review_questions),
+                    "investigation_finding_ids": list(result.investigation_finding_ids),
+                    "human_review_finding_ids": list(result.human_review_finding_ids),
+                    **repair_state,
+                    **(
+                        {"previous_response_id": result.provider_response_id}
+                        if result.provider_response_id
+                        else {}
+                    ),
+                },
+            )
             updates["validation_feedback"] = result.validation_feedback
-            updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
             updates["pending_tool_calls"] = []
+            if exhausted:
+                updates["run_status"] = AnalysisRunStatus.INCOMPLETE
+                updates["errors"] = [REPAIR_STOP_MESSAGE]
+            else:
+                updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
             return updates
         if result.kind == ReviewTurnKind.TOOL_CALLS:
             updates["validation_feedback"] = ""
@@ -641,9 +683,27 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         route = _choose_validate_route(working, issues)
         feedback = _FEEDBACK.feedback_for_issues(issues) if route == "review_agent" else ""
         run_status = AnalysisRunStatus.IN_PROGRESS
+        repair_state = clear_repair_state()
+        stop_errors: list[str] = []
+        if route == "review_agent":
+            ctx = working.get("observability_context") if isinstance(working.get("observability_context"), dict) else {}
+            repair_state, exhausted = register_repair_attempt(
+                ctx,
+                kind="validation",
+                error_text=validation_repair_text(
+                    [issue.issue_id for issue in issues],
+                    coverage_gaps=list(ctx.get("coverage_gaps") or []),
+                    investigation_finding_ids=list(ctx.get("investigation_finding_ids") or []),
+                ),
+            )
+            if exhausted:
+                route = "generate_report"
+                feedback = ""
+                run_status = AnalysisRunStatus.INCOMPLETE
+                stop_errors = [REPAIR_STOP_MESSAGE]
         if route == "prepare_human_review":
             run_status = AnalysisRunStatus.AWAITING_HUMAN
-        elif route == "generate_report":
+        elif route == "generate_report" and run_status != AnalysisRunStatus.INCOMPLETE:
             run_status = AnalysisRunStatus.COMPLETE
         metrics = _metrics(state, config)
         if instrument is not None:
@@ -653,7 +713,7 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
         else:
             metrics = metrics.model_copy(update={"validation_passes": metrics.validation_passes + 1})
         _ = compute_coverage_metrics(working)
-        return {
+        updates = {
             "validation_issues": merged,
             "validation_feedback": feedback,
             "phase": AnalysisPhase.VALIDATE_REVIEW,
@@ -667,9 +727,13 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
                     "affected_finding_ids": sorted(
                         {issue.finding_id for issue in issues if issue.finding_id}
                     ),
+                    **repair_state,
                 },
             ),
         }
+        if stop_errors:
+            updates["errors"] = stop_errors
+        return updates
 
 
 async def prepare_human_review_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:

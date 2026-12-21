@@ -87,6 +87,18 @@ export async function resumeAnalysis(
   });
 }
 
+export async function cancelAnalysis(
+  analysisId: string,
+): Promise<{ analysis_id: string; run_status: string; cancelled: boolean }> {
+  return request(`/api/analyses/${encodeURIComponent(analysisId)}/cancel`, { method: "POST" });
+}
+
+export async function deleteAnalysis(
+  analysisId: string,
+): Promise<{ analysis_id: string; deleted: boolean }> {
+  return request(`/api/analyses/${encodeURIComponent(analysisId)}`, { method: "DELETE" });
+}
+
 export function subscribeEvents(
   analysisId: string,
   onActivity: (events: ActivityEvent[], state: AnalysisState) => void,

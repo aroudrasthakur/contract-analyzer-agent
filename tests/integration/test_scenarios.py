@@ -185,6 +185,63 @@ async def test_repeated_reviewer_and_structured_validation(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_same_parse_error_stops_after_two_repairs(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    invalid = assistant_json({"not": "a review"})
+    model = FakeReviewModel(
+        [
+            invalid,
+            invalid,
+            invalid,
+            assistant_json(complete_review_payload()),
+        ]
+    )
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_parse_retry_cap",
+        interactive=False,
+        review_model=model,
+    )
+    assert len(model.calls) == 3
+    assert result["run_status"] == AnalysisRunStatus.INCOMPLETE
+    assert "2 retries of the same error" in " ".join(result.get("errors") or [])
+    assert result.get("final_report") is not None
+
+
+@pytest.mark.asyncio
+async def test_same_validation_error_stops_after_two_repairs(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    broken = complete_review_payload()
+    broken["findings"][0]["verification_status"] = "UNSUPPORTED"
+    broken["verification_results"][0]["verdict"] = "UNSUPPORTED"
+    broken["verification_results"][0]["explanation"] = "The finding is not supported by the cited clause."
+    model = FakeReviewModel(
+        [
+            assistant_json(broken),
+            assistant_json(broken),
+            assistant_json(broken),
+            assistant_json(complete_review_payload()),
+        ]
+    )
+    result = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_validation_retry_cap",
+        interactive=False,
+        review_model=model,
+    )
+    assert len(model.calls) == 3
+    assert result["run_status"] == AnalysisRunStatus.INCOMPLETE
+    assert "2 retries of the same error" in " ".join(result.get("errors") or [])
+    assert result.get("final_report") is not None
+
+
+@pytest.mark.asyncio
 async def test_ingestion_failure_routes_to_report(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     model = FakeReviewModel([assistant_json(complete_review_payload())])
@@ -217,6 +274,59 @@ async def test_provider_failure_generates_failed_report(tmp_path: Path) -> None:
     assert result["run_status"] == AnalysisRunStatus.FAILED
     assert result.get("final_report") is not None
     assert result["final_report"].overall_analysis_status == OverallStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_finding_with_partial_verification_interrupts_for_human_review(
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    settings = _settings(tmp_path)
+    payload = complete_review_payload(
+        findings=[
+            {
+                "finding_id": "finding_ip_timing",
+                "rule_id": "RSK-03",
+                "title": "Ownership timing tension",
+                "observation": "Delivery-time ownership and payment-conditioned IP rights use different timing language.",
+                "status": "AMBIGUOUS",
+                "severity": "MEDIUM",
+                "confidence": "LOW",
+                "reasoning": "The agreement states both timings and does not expressly reconcile them.",
+                "evidence": [{"page_number": 2, "exact_quote": LIABILITY_QUOTE}],
+                "alternative_interpretations": [
+                    "Ownership transfers on delivery.",
+                    "Ownership transfers only after payment.",
+                ],
+                "consequences": "The parties may dispute when custom work product transfers.",
+                "verification_status": "AMBIGUOUS",
+            }
+        ],
+        verification_results=[
+            {
+                "finding_id": "finding_ip_timing",
+                "verdict": "PARTIALLY_SUPPORTED",
+                "explanation": "The contract does not resolve the timing relationship.",
+            }
+        ],
+        review_status="needs_human",
+        needs_human_judgment=True,
+        human_review_questions=["When does ownership of custom work product transfer?"],
+    )
+    model = FakeReviewModel([assistant_json(payload)])
+    paused = await start_review(
+        pdf_path=pdf_path,
+        settings=settings,
+        analysis_id="review_ambiguous_partial",
+        interactive=True,
+        review_model=model,
+    )
+    assert paused.get("final_report") is None
+    assert await is_review_interrupted("review_ambiguous_partial", settings=settings)
+    pending = await get_pending_human_review_items("review_ambiguous_partial", settings=settings)
+    assert pending
+    assert len(model.calls) == 1
 
 
 @pytest.mark.asyncio

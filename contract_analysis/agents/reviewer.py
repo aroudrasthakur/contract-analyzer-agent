@@ -115,6 +115,8 @@ def _merged_coverage_gaps(state: ReviewState, materialized: dict[str, Any]) -> l
 def _investigation_ids(findings: list) -> list[str]:
     ids: list[str] = []
     for finding in findings:
+        if finding.status == FindingStatus.AMBIGUOUS or finding.verification_status == Verdict.AMBIGUOUS:
+            continue
         if finding.status == FindingStatus.UNVERIFIED:
             ids.append(finding.finding_id)
         elif finding.verification_status in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
@@ -188,10 +190,20 @@ def _parse_error_result(
     purpose: str,
     provider_response_id: str | None = None,
 ) -> ReviewAgentResult:
+    business = parse_error.startswith("structured review output failed business validation")
     feedback = (
-        "STRUCTURED OUTPUT PARSING FAILURE\n"
-        f"{parse_error}\n"
-        "Return a StructuredReview object that satisfies the required schema, or tool calls."
+        (
+            "STRUCTURED OUTPUT BUSINESS VALIDATION FAILURE\n"
+            f"{parse_error}\n"
+            "Repair each named field. For an excluded rule, give a positive scope "
+            "reason or mark the rule applicable and review it."
+        )
+        if business
+        else (
+            "STRUCTURED OUTPUT PARSING FAILURE\n"
+            f"{parse_error}\n"
+            "Return a StructuredReview object that satisfies the required schema, or tool calls."
+        )
     )
     return ReviewAgentResult(
         kind=ReviewTurnKind.PARSE_ERROR,

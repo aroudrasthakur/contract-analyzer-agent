@@ -43,6 +43,23 @@ class AnalysisJobs:
         record = self._jobs.get(analysis_id)
         return bool(record and record.task is not None and not record.task.done())
 
+    def drop(self, analysis_id: str) -> None:
+        self._jobs.pop(analysis_id, None)
+
+    async def cancel(self, analysis_id: str) -> None:
+        record = self._jobs.get(analysis_id)
+        if record is None:
+            return
+        task = record.task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        record.status = AnalysisRunStatus.INCOMPLETE.value
+        record.error = None
+
     async def start(
         self,
         *,
@@ -74,6 +91,10 @@ class AnalysisJobs:
                 )
                 status = state.get("run_status")
                 record.status = status.value if hasattr(status, "value") else str(status or "COMPLETE")
+            except asyncio.CancelledError:
+                record.status = AnalysisRunStatus.INCOMPLETE.value
+                record.error = None
+                raise
             except Exception as exc:  # noqa: BLE001 - job table records the failure
                 record.status = AnalysisRunStatus.FAILED.value
                 record.error = exc.__class__.__name__
@@ -111,6 +132,10 @@ class AnalysisJobs:
                 )
                 status = state.get("run_status")
                 record.status = status.value if hasattr(status, "value") else str(status or "COMPLETE")
+            except asyncio.CancelledError:
+                record.status = AnalysisRunStatus.INCOMPLETE.value
+                record.error = None
+                raise
             except Exception as exc:  # noqa: BLE001
                 record.status = AnalysisRunStatus.FAILED.value
                 record.error = exc.__class__.__name__

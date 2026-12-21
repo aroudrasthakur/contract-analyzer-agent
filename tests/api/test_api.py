@@ -263,6 +263,70 @@ async def test_human_review_resume_is_serialized(tmp_path: Path, decision_type: 
         assert report.status_code == 200
 
 
+class HangingReviewModel:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def complete(self, messages, *, model, tools=None, **_kwargs):
+        self.started.set()
+        await asyncio.sleep(3600)
+        raise RuntimeError("hanging review model should have been cancelled")
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_in_progress_analysis(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "source.pdf"
+    write_contract_pdf(pdf_path)
+    model = HangingReviewModel()
+    app = create_app(settings=_settings(tmp_path), review_model=model)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        created = await client.post(
+            "/api/analyses",
+            files={"contract": ("services.pdf", pdf_path.read_bytes(), "application/pdf")},
+        )
+        analysis_id = created.json()["analysis_id"]
+        await asyncio.wait_for(model.started.wait(), timeout=10)
+        blocked = await client.delete(f"/api/analyses/{analysis_id}")
+        assert blocked.status_code == 409
+        cancelled = await client.post(f"/api/analyses/{analysis_id}/cancel")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["run_status"] == "INCOMPLETE"
+        state = await client.get(f"/api/analyses/{analysis_id}")
+        assert state.status_code == 200
+        payload = state.json()
+        assert payload["run_status"] == "INCOMPLETE"
+        assert "Analysis cancelled by user." in payload["errors"]
+        again = await client.post(f"/api/analyses/{analysis_id}/cancel")
+        assert again.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_delete_removes_ended_analysis(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "source.pdf"
+    write_contract_pdf(pdf_path)
+    model = FakeReviewModel([assistant_json(complete_review_payload())])
+    app = create_app(settings=_settings(tmp_path), review_model=model)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        created = await client.post(
+            "/api/analyses",
+            files={"contract": ("services.pdf", pdf_path.read_bytes(), "application/pdf")},
+        )
+        analysis_id = created.json()["analysis_id"]
+        finished = await _wait_for_status(client, analysis_id, {"COMPLETE", "INCOMPLETE", "FAILED"})
+        assert finished["run_status"] == "COMPLETE"
+        deleted = await client.delete(f"/api/analyses/{analysis_id}")
+        assert deleted.status_code == 200
+        assert deleted.json()["deleted"] is True
+        missing = await client.get(f"/api/analyses/{analysis_id}")
+        assert missing.status_code == 404
+        history = await client.get("/api/analyses")
+        assert history.json()["analyses"] == []
+        document = await client.get(f"/api/analyses/{analysis_id}/document")
+        assert document.status_code == 404
+
+
 def test_prepared_status_alone_is_not_a_graph_interrupt() -> None:
     from types import SimpleNamespace
 

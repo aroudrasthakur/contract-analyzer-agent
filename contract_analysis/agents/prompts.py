@@ -63,7 +63,7 @@ Return structured review results with complete rule-level outcomes and evidence-
 
 Avoid duplicate findings describing the same underlying issue. Retain all associated rules and relevant evidence.
 
-When receiving validation feedback, correct the specific affected finding or retrieve the necessary source text.
+When receiving validation feedback, correct the specific affected finding or rule applicability row, or retrieve the necessary source text.
 
 Do not alter unaffected findings unnecessarily.
 

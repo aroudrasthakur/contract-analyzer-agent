@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -223,6 +224,50 @@ async def start_review(
         return result  # type: ignore[return-value]
 
 
+CANCELLED_MESSAGE = "Analysis cancelled by user."
+_TERMINAL_RUN_STATUSES = {
+    AnalysisRunStatus.COMPLETE,
+    AnalysisRunStatus.INCOMPLETE,
+    AnalysisRunStatus.FAILED,
+}
+
+
+def run_status_value(value: Any) -> str:
+    if hasattr(value, "value"):
+        return str(value.value)
+    return str(value or "")
+
+
+def is_terminal_run_status(value: Any) -> bool:
+    return run_status_value(value) in {item.value for item in _TERMINAL_RUN_STATUSES}
+
+
+async def mark_review_cancelled(
+    analysis_id: str,
+    *,
+    settings: Settings,
+) -> ReviewState:
+    """Persist an incomplete cancelled run without deleting checkpoint evidence."""
+    state = await get_review_state(analysis_id, settings=settings)
+    values: dict[str, Any] = dict(state or {})
+    values["analysis_id"] = analysis_id
+    values.setdefault("architecture_version", "2")
+    errors = [str(item) for item in (values.get("errors") or [])]
+    if CANCELLED_MESSAGE not in errors:
+        errors.append(CANCELLED_MESSAGE)
+    values["errors"] = errors
+    values["run_status"] = AnalysisRunStatus.INCOMPLETE
+    if values.get("document") is not None:
+        try:
+            report = build_report(values)  # type: ignore[arg-type]
+            values["final_report"] = report.model_copy(
+                update={"overall_analysis_status": OverallStatus.PARTIAL}
+            )
+        except Exception:
+            pass
+    return await persist_review_state(values, settings=settings)  # type: ignore[arg-type]
+
+
 async def persist_review_state(
     state: ReviewState,
     *,
@@ -250,6 +295,17 @@ def _tuple_interrupted(tup: Any) -> bool:
         if channel == INTERRUPT:
             return True
     return False
+
+
+def _transient_checkpoint_error(exc: Exception) -> bool:
+    name = exc.__class__.__name__.lower()
+    message = str(exc).lower()
+    return (
+        "operationalerror" in name
+        or "locked" in message
+        or "busy" in message
+        or "readonly" in message
+    )
 
 
 async def get_review_state(
@@ -294,30 +350,38 @@ async def read_review_snapshot(
     factory = CheckpointFactory(settings)
     if not factory.review_db_path.exists():
         return None, False, None
-    try:
-        async with factory.review_read_session() as checkpointer:
-            lookup = _lookup_config(analysis_id)
-            tup = await checkpointer.aget_tuple(lookup)
-            if tup is None:
-                return None, False, None
-            values = _channel_values(tup.checkpoint) or {}
-            version = str(values.get("architecture_version") or "")
-            if version and version != ARCHITECTURE_VERSION:
-                return None, False, f"checkpoint architecture_version {version!r} is not supported"
-            interrupted = _tuple_interrupted(tup)
-            compiled = compile_review_graph(checkpointer=checkpointer)
-            snapshot = await compiled.aget_state(lookup)
-            merged = dict(snapshot.values or values)
-            if not interrupted:
-                interrupted = _interrupted(snapshot)
-            return merged, interrupted, None
-    except FileNotFoundError:
-        return None, False, None
-    except Exception as exc:  # noqa: BLE001 - API maps unreadable checkpoints to 409
-        message = str(exc).lower()
-        if "not a database" in message or "malformed" in message or "corrupt" in message:
-            return None, False, f"corrupted checkpoint database: {exc.__class__.__name__}"
-        return None, False, f"incompatible checkpoint payload: {exc.__class__.__name__}"
+    last_error: Exception | None = None
+    for attempt in range(5):
+        try:
+            async with factory.review_read_session() as checkpointer:
+                lookup = _lookup_config(analysis_id)
+                tup = await checkpointer.aget_tuple(lookup)
+                if tup is None:
+                    return None, False, None
+                values = _channel_values(tup.checkpoint) or {}
+                version = str(values.get("architecture_version") or "")
+                if version and version != ARCHITECTURE_VERSION:
+                    return None, False, f"checkpoint architecture_version {version!r} is not supported"
+                interrupted = _tuple_interrupted(tup)
+                compiled = compile_review_graph(checkpointer=checkpointer)
+                snapshot = await compiled.aget_state(lookup)
+                merged = dict(snapshot.values or values)
+                if not interrupted:
+                    interrupted = _interrupted(snapshot)
+                return merged, interrupted, None
+        except FileNotFoundError:
+            return None, False, None
+        except Exception as exc:  # noqa: BLE001 - API maps unreadable checkpoints to 409
+            last_error = exc
+            message = str(exc).lower()
+            if "not a database" in message or "malformed" in message or "corrupt" in message:
+                return None, False, f"corrupted checkpoint database: {exc.__class__.__name__}"
+            if _transient_checkpoint_error(exc) and attempt < 4:
+                await asyncio.sleep(0.05 * (attempt + 1))
+                continue
+            return None, False, f"incompatible checkpoint payload: {exc.__class__.__name__}"
+    assert last_error is not None
+    return None, False, f"incompatible checkpoint payload: {last_error.__class__.__name__}"
 
 
 async def get_pending_human_review_items(

@@ -213,6 +213,22 @@ def _contains_header(messages: list[ConversationMessage], header: str) -> bool:
     return any(header in (message.content or "") for message in messages)
 
 
+def _feedback_message(feedback: str) -> str:
+    body = feedback if feedback.startswith(FEEDBACK_HEADER) else f"{FEEDBACK_HEADER}\n{feedback}"
+    return (
+        f"{body}\n\nCorrect the specific affected finding or rule applicability row, "
+        "or retrieve the necessary source text. Do not alter unaffected findings unnecessarily."
+    )
+
+
+def _latest_feedback_content(messages: list[ConversationMessage]) -> str | None:
+    for message in reversed(messages):
+        content = message.content or ""
+        if message.role == "user" and content.startswith(FEEDBACK_HEADER):
+            return content
+    return None
+
+
 def append_pending_context(
     messages: list[ConversationMessage],
     state: ReviewState,
@@ -248,18 +264,9 @@ def append_pending_context(
 
     feedback = (state.get("validation_feedback") or "").strip()
     if feedback:
-        already = any(feedback in (message.content or "") for message in updated)
-        if not already:
-            body = feedback if feedback.startswith(FEEDBACK_HEADER) else f"{FEEDBACK_HEADER}\n{feedback}"
-            updated.append(
-                ConversationMessage(
-                    role="user",
-                    content=(
-                        f"{body}\n\nCorrect the specific affected finding or retrieve the "
-                        "necessary source text. Do not alter unaffected findings unnecessarily."
-                    ),
-                )
-            )
+        expected = _feedback_message(feedback)
+        if _latest_feedback_content(updated) != expected:
+            updated.append(ConversationMessage(role="user", content=expected))
 
     decisions: Mapping[str, HumanDecision] = state.get("human_decisions") or {}
     if decisions:

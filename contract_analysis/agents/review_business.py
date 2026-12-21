@@ -75,11 +75,21 @@ def _mandatory_and_exclusion_checks(draft: StructuredReview) -> list[str]:
             reason = row.applicability_reason.strip()
             if _GENERIC_EXCLUSION.match(reason):
                 errors.append(
-                    f"rule_applicability[{index}].applicability_reason: generic exclusion is not a justified applicability decision."
+                    _exclusion_repair_error(
+                        index,
+                        row.rule_id,
+                        reason,
+                        "generic exclusion is not a justified applicability decision.",
+                    )
                 )
             elif _reason_is_missing_language_only(reason):
                 errors.append(
-                    f"rule_applicability[{index}].applicability_reason: missing language is not sufficient justification for exclusion."
+                    _exclusion_repair_error(
+                        index,
+                        row.rule_id,
+                        reason,
+                        "missing language is not sufficient justification for exclusion.",
+                    )
                 )
         outcome = outcomes.get(row.rule_id)
         if outcome is None:
@@ -182,6 +192,22 @@ def _reason_is_missing_language_only(reason: str) -> bool:
     if not text:
         return True
     return bool(_MISSING_LANGUAGE.search(text)) and "scope" not in text.lower()
+
+
+def _short_reason(reason: str) -> str:
+    text = " ".join((reason or "").split())
+    if len(text) > 160:
+        return text[:157] + "..."
+    return text
+
+
+def _exclusion_repair_error(index: int, rule_id: str, reason: str, problem: str) -> str:
+    return (
+        f"rule_applicability[{index}].applicability_reason: {problem} "
+        f"Rule {rule_id}. Rejected reason: {_short_reason(reason)}. "
+        f"Repair by giving a positive scope reason for {rule_id}, "
+        f"or mark {rule_id} applicable and review it."
+    )
 
 
 def format_business_errors(errors: list[str]) -> str:

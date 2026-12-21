@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from contract_analysis.core.models import (
     CalculationRecord,
+    FindingRecord,
     FindingStatus,
+    IssueType,
     Severity,
+    Verdict,
+    VerificationResult,
 )
 from contract_analysis.graph.nodes import (
     _calculation_issues,
     _choose_validate_route,
+    _verification_issues,
     calculation_results_match,
 )
 from contract_analysis.graph.routing import route_after_validate
@@ -111,6 +116,69 @@ def test_named_investigation_still_returns_to_the_review_agent() -> None:
     )
     assert _choose_validate_route(state, []) == "review_agent"
     assert route_after_validate(state) == "review_agent"
+
+
+def test_ambiguous_finding_with_partial_verification_goes_to_human_review() -> None:
+    finding = make_finding(
+        "F-3",
+        status=FindingStatus.AMBIGUOUS,
+        severity=Severity.MEDIUM,
+        with_evidence=True,
+    ).model_copy(update={"verification_status": Verdict.AMBIGUOUS, "rule_id": "RSK-03"})
+    state = {
+        "findings": {
+            "F-3": FindingRecord(finding_id="F-3", current_revision=1, current=finding),
+        },
+        "verification_results": {
+            "F-3": VerificationResult(
+                finding_id="F-3",
+                verdict=Verdict.PARTIALLY_SUPPORTED,
+                explanation="The contract does not resolve the timing relationship.",
+            )
+        },
+        "observability_context": {
+            "needs_human_judgment": True,
+            "review_complete": False,
+        },
+        "validation_issues": {},
+        "human_review_items": {},
+        "human_decisions": {},
+    }
+    issues = _verification_issues(state)
+    assert len(issues) == 1
+    assert issues[0].issue_type == IssueType.AMBIGUITY
+    assert issues[0].requires_human_review is True
+    assert _choose_validate_route(state, issues) == "prepare_human_review"
+
+
+def test_partially_supported_risk_finding_still_returns_to_the_review_agent() -> None:
+    finding = make_finding(
+        "F-1",
+        status=FindingStatus.RISK_IDENTIFIED,
+        severity=Severity.HIGH,
+        with_evidence=True,
+    ).model_copy(update={"verification_status": Verdict.PARTIALLY_SUPPORTED})
+    state = {
+        "findings": {
+            "F-1": FindingRecord(finding_id="F-1", current_revision=1, current=finding),
+        },
+        "verification_results": {
+            "F-1": VerificationResult(
+                finding_id="F-1",
+                verdict=Verdict.PARTIALLY_SUPPORTED,
+                explanation="Exceptions were not assessed.",
+            )
+        },
+        "observability_context": {},
+        "validation_issues": {},
+        "human_review_items": {},
+        "human_decisions": {},
+    }
+    issues = _verification_issues(state)
+    assert len(issues) == 1
+    assert issues[0].issue_type == IssueType.UNSUPPORTED_CONCLUSION
+    assert issues[0].requires_human_review is False
+    assert _choose_validate_route(state, issues) == "review_agent"
 
 
 def test_coverage_gaps_still_return_to_the_review_agent() -> None:

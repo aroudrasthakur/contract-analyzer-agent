@@ -44,11 +44,11 @@ INNER JOIN (
 
 
 def _connect_checkpoint_db(path: Path, *, read_only: bool) -> sqlite3.Connection:
-    if read_only:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    else:
-        conn = sqlite3.connect(str(path))
+    # WAL readers need a normal connection so SQLite can use the shared-memory file.
+    conn = sqlite3.connect(str(path))
     conn.execute("PRAGMA busy_timeout=5000")
+    if read_only:
+        conn.execute("PRAGMA query_only=ON")
     return conn
 
 
@@ -303,8 +303,9 @@ class CheckpointSession:
         if self._read_only:
             if not self._db_path.exists():
                 raise FileNotFoundError(f"checkpoint database not found: {self._db_path}")
-            uri = self._db_path.resolve().as_uri() + "?mode=ro"
-            self._conn = await aiosqlite.connect(uri, uri=True)
+            # AsyncSqliteSaver.setup() enables WAL. A URI mode=ro connection cannot
+            # join that WAL on Windows and raises OperationalError during analysis.
+            self._conn = await aiosqlite.connect(str(self._db_path))
             await self._conn.execute("PRAGMA busy_timeout=5000")
             self._saver = AsyncSqliteSaver(self._conn, serde=self._serde)
             return self._saver

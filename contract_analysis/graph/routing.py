@@ -75,11 +75,11 @@ def route_after_review_agent(
 def route_after_validate(
     state: ReviewState,
 ) -> Literal["review_agent", "prepare_human_review", "generate_report"]:
+    if _failed(state) or state.get("run_status") == AnalysisRunStatus.INCOMPLETE:
+        return "generate_report"
     stored = str(_ctx(state).get("validate_route") or "")
     if stored in {"review_agent", "prepare_human_review", "generate_report"}:
         return stored  # type: ignore[return-value]
-    if _failed(state) or state.get("run_status") == AnalysisRunStatus.INCOMPLETE:
-        return "generate_report"
     issues = [
         issue
         for issue in (state.get("validation_issues") or {}).values()

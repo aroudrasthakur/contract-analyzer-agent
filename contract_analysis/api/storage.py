@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,12 @@ def read_upload_meta(settings: Settings, analysis_id: str) -> dict[str, Any] | N
     except (OSError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def delete_upload_dir(settings: Settings, analysis_id: str) -> None:
+    directory = analysis_dir(settings, analysis_id)
+    if directory.is_dir():
+        shutil.rmtree(directory)
 
 
 def list_upload_ids(settings: Settings) -> list[str]:

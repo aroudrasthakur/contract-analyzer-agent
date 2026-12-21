@@ -4,6 +4,7 @@ import { createAnalysis, getSettings, listAnalyses } from "./api";
 import AnalysisPage from "./AnalysisPage";
 import Dashboard from "./Dashboard";
 import { displayStatus, formatBytes, formatNumber, formatWhen, humanizeToken, statusLabel } from "./format";
+import RunActions from "./RunActions";
 import StatusLabel from "./StatusLabel";
 import type { HistoryRow, SettingsPayload } from "./types";
 
@@ -254,24 +255,24 @@ function HistoryPage() {
           <span className="meta results-count">{filtered?.length} of {rows.length} analyses</span>
         </div>
       )}
-      <HistoryContent rows={filtered} error={history.error} retry={history.retry} filtered={!!rows?.length} />
+      <HistoryContent rows={filtered} error={history.error} retry={history.retry} filtered={!!rows?.length} onChanged={history.retry} />
     </div>
   );
 }
 
-function HistoryContent({ rows, error, retry, filtered = false }: { rows: HistoryRow[] | null; error: string | null; retry: () => void; filtered?: boolean }) {
+function HistoryContent({ rows, error, retry, filtered = false, onChanged }: { rows: HistoryRow[] | null; error: string | null; retry: () => void; filtered?: boolean; onChanged: () => void }) {
   if (error) return <div className="empty-state" role="alert"><p className="error">{error}</p><button className="btn" type="button" onClick={retry}>Try again</button></div>;
   if (!rows) return <div className="empty-state row" role="status"><span className="spinner" aria-hidden="true" /> Loading analyses…</div>;
   if (!rows.length) return <div className="empty-state muted">{filtered ? "No analyses match these filters." : "No analyses yet. Upload a contract to begin."}</div>;
-  return <HistoryTable rows={rows} />;
+  return <HistoryTable rows={rows} onChanged={onChanged} />;
 }
 
-function HistoryTable({ rows }: { rows: HistoryRow[] }) {
+function HistoryTable({ rows, onChanged }: { rows: HistoryRow[]; onChanged: () => void }) {
   return (
     <div className="table-scroll">
       <table className="history analysis-history">
         <thead>
-          <tr><th scope="col">Contract</th><th scope="col">Created</th><th scope="col">Status</th><th scope="col">Concerns</th><th scope="col">Updated</th><th scope="col"><span className="sr-only">Open analysis</span></th></tr>
+          <tr><th scope="col">Contract</th><th scope="col">Created</th><th scope="col">Status</th><th scope="col">Concerns</th><th scope="col">Updated</th><th scope="col">Actions</th><th scope="col"><span className="sr-only">Open analysis</span></th></tr>
         </thead>
         <tbody>
           {rows.map((row) => {
@@ -284,6 +285,9 @@ function HistoryTable({ rows }: { rows: HistoryRow[] }) {
                 <td data-label="Status"><StatusLabel status={displayStatus(row.run_status, row.overall_analysis_status)} /></td>
                 <td data-label="Concerns" className="tabular count-cell">{row.material_concerns}</td>
                 <td data-label="Updated" className="tabular date-cell">{formatWhen(row.updated_at)}</td>
+                <td data-label="Actions" className="actions-cell">
+                  <RunActions analysisId={row.analysis_id} status={row.run_status} compact onCancelled={onChanged} onDeleted={onChanged} />
+                </td>
                 <td className="open-cell"><Link to={path} aria-label={`Open ${name}`} className="row-link" tabIndex={-1}>›</Link></td>
               </tr>
             );

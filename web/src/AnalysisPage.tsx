@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   documentUrl,
   getAnalysis,
@@ -18,6 +18,7 @@ import HumanReview from "./HumanReview";
 import MetricsDrawer from "./MetricsDrawer";
 import PdfViewer from "./PdfViewer";
 import ReportView from "./ReportView";
+import RunActions from "./RunActions";
 import type { ActivityEvent, AnalysisState, Evidence, MetricsPayload, ReportView as ReportViewData } from "./types";
 import type { HighlightQuote } from "./pdfHighlight";
 
@@ -26,6 +27,7 @@ type MobilePane = "document" | "findings";
 
 export default function AnalysisPage() {
   const { analysisId = "" } = useParams();
+  const navigate = useNavigate();
   const [state, setState] = useState<AnalysisState | null>(null);
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -244,6 +246,15 @@ export default function AnalysisPage() {
           </div>
         </div>
         <div className="review-header-actions">
+          <RunActions
+            analysisId={analysisId}
+            status={state.run_status}
+            onCancelled={() => {
+              reportReady.current = false;
+              void refresh().catch(() => setOffline(true));
+            }}
+            onDeleted={() => navigate("/history")}
+          />
           <button
             type="button"
             className="btn"

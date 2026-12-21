@@ -26,6 +26,7 @@ from contract_analysis.api.serialize import (
 from contract_analysis.api.storage import (
     analysis_dir,
     contract_pdf_path,
+    delete_upload_dir,
     is_safe_analysis_id,
     list_upload_ids,
     policy_path,
@@ -40,7 +41,10 @@ from contract_analysis.graph.execution import (
     get_review_metrics,
     get_review_state,
     is_review_interrupted,
+    is_terminal_run_status,
+    mark_review_cancelled,
     read_review_snapshot,
+    run_status_value,
 )
 from contract_analysis.human_review.decisions import (
     HumanDecisionValidationError,
@@ -52,6 +56,8 @@ from contract_analysis.reporting.format import format_report_json, format_report
 from contract_analysis.reporting.report import build_report_view
 from contract_analysis.rules.policies import PolicyLoadError, load_company_policies_as_core
 from contract_analysis.runtime.checkpoints import (
+    CheckpointFactory,
+    clear_analysis_thread,
     list_review_thread_ids,
     list_review_thread_updated_at,
     load_latest_review_states_async,
@@ -97,7 +103,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=_cors_origins(),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
     jobs = AnalysisJobs()
@@ -140,8 +146,12 @@ def create_app(
         # A prepared review package is not proof that LangGraph has interrupted.
         # The snapshot reader already confirmed the persisted interrupt.
         job = jobs.get(analysis_id)
+        checkpoint_status = payload.get("run_status")
         if jobs.running(analysis_id):
             payload["run_status"] = AnalysisRunStatus.IN_PROGRESS.value
+            interrupted = False
+        elif is_terminal_run_status(checkpoint_status):
+            payload["run_status"] = run_status_value(checkpoint_status)
             interrupted = False
         elif job and job.error:
             payload.setdefault("errors", []).append(job.error)
@@ -451,6 +461,59 @@ def create_app(
             "run_status": AnalysisRunStatus.IN_PROGRESS.value,
             "resumed": True,
         }
+
+    @app.post("/api/analyses/{analysis_id}/cancel")
+    async def cancel_analysis(analysis_id: str) -> dict[str, Any]:
+        settings_obj = current_settings()
+        require_id(analysis_id)
+        state = await load_state(analysis_id)
+        job = jobs.get(analysis_id)
+        upload = read_upload_meta(settings_obj, analysis_id)
+        if state is None and job is None and upload is None:
+            raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
+        status = run_status_value((state or {}).get("run_status") or (job.status if job else "IN_PROGRESS"))
+        if is_terminal_run_status(status) and not jobs.running(analysis_id):
+            raise HTTPException(status_code=409, detail="Only an unfinished analysis can be cancelled.")
+        await jobs.cancel(analysis_id)
+        cancelled = await mark_review_cancelled(analysis_id, settings=settings_obj)
+        return {
+            "analysis_id": analysis_id,
+            "run_status": run_status_value(cancelled.get("run_status")) or AnalysisRunStatus.INCOMPLETE.value,
+            "cancelled": True,
+        }
+
+    @app.delete("/api/analyses/{analysis_id}")
+    async def delete_analysis(analysis_id: str) -> dict[str, Any]:
+        settings_obj = current_settings()
+        require_id(analysis_id)
+        state = await load_state(analysis_id)
+        job = jobs.get(analysis_id)
+        upload = read_upload_meta(settings_obj, analysis_id)
+        if state is None and job is None and upload is None:
+            raise HTTPException(status_code=404, detail="No analysis found for that identifier.")
+        if jobs.running(analysis_id):
+            raise HTTPException(status_code=409, detail="Cancel the analysis before deleting it.")
+        status = run_status_value((state or {}).get("run_status") or (job.status if job else ""))
+        interrupted = await is_review_interrupted(analysis_id, settings=settings_obj) if state is not None else False
+        unfinished = status in {
+            AnalysisRunStatus.IN_PROGRESS.value,
+            AnalysisRunStatus.AWAITING_HUMAN.value,
+        } or (interrupted and not is_terminal_run_status(status))
+        if unfinished:
+            raise HTTPException(
+                status_code=409,
+                detail="Only a completed, incomplete, or failed analysis can be deleted.",
+            )
+        factory = CheckpointFactory(settings_obj)
+        if factory.review_db_path.exists():
+            async with factory.review_session() as checkpointer:
+                await clear_analysis_thread(checkpointer, analysis_id, settings_obj)
+        lock_path = settings_obj.contract_analysis_db_path.parent / f"{analysis_id}.v2.resume.lock"
+        if lock_path.exists():
+            lock_path.unlink(missing_ok=True)
+        delete_upload_dir(settings_obj, analysis_id)
+        jobs.drop(analysis_id)
+        return {"analysis_id": analysis_id, "deleted": True}
 
     @app.get("/api/analyses/{analysis_id}/report")
     async def get_report(analysis_id: str, format: str = "json") -> Any:

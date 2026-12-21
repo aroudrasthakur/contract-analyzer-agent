@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import warnings
 
 import pytest
@@ -130,3 +131,34 @@ async def test_latest_checkpoint_query_loads_history_without_graph(settings, tmp
     assert interrupted is False
     assert snapshot is not None
     assert snapshot["analysis_id"] == "history_query"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_reads_during_review_do_not_raise_operational_errors(settings, tmp_path) -> None:
+    pdf_path = tmp_path / "contract.pdf"
+    write_contract_pdf(pdf_path)
+    task = asyncio.create_task(
+        start_review(
+            pdf_path=pdf_path,
+            settings=settings,
+            analysis_id="concurrent_snapshot",
+            interactive=False,
+            review_model=FakeReviewModel([assistant_json(complete_review_payload())]),
+        )
+    )
+    errors: list[str] = []
+    while not task.done():
+        _snapshot, _interrupted, error = await read_review_snapshot(
+            "concurrent_snapshot", settings=settings
+        )
+        if error:
+            errors.append(error)
+        await asyncio.sleep(0)
+    await task
+    assert errors == []
+    snapshot, interrupted, error = await read_review_snapshot(
+        "concurrent_snapshot", settings=settings
+    )
+    assert error is None
+    assert interrupted is False
+    assert snapshot is not None

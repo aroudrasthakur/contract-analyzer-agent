@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { getMetrics, listAnalyses } from "./api";
 import { displayStatus, formatNumber, formatWhen } from "./format";
+import RunActions from "./RunActions";
 import StatusLabel from "./StatusLabel";
 import type { HistoryRow, MetricsPayload } from "./types";
 
@@ -129,7 +130,18 @@ export default function Dashboard() {
                           <span className="meta">Updated {formatWhen(selected.updated_at)}</span>
                         </div>
                       </div>
-                      <Link className="btn" to={`/analyses/${selected.analysis_id}`}>Open analysis <span aria-hidden="true">›</span></Link>
+                      <div className="dashboard-detail-actions">
+                        <RunActions
+                          analysisId={selected.analysis_id}
+                          status={selected.run_status}
+                          onCancelled={() => setHistoryRevision((value) => value + 1)}
+                          onDeleted={() => {
+                            setSelectedId(null);
+                            setHistoryRevision((value) => value + 1);
+                          }}
+                        />
+                        <Link className="btn" to={`/analyses/${selected.analysis_id}`}>Open analysis <span aria-hidden="true">›</span></Link>
+                      </div>
                     </header>
                     <div className="dashboard-metric-area" aria-busy={!currentMetrics?.data && !currentMetrics?.error}>
                       {currentMetrics?.error ? (

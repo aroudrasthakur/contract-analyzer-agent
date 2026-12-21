@@ -52,6 +52,28 @@ def test_initial_review_requires_every_loaded_rule() -> None:
     assert any("CMP-05" in item for item in errors)
 
 
+def test_missing_language_exclusion_names_rule_and_repair() -> None:
+    payload = complete_review_payload()
+    for row in payload["rule_applicability"]:
+        if row["rule_id"] == "RSK-09":
+            row["applicable"] = False
+            row["applicability_reason"] = (
+                "The agreement does not contain an insurance requirement."
+            )
+    for row in payload["rule_outcomes"]:
+        if row["rule_id"] == "RSK-09":
+            row["classification"] = "NOT_APPLICABLE"
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    errors = validate_review_business(draft, _state())
+    match = next(item for item in errors if "RSK-09" in item)
+    assert "missing language is not sufficient justification for exclusion" in match
+    assert "Rejected reason:" in match
+    assert "positive scope reason for RSK-09" in match
+    assert "mark RSK-09 applicable and review it" in match
+
+
 def test_correction_turn_allows_partial_rule_arrays() -> None:
     payload = complete_review_payload(
         rule_applicability=[],

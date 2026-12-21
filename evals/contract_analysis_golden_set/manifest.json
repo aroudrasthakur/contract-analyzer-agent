@@ -1,0 +1,66 @@
+{
+  "dataset": "Contract Analysis Golden Set",
+  "version": "1.0",
+  "contracts": [
+    {
+      "file": "ambiguous_technology_services_agreement.pdf",
+      "pages": 3,
+      "sha256": "321cde1aa2692a4a2dcdfc68e61b9c7f50bc1487b8811f1163318a95baaa5a5a"
+    },
+    {
+      "file": "clean_master_services_agreement.pdf",
+      "pages": 7,
+      "sha256": "af1f754b8ff6305f9210ce2eb84cad0252663c0ace148117395ddc1114d8dcda"
+    },
+    {
+      "file": "data_operations_services_agreement.pdf",
+      "pages": 5,
+      "sha256": "d971b78b4083b5cc4798acf98378ec21fdca6aa9a17e0e01eaafb5990e97d5be"
+    },
+    {
+      "file": "equipment_monitoring_agreement.pdf",
+      "pages": 2,
+      "sha256": "86c6e43019e950cac862e9014a51483b48e686fbbaaba7b06d6a9c62ac32a715"
+    },
+    {
+      "file": "field_support_agreement.pdf",
+      "pages": 2,
+      "sha256": "bd0c98cad9a2ac4b9f422d1f081095a33927a4548df2c3f486ddaf967ea9c17d"
+    },
+    {
+      "file": "asset_tracking_agreement.pdf",
+      "pages": 2,
+      "sha256": "563ff3fcdf01e1918f7d5520db6c6dfabc2c1f301780f576396a6868f669f259"
+    },
+    {
+      "file": "workflow_maintenance_agreement.pdf",
+      "pages": 2,
+      "sha256": "5cf9fb1674fee99ca214c7ba9b0dfa7815753d154a82610a460aeaf3396b91e1"
+    },
+    {
+      "file": "platform_assistance_agreement.pdf",
+      "pages": 2,
+      "sha256": "1ca11f2377e26b0a5ea61c7cfa2bdbee838a81fc0b56d17443d0e25f23711a5b"
+    },
+    {
+      "file": "inventory_processing_agreement.pdf",
+      "pages": 2,
+      "sha256": "12b9aadcf2896125545ae374ec6baecae4b7a8a5962d81af07bb2ae3b949390c"
+    },
+    {
+      "file": "records_conversion_agreement.pdf",
+      "pages": 2,
+      "sha256": "ed32195b4ac031c8e5f5dd45b8e72b3c47863422f0a2baf8616fc79edf0cdc38"
+    },
+    {
+      "file": "catalog_management_agreement.pdf",
+      "pages": 2,
+      "sha256": "d6b6b1d3d3fd539a2960a64241c5dc18c832f186c86db8c2ccf079675b18de2d"
+    },
+    {
+      "file": "customer_analytics_agreement.pdf",
+      "pages": 2,
+      "sha256": "4c452f328e256d2122a893e176503f57a478050629b68fe9a9d4f001332fde40"
+    }
+  ]
+}

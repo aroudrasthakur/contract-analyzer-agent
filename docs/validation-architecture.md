@@ -1,4 +1,4 @@
-# Error handling and repair
+# Validation architecture
 
 This document follows one reviewer response on `main` at `fbd886b`, from model generation through schema checks, business checks, evidence grounding, deterministic validation, and possible repair.
 

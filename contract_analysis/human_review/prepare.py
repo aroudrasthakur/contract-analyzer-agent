@@ -237,7 +237,12 @@ def _extraction_uncertainty(state: Mapping[str, Any]) -> ReviewPackage | None:
     if not unreadable and not partial:
         return None
     pages = sorted(set(unreadable + partial))
-    review_id = stable_id("review", "extraction", ",".join(str(p) for p in pages))
+    review_id = stable_id(
+        "review",
+        _analysis_id(state),
+        "extraction",
+        ",".join(str(p) for p in pages),
+    )
     explanation = (
         "Extraction is incomplete for one or more pages, so absence of a provision "
         "cannot be treated as established. "
@@ -283,7 +288,48 @@ def _extraction_uncertainty(state: Mapping[str, Any]) -> ReviewPackage | None:
     )
 
 
+def _analysis_id(state: Mapping[str, Any]) -> str:
+    return str(state.get("analysis_id") or "")
+
+
+def _review_identity(
+    *,
+    analysis_id: str,
+    issue_type: IssueType,
+    finding_ids: list[str],
+    extra: str = "",
+) -> str:
+    return stable_id(
+        "review",
+        analysis_id,
+        issue_type.value,
+        ",".join(sorted(finding_ids)),
+        extra,
+    )
+
+
+def _stamp_analysis(package: ReviewPackage, analysis_id: str) -> ReviewPackage:
+    package.analysis_id = analysis_id
+    return package
+
+
+def _reuse_stored_review_id(
+    package: ReviewPackage,
+    existing_items: Mapping[str, HumanReviewItem],
+) -> ReviewPackage:
+    finding_ids = set(package.related_finding_ids)
+    for prior in existing_items.values():
+        if prior.issue_type != package.issue_type:
+            continue
+        if set(prior.related_finding_ids) == finding_ids:
+            package.review_id = prior.review_id
+            return package
+    return package
+
+
 def _interpretations_for_finding(finding: Finding) -> list[InterpretationOption]:
+    if finding.status == FindingStatus.MISSING:
+        return []
     options: list[InterpretationOption] = []
     supporting = list(finding.evidence) + list(finding.related_evidence)
     conflicting = list(finding.conflicting_evidence)
@@ -361,13 +407,10 @@ def _package_from_finding(state: Mapping[str, Any], finding: Finding) -> ReviewP
         if finding.status == FindingStatus.UNVERIFIED
         else IssueType.AMBIGUITY
     )
-    fingerprint = _evidence_fingerprint(evidence)
-    review_id = stable_id(
-        "review",
-        issue_type.value,
-        finding.finding_id,
-        ",".join(sorted(finding.rule_ids or [finding.rule_id])),
-        fingerprint,
+    review_id = _review_identity(
+        analysis_id=_analysis_id(state),
+        issue_type=issue_type,
+        finding_ids=[finding.finding_id],
     )
     explanation = finding.reasoning or finding.observation
     if finding.conflicting_evidence:
@@ -418,17 +461,29 @@ def _package_from_issue(state: Mapping[str, Any], issue: ValidationIssue) -> Rev
             package.related_rule_ids = sorted(set(package.related_rule_ids + [issue.rule_id]))
         return package
     evidence = _collect_evidence(state, finding_ids)
-    fingerprint = _evidence_fingerprint(evidence)
-    review_id = stable_id(
-        "review",
-        issue.issue_type.value,
-        ",".join(sorted(finding_ids)),
-        issue.rule_id or "",
-        fingerprint or issue.issue_id,
+    review_id = _review_identity(
+        analysis_id=_analysis_id(state),
+        issue_type=issue.issue_type,
+        finding_ids=finding_ids,
+        extra=issue.rule_id or issue.issue_id,
     )
     question = issue.suggested_followup or (
         "What information or authorized interpretation resolves this unresolved review issue?"
     )
+    interpretations: list[InterpretationOption] = []
+    if issue.issue_type in (IssueType.CONTRADICTION, IssueType.AMBIGUITY):
+        interpretations = [
+            InterpretationOption(
+                text="The currently recorded reading is authorized.",
+                evidence=list(evidence),
+                consequences="The related findings can be treated as resolved on that reading.",
+            ),
+            InterpretationOption(
+                text="A different reading or missing document controls.",
+                evidence=list(evidence),
+                consequences="Related findings must be revised after the missing information is supplied.",
+            ),
+        ]
     return ReviewPackage(
         review_id=review_id,
         related_finding_ids=finding_ids,
@@ -440,18 +495,7 @@ def _package_from_issue(state: Mapping[str, Any], issue: ValidationIssue) -> Rev
         related_sections=_sections_from_evidence(state, finding_ids),
         page_numbers=sorted({ev.page_number for ev in evidence}),
         affected_parties=[],
-        interpretations=[
-            InterpretationOption(
-                text="The currently recorded reading is authorized.",
-                evidence=list(evidence),
-                consequences="The related findings can be treated as resolved on that reading.",
-            ),
-            InterpretationOption(
-                text="A different reading or missing document controls.",
-                evidence=list(evidence),
-                consequences="Related findings must be revised after the missing information is supplied.",
-            ),
-        ],
+        interpretations=interpretations,
         additional_information=[issue.suggested_followup] if issue.suggested_followup else [],
         question=question if "?" in question else f"{question}?",
         severity=Severity.MEDIUM,
@@ -542,16 +586,13 @@ def _merge_packages(group: list[ReviewPackage]) -> ReviewPackage:
     pages = sorted({n for p in group for n in p.page_numbers})
     severity = max(group, key=lambda p: _severity_rank(p.severity)).severity
     explanations = list(dict.fromkeys(p.explanation for p in group if p.explanation))
-    fingerprint = _evidence_fingerprint(evidence)
     issue_type = primary.issue_type
     if any(p.issue_type == IssueType.CONTRADICTION for p in group):
         issue_type = IssueType.CONTRADICTION
-    review_id = stable_id(
-        "review",
-        issue_type.value,
-        ",".join(finding_ids),
-        ",".join(rule_ids),
-        fingerprint,
+    review_id = _review_identity(
+        analysis_id=primary.analysis_id,
+        issue_type=issue_type,
+        finding_ids=finding_ids,
     )
     question = primary.question
     if len(interpretations) >= 2:
@@ -563,6 +604,7 @@ def _merge_packages(group: list[ReviewPackage]) -> ReviewPackage:
         review_id=review_id,
         related_finding_ids=finding_ids,
         related_rule_ids=rule_ids,
+        analysis_id=primary.analysis_id,
         issue_type=issue_type,
         title=primary.title
         if len(group) == 1
@@ -604,6 +646,8 @@ def _decision_covers_same_issue(
 ) -> bool:
     if decided_item is None:
         return True
+    if set(item.related_finding_ids) == set(decided_item.related_finding_ids):
+        return True
     return _evidence_fingerprint(item.evidence) == _evidence_fingerprint(
         decided_item.evidence
     )
@@ -625,10 +669,15 @@ def _prepare_review_state_items(state: ReviewState) -> list[HumanReviewItem]:
     if extraction is not None:
         packages.append(extraction)
 
+    analysis_id = _analysis_id(state)
+    packages = [_stamp_analysis(package, analysis_id) for package in packages]
     clustered = _cluster_packages(packages)
+    existing_items = state.get("human_review_items") or {}
+    clustered = [
+        _reuse_stored_review_id(package, existing_items) for package in clustered
+    ]
     items = [package.to_review_item() for package in clustered]
 
-    existing_items = state.get("human_review_items") or {}
     decisions = state.get("human_decisions") or {}
     pending: list[HumanReviewItem] = []
     for item in items:

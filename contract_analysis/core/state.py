@@ -34,6 +34,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from contract_analysis.core.reducers import (
     append_unique,
+    merge_classification,
     merge_findings,
     merge_human_decisions,
     merge_human_review_items,
@@ -92,7 +93,9 @@ class ReviewState(TypedDict, total=False):
     document: Document
     rulebook_version: str
     company_policies: list[CompanyPolicy] | None
-    classification: ContractClassification | None
+    classification: Annotated[
+        ContractClassification | None, merge_classification
+    ]
     review_rules: list[ReviewRule]
     rule_applicability: Annotated[dict[str, RuleAssignment], merge_rule_assignments]
     rule_outcomes: Annotated[dict[str, RuleOutcome], merge_rule_outcomes]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, TypeVar
 
 from contract_analysis.core.identity import (
+    IdentityError,
     preserve_application_owned_finding,
     preserve_classification,
     require_id,
@@ -153,11 +154,19 @@ def merge_verification_results(
     existing: dict[str, VerificationResult] | None,
     update: VerificationResult | list[VerificationResult] | dict[str, VerificationResult] | None,
 ) -> dict[str, VerificationResult]:
+    """Upsert list updates. A dict update is the complete canonical snapshot."""
     if update is None:
         return dict(existing or {})
     if isinstance(update, dict):
-        items = list(update.values())
-    elif isinstance(update, list):
+        snapshot: dict[str, VerificationResult] = {}
+        for finding_id, item in update.items():
+            key = require_id(str(finding_id), kind="finding_id")
+            result_id = require_id(item.finding_id, kind="finding_id")
+            if result_id != key:
+                raise IdentityError("verification record key must match finding_id")
+            snapshot[key] = item
+        return snapshot
+    if isinstance(update, list):
         items = update
     else:
         items = [update]

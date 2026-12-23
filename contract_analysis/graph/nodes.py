@@ -36,6 +36,7 @@ from contract_analysis.core.models import (
     Verdict,
 )
 from contract_analysis.core.state import ReviewState, initial_review_state, new_analysis_id
+from contract_analysis.core.state_updates import StateUpdateError, apply_canonical_review_update
 from contract_analysis.graph.repair import (
     REPAIR_STOP_MESSAGE,
     clear_repair_state,
@@ -588,17 +589,56 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
             return updates
 
         findings = _preserve_human_resolution(state, list(result.findings))
-        updates["findings"] = findings
-        if result.classification is not None:
-            updates["classification"] = result.classification
-        if result.rule_applicability:
-            updates["rule_applicability"] = {item.rule_id: item for item in result.rule_applicability}
-        if result.rule_outcomes:
-            updates["rule_outcomes"] = {item.rule_id: item for item in result.rule_outcomes}
-        if result.verification_results:
-            updates["verification_results"] = {
-                item.finding_id: item for item in result.verification_results
-            }
+        try:
+            canonical = apply_canonical_review_update(
+                state,
+                findings=findings,
+                classification=result.classification,
+                rule_applicability=result.rule_applicability or None,
+                rule_outcomes=result.rule_outcomes or None,
+                verification_results=result.verification_results or None,
+            )
+        except StateUpdateError as exc:
+            repair_state, exhausted = register_repair_attempt(
+                state.get("observability_context")
+                if isinstance(state.get("observability_context"), dict)
+                else {},
+                kind="parse_error",
+                error_text=str(exc),
+            )
+            updates["observability_context"] = _persist_obs(
+                state,
+                config,
+                extra={
+                    "last_review_kind": ReviewTurnKind.PARSE_ERROR.value,
+                    "needs_additional_investigation": result.needs_additional_investigation,
+                    "needs_human_judgment": result.needs_human_judgment,
+                    "review_complete": result.review_complete,
+                    "coverage_gaps": list(result.coverage_gaps),
+                    "human_review_questions": list(result.human_review_questions),
+                    "investigation_finding_ids": list(result.investigation_finding_ids),
+                    "human_review_finding_ids": list(result.human_review_finding_ids),
+                    **repair_state,
+                    **(
+                        {"previous_response_id": result.provider_response_id}
+                        if result.provider_response_id
+                        else {}
+                    ),
+                },
+            )
+            updates["validation_feedback"] = str(exc)
+            updates["pending_tool_calls"] = []
+            if exhausted:
+                updates["run_status"] = AnalysisRunStatus.INCOMPLETE
+                updates["errors"] = [REPAIR_STOP_MESSAGE]
+            else:
+                updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
+            return updates
+        updates["findings"] = canonical["findings"]
+        updates["classification"] = canonical["classification"]
+        updates["rule_applicability"] = canonical["rule_applicability"]
+        updates["rule_outcomes"] = canonical["rule_outcomes"]
+        updates["verification_results"] = canonical["verification_results"]
         updates["validation_feedback"] = ""
         updates["pending_tool_calls"] = []
         updates["run_status"] = AnalysisRunStatus.IN_PROGRESS

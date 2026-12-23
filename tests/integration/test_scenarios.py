@@ -300,13 +300,13 @@ async def test_ambiguous_finding_with_partial_verification_interrupts_for_human_
                     "Ownership transfers only after payment.",
                 ],
                 "consequences": "The parties may dispute when custom work product transfers.",
-                "verification_status": "AMBIGUOUS",
-            }
-        ],
-        verification_results=[
-            {
-                "finding_id": "finding_ip_timing",
-                "verdict": "PARTIALLY_SUPPORTED",
+                    "verification_status": "PARTIALLY_SUPPORTED",
+                }
+            ],
+            verification_results=[
+                {
+                    "finding_id": "finding_ip_timing",
+                    "verdict": "PARTIALLY_SUPPORTED",
                 "explanation": "The contract does not resolve the timing relationship.",
             }
         ],
@@ -452,7 +452,7 @@ async def test_human_decision_returns_to_reviewer(tmp_path: Path) -> None:
     pending = await get_pending_human_review_items("review_reassess", settings=settings)
     item = pending[0]
     selected = item.alternative_interpretations[0]
-    followup = FakeReviewModel([assistant_json(complete_review_payload())])
+    followup = FakeReviewModel([assistant_json(payload)])
     final = await resume_review(
         "review_reassess",
         [

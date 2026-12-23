@@ -51,9 +51,27 @@ merge_human_decisions = merge_by_key("review_id")
 
 def merge_verification_results(
     existing: dict[str, VerificationResult] | None,
-    update: VerificationResult | list[VerificationResult] | dict[str, VerificationResult] | None,
+    update: VerificationResult | list[VerificationResult] | dict[str, VerificationResult | None] | None,
 ) -> dict[str, VerificationResult]:
-    return merge_by_key("finding_id")(existing, update)
+    """Merge verification results by finding_id. A None value drops a stale result."""
+    base: dict[str, VerificationResult] = dict(existing or {})
+    if update is None:
+        return base
+    if isinstance(update, dict):
+        items = list(update.items())
+        for finding_id, item in items:
+            if item is None:
+                base.pop(str(finding_id), None)
+            else:
+                base[str(item.finding_id)] = item
+        return base
+    if isinstance(update, list):
+        rows = update
+    else:
+        rows = [update]
+    for item in rows:
+        base[str(item.finding_id)] = item
+    return base
 
 
 def _normalize_findings_update(

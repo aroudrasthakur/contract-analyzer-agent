@@ -80,6 +80,8 @@ class IssueType(StrEnum):
     BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     EXTRACTION_FAILURE = "EXTRACTION_FAILURE"
     UNSUPPORTED_INPUT = "UNSUPPORTED_INPUT"
+    INCONSISTENT_FINDING_CLASSIFICATION = "INCONSISTENT_FINDING_CLASSIFICATION"
+    INCONSISTENT_RULE_OUTCOME = "INCONSISTENT_RULE_OUTCOME"
 
 
 class Verdict(StrEnum):
@@ -140,6 +142,18 @@ class HumanResolutionStatus(StrEnum):
     ACCEPTED = "ACCEPTED"
     PROVIDED = "PROVIDED"
     UNRESOLVED = "UNRESOLVED"
+
+
+class InterpretationStatus(StrEnum):
+    """Whether competing readings still need a review decision.
+
+    Independent of finding classification and semantic verification.
+    RESOLVED means resolved for this review, not that the contract was amended.
+    """
+
+    NOT_REQUIRED = "NOT_REQUIRED"
+    UNRESOLVED = "UNRESOLVED"
+    RESOLVED = "RESOLVED"
 
 
 ARCHITECTURE_VERSION = "2"
@@ -322,6 +336,7 @@ class CriterionAssessment(BaseModel):
 class CalculationRecord(BaseModel):
     model_config = _BASE
 
+    calculation_id: str = ""
     operation: str
     input_values: dict[str, str]
     result: str
@@ -360,6 +375,7 @@ class Finding(BaseModel):
     conflicting_evidence: list[Evidence] = Field(default_factory=list)
     verification_status: Verdict | None = None
     human_resolution: HumanResolutionStatus = HumanResolutionStatus.NOT_REQUIRED
+    interpretation_status: InterpretationStatus = InterpretationStatus.NOT_REQUIRED
 
     @model_validator(mode="after")
     def validate_status_severity_evidence(self) -> Finding:

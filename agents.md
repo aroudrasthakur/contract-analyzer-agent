@@ -94,7 +94,7 @@ flowchart TD
 | `initialize_review` | Load the 31-rule book and optional company policy. Check that the full contract fits the configured model context. Seed conversation state with the full marked contract. No model call. Unsupported context routes to `generate_report`. |
 | `review_agent` | One model interaction. Write messages, pending tool calls, classification, applicability, outcomes, and findings. Schema or business validation failure returns to `review_agent`. The same error may be repaired twice (`REPAIR_RETRY_CAP` in `contract_analysis/graph/repair.py`). A third identical failure sets `run_status` to `INCOMPLETE`. Unrecoverable model failure or incomplete status routes to `generate_report`. |
 | `execute_tools` | Run pending calculator, page lookup, or exact text lookup. Write tool results. Return to `review_agent`. |
-| `validate_review` | Deterministic citation, coverage, arithmetic, verification, and rule-consistency checks. If more investigation is warranted, store structured `validation_feedback` and return to `review_agent`. The same repair cap applies to repeated validation errors. |
+| `validate_review` | Deterministic citation, coverage, arithmetic, verification, rule-consistency, interpretation, human-escalation, and calculation-association checks. If more investigation is warranted, store structured `validation_feedback` and return to `review_agent`. The same repair cap applies to repeated validation errors. Alternating errors remain bounded by the LangGraph recursion limit. |
 | `prepare_human_review` | Build review items with stable `review_id` values, evidence, competing interpretations, consequences, and questions. No pending questions routes to `generate_report`. |
 | `human_review_interrupt` | LangGraph `interrupt`. Idempotent. No model call. Resume continues to `record_human_decisions`. |
 | `record_human_decisions` | Validate and merge decisions by `review_id`. Do not alter original evidence. Invalid decisions return to the interrupt. Remaining questions return to prepare. Reassessment returns to `review_agent`. |
@@ -148,6 +148,8 @@ Each finding remains traceable to original contractual language.
 Support exact quotations, original page numbers, section numbers when available, character offsets, multiple supporting citations, related evidence, conflicting evidence, citation matching status, and semantic verification status.
 
 `Evidence.citation_match` records whether the quote matches original page text (`UNCHECKED`, `EXACT`, `NOT_FOUND`). That status is independent of `Finding.verification_status` / `VerificationResult.verdict` (`SUPPORTED`, `PARTIALLY_SUPPORTED`, `UNSUPPORTED`, `AMBIGUOUS`).
+
+Finding classification, severity, citation validity, semantic support, interpretation status, and human-review status stay independent. `Finding.interpretation_status` is `NOT_REQUIRED`, `UNRESOLVED`, or `RESOLVED` and is derived in Python. Competing interpretations can make a finding `UNRESOLVED` even when classification is still `RISK_IDENTIFIED`. After `ACCEPT_INTERPRETATION` or `PROVIDE_INTERPRETATION`, classification remains `AMBIGUOUS` and interpretation becomes `RESOLVED`. `RESOLVED` means resolved for this review, not that the contract was amended.
 
 Citation validation checks quotes against live `Document` pages. It does not decide whether the quoted text supports the conclusion. The same review agent performs additional semantic investigation when needed. There is no separate verification agent.
 

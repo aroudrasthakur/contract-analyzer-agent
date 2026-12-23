@@ -29,6 +29,7 @@ from contract_analysis.core.models import (
     ExtractionStatus,
     Finding,
     FindingStatus,
+    HumanResolutionStatus,
     IssueType,
     OverallStatus,
     Page,
@@ -64,8 +65,17 @@ from contract_analysis.reporting.risks import aggregate_risks
 from contract_analysis.rules.loader import load_operational_rulebook
 from contract_analysis.rules.source import BundledRulebookSource
 from contract_analysis.tools.calculator import Calculator, CalculatorError
-from contract_analysis.validation.citations import validate_review_citations
+from contract_analysis.validation.citations import (
+    persist_exact_citation_matches,
+    validate_review_citations,
+)
+from contract_analysis.validation.consistency import validate_review_consistency
 from contract_analysis.validation.coverage import compute_coverage_metrics, validate_rule_coverage
+from contract_analysis.validation.interpretation import (
+    apply_interpretation_status,
+    finding_materially_changed,
+    needs_human_interpretation,
+)
 from contract_analysis.validation.metrics import citation_validation_metrics, review_coverage_metrics
 
 _FEEDBACK = StructuredReviewFeedback()
@@ -162,19 +172,28 @@ def _failed_parse_state(
     return dict(state)
 
 
+def _with_finding_currents(state: ReviewState, findings: list[Finding]) -> dict[str, Any]:
+    existing = state.get("findings") or {}
+    updated = dict(existing)
+    for finding in findings:
+        record = existing.get(finding.finding_id)
+        if record is None:
+            continue
+        updated[finding.finding_id] = record.model_copy(update={"current": finding})
+    return updated
+
+
 def _preserve_human_resolution(state: ReviewState, findings: list[Finding]) -> list[Finding]:
     existing = state.get("findings") or {}
     preserved: list[Finding] = []
     for finding in findings:
         record = existing.get(finding.finding_id)
-        if record is None:
-            preserved.append(finding)
-            continue
-        prior = record.current.human_resolution
-        if prior != finding.human_resolution and finding.human_resolution.value == "NOT_REQUIRED":
-            preserved.append(finding.model_copy(update={"human_resolution": prior}))
-        else:
-            preserved.append(finding)
+        current = finding
+        if record is not None:
+            prior = record.current.human_resolution
+            if prior != current.human_resolution and current.human_resolution.value == "NOT_REQUIRED":
+                current = current.model_copy(update={"human_resolution": prior})
+        preserved.append(apply_interpretation_status(current))
     return preserved
 
 
@@ -276,9 +295,7 @@ def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
             continue
         finding = findings[finding_id].current
         finding_is_ambiguous = (
-            finding.status == FindingStatus.AMBIGUOUS
-            or finding.verification_status == Verdict.AMBIGUOUS
-            or result.verdict == Verdict.AMBIGUOUS
+            needs_human_interpretation(finding) and finding.status == FindingStatus.AMBIGUOUS
         )
         if finding_is_ambiguous:
             issues.append(
@@ -595,10 +612,23 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
             updates["rule_applicability"] = {item.rule_id: item for item in result.rule_applicability}
         if result.rule_outcomes:
             updates["rule_outcomes"] = {item.rule_id: item for item in result.rule_outcomes}
+        verification_update: dict[str, Any] = {}
         if result.verification_results:
-            updates["verification_results"] = {
-                item.finding_id: item for item in result.verification_results
-            }
+            verification_update.update(
+                {item.finding_id: item for item in result.verification_results}
+            )
+        existing_findings = state.get("findings") or {}
+        returned_ids = {item.finding_id for item in (result.verification_results or [])}
+        for finding in findings:
+            prior = existing_findings.get(finding.finding_id)
+            if prior is None:
+                continue
+            if finding.finding_id in returned_ids:
+                continue
+            if finding_materially_changed(prior.current, finding):
+                verification_update[finding.finding_id] = None
+        if verification_update:
+            updates["verification_results"] = verification_update
         updates["validation_feedback"] = ""
         updates["pending_tool_calls"] = []
         updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
@@ -638,28 +668,38 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
     instrument = _instrument(config)
     span_cm = instrument.node(operation="validate_review") if instrument is not None else _null_cm()
     with span_cm:
+        derived_findings = [
+            apply_interpretation_status(record.current)
+            for record in (state.get("findings") or {}).values()
+        ]
+        working_state: ReviewState = dict(state)  # type: ignore[assignment]
+        working_state["findings"] = _with_finding_currents(state, derived_findings)
+        cited_findings = persist_exact_citation_matches(working_state)
+        working_state["findings"] = _with_finding_currents(working_state, cited_findings)
+
         citation_issues: list[ValidationIssue] = []
         coverage_issues: list[ValidationIssue] = []
         if instrument is not None:
             with instrument.citation_validation() as span:
-                citation_issues = validate_review_citations(state)
+                citation_issues = validate_review_citations(working_state)
                 instrument.record_citation_validation(
-                    span, citation_validation_metrics({**state, "validation_issues": {
+                    span, citation_validation_metrics({**working_state, "validation_issues": {
                         issue.issue_id: issue for issue in citation_issues
                     }})
                 )
             with instrument.rule_coverage_validation() as span:
-                coverage_issues = validate_rule_coverage(state)
-                instrument.record_rule_coverage(span, review_coverage_metrics(state))
+                coverage_issues = validate_rule_coverage(working_state)
+                instrument.record_rule_coverage(span, review_coverage_metrics(working_state))
         else:
-            citation_issues = validate_review_citations(state)
-            coverage_issues = validate_rule_coverage(state)
+            citation_issues = validate_review_citations(working_state)
+            coverage_issues = validate_rule_coverage(working_state)
 
-        findings = [record.current for record in (state.get("findings") or {}).values()]
+        findings = [record.current for record in (working_state.get("findings") or {}).values()]
         extra = [
-            *_rule_id_issues(state, findings),
+            *_rule_id_issues(working_state, findings),
             *_calculation_issues(findings),
-            *_verification_issues(state),
+            *_verification_issues(working_state),
+            *validate_review_consistency(working_state),
         ]
         merged: dict[str, ValidationIssue] = {}
         for issue in [*citation_issues, *coverage_issues, *extra]:
@@ -684,7 +724,7 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             (item for item in merged.values() if item.issue_id in current_ids),
             key=lambda item: item.issue_id,
         )
-        working: ReviewState = dict(state)  # type: ignore[assignment]
+        working: ReviewState = dict(working_state)  # type: ignore[assignment]
         working["validation_issues"] = {issue.issue_id: issue for issue in issues}
         route = _choose_validate_route(working, issues)
         feedback = _FEEDBACK.feedback_for_issues(issues) if route == "review_agent" else ""
@@ -720,6 +760,7 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             metrics = metrics.model_copy(update={"validation_passes": metrics.validation_passes + 1})
         _ = compute_coverage_metrics(working)
         updates = {
+            "findings": findings,
             "validation_issues": merged,
             "validation_feedback": feedback,
             "phase": AnalysisPhase.VALIDATE_REVIEW,
@@ -749,6 +790,28 @@ async def prepare_human_review_node(state: ReviewState, config: RunnableConfig) 
         items = prepare_review_items(state)
         merged = {item.review_id: item for item in items}
         pending = pending_review_items({**state, "human_review_items": {**(state.get("human_review_items") or {}), **merged}})
+        pending_finding_ids = {
+            finding_id
+            for item in pending
+            for finding_id in item.related_finding_ids
+        }
+        pending_findings: list[Finding] = []
+        for finding_id, record in (state.get("findings") or {}).items():
+            if finding_id not in pending_finding_ids:
+                continue
+            if record.current.human_resolution in {
+                HumanResolutionStatus.ACCEPTED,
+                HumanResolutionStatus.PROVIDED,
+                HumanResolutionStatus.UNRESOLVED,
+            }:
+                continue
+            pending_findings.append(
+                apply_interpretation_status(
+                    record.current.model_copy(
+                        update={"human_resolution": HumanResolutionStatus.PENDING}
+                    )
+                )
+            )
         run_status = (
             AnalysisRunStatus.AWAITING_HUMAN if pending else AnalysisRunStatus.IN_PROGRESS
         )
@@ -758,13 +821,16 @@ async def prepare_human_review_node(state: ReviewState, config: RunnableConfig) 
         }
         if instrument is not None and pending:
             extra.update(instrument.conclude_for_human_review())
-        return {
+        updates = {
             "human_review_items": merged,
             "phase": AnalysisPhase.PREPARE_HUMAN_REVIEW,
             "run_status": run_status,
             "execution_metrics": _metrics(state, config),
             "observability_context": _persist_obs(state, config, extra=extra),
         }
+        if pending_findings:
+            updates["findings"] = pending_findings
+        return updates
 
 
 async def human_review_interrupt_node(state: ReviewState, config: RunnableConfig) -> dict[str, Any]:

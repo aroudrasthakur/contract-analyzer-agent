@@ -164,6 +164,12 @@ function FindingCard({
           <span className={`status-${finding.status}`}>{humanizeToken(finding.status)}</span>
           <span className={`sev-${finding.severity}`}>{humanizeToken(finding.severity)} severity</span>
           {finding.verification_status ? <span>{humanizeToken(finding.verification_status)}</span> : null}
+          {finding.interpretation_status && finding.interpretation_status !== "NOT_REQUIRED" ? (
+            <span>{humanizeToken(finding.interpretation_status)} interpretation</span>
+          ) : null}
+          {finding.human_resolution && finding.human_resolution !== "NOT_REQUIRED" ? (
+            <span>{humanizeToken(finding.human_resolution)}</span>
+          ) : null}
         </p>
       </header>
       <p>{finding.observation}</p>

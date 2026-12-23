@@ -53,6 +53,16 @@ def test_validation_repair_text_is_stable() -> None:
     assert left == right
 
 
+def test_alternating_errors_do_not_exhaust_the_same_error_cap() -> None:
+    ctx: dict = {}
+    for index in range(8):
+        error = "error_a" if index % 2 == 0 else "error_b"
+        ctx, exhausted = register_repair_attempt(ctx, kind="validation", error_text=error)
+        assert exhausted is False
+        assert ctx["repair_attempts"] == 1
+    assert ctx["repair_exhausted"] is False
+
+
 def test_incomplete_repair_routes_to_report() -> None:
     assert route_after_review_agent(
         {

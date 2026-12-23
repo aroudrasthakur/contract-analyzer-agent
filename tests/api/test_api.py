@@ -191,7 +191,7 @@ async def test_human_review_resume_is_serialized(tmp_path: Path, decision_type: 
     model = FakeReviewModel(
         [
             assistant_json(payload),
-            assistant_json(complete_review_payload()),
+            assistant_json(payload),
         ]
     )
     app = create_app(settings=_settings(tmp_path), review_model=model)

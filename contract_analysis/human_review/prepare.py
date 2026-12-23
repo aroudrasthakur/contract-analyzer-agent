@@ -21,6 +21,7 @@ from contract_analysis.core.models import (
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.human_review.package import InterpretationOption, ReviewPackage
+from contract_analysis.validation.interpretation import needs_human_interpretation
 
 _MATERIAL_SEVERITIES = frozenset(
     {Severity.MEDIUM, Severity.HIGH, Severity.CRITICAL}
@@ -167,19 +168,16 @@ def _finding_needs_human(state: Mapping[str, Any], finding: Finding) -> bool:
         return False
     if finding.human_resolution == HumanResolutionStatus.PENDING:
         return True
+    if needs_human_interpretation(finding) and finding.status == FindingStatus.AMBIGUOUS:
+        return not _is_minor_ambiguity(finding)
     if _supported_risk_without_ambiguity(state, finding):
         return False
-    if finding.status == FindingStatus.AMBIGUOUS:
-        return not _is_minor_ambiguity(finding)
     if finding.conflicting_evidence and finding.severity in _MATERIAL_SEVERITIES | {
         Severity.LOW
     }:
         if finding.severity == Severity.LOW and _is_minor_ambiguity(finding):
             return False
         return finding.severity != Severity.NONE
-    verdict = _verdict_for(state, finding)
-    if verdict == Verdict.AMBIGUOUS and finding.severity in _MATERIAL_SEVERITIES:
-        return True
     if finding.status == FindingStatus.MISSING and finding.missing_information:
         return True
     if (

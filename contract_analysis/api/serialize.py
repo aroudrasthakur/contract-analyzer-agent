@@ -90,7 +90,9 @@ _CONCERN_STATUSES = {"RISK_IDENTIFIED", "AMBIGUOUS", "MISSING", "UNVERIFIED"}
 
 
 def serialize_finding_record(record: FindingRecord) -> dict[str, Any]:
-    finding = record.current
+    from contract_analysis.validation.interpretation import apply_interpretation_status
+
+    finding = apply_interpretation_status(record.current)
     payload = finding.model_dump(mode="json")
     payload["revision"] = record.current_revision
     payload["category"] = finding_category(finding.rule_id)

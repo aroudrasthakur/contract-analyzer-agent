@@ -8,9 +8,11 @@ from contract_analysis.core.models import (
     ExtractionStatus,
     FindingStatus,
     HumanResolutionStatus,
+    InterpretationStatus,
     IssueType,
     OverallStatus,
 )
+from contract_analysis.validation.interpretation import derive_interpretation_status
 from contract_analysis.core.state import ReviewState
 from contract_analysis.validation.coverage import compute_coverage_metrics
 
@@ -95,6 +97,7 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
         rec.current.status in (FindingStatus.AMBIGUOUS, FindingStatus.UNVERIFIED)
         or rec.current.human_resolution
         in (HumanResolutionStatus.PENDING, HumanResolutionStatus.UNRESOLVED)
+        or derive_interpretation_status(rec.current) == InterpretationStatus.UNRESOLVED
         for rec in findings.values()
     )
     if pending_review or unresolved_decisions or unresolved_findings:

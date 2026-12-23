@@ -450,3 +450,59 @@ def validate_review_citations(state: ReviewState) -> list[ValidationIssue]:
 def validate_citations(state: ReviewState) -> list[ValidationIssue]:
     """Validate citations against original page text."""
     return validate_review_citations(state)
+
+
+def persist_exact_citation_matches(state: ReviewState) -> list[Finding]:
+    """Mark quotations that match original page text as citation_match=EXACT."""
+    document = state.get("document")
+    findings = [record.current for record in (state.get("findings") or {}).values()]
+    if document is None:
+        return findings
+    pages = _page_index_from_document(document)
+    updated: list[Finding] = []
+    for finding in findings:
+        changed = False
+
+        def _mark(rows: list[Evidence]) -> list[Evidence]:
+            nonlocal changed
+            marked: list[Evidence] = []
+            for evidence in rows:
+                page = pages.get(evidence.page_number)
+                if (
+                    page is not None
+                    and evidence.document_id == document.document_id
+                    and _offsets_match_page(page, evidence)
+                    and evidence.citation_match != CitationMatchStatus.EXACT
+                ):
+                    evidence = evidence.model_copy(
+                        update={"citation_match": CitationMatchStatus.EXACT}
+                    )
+                    changed = True
+                marked.append(evidence)
+            return marked
+
+        assessments = []
+        for assessment in finding.criterion_assessments:
+            assessments.append(
+                assessment.model_copy(
+                    update={"supporting_evidence": _mark(list(assessment.supporting_evidence))}
+                )
+            )
+        calculations = []
+        for record in finding.calculation_records:
+            calculations.append(
+                record.model_copy(
+                    update={"supporting_evidence": _mark(list(record.supporting_evidence))}
+                )
+            )
+        next_finding = finding.model_copy(
+            update={
+                "evidence": _mark(list(finding.evidence)),
+                "related_evidence": _mark(list(finding.related_evidence)),
+                "conflicting_evidence": _mark(list(finding.conflicting_evidence)),
+                "criterion_assessments": assessments,
+                "calculation_records": calculations,
+            }
+        )
+        updated.append(next_finding if changed else finding)
+    return updated

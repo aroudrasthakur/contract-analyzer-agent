@@ -137,6 +137,15 @@ def strict_finding(item: dict[str, Any]) -> dict[str, Any]:
         "verification_status": item.get("verification_status"),
         "human_review_question": item.get("human_review_question"),
     }
+    if (
+        finding["status"] == "AMBIGUOUS"
+        and len(finding["alternative_interpretations"]) >= 2
+        and not finding["human_review_question"]
+        and not finding["missing_information"]
+    ):
+        finding["human_review_question"] = (
+            f"Which interpretation of '{finding['title']}' is authorized?"
+        )
     return finding
 
 
@@ -238,7 +247,53 @@ def complete_review_payload(**overrides: Any) -> dict[str, Any]:
             for row in payload.get("verification_results") or []
             if row.get("finding_id") in finding_ids
         ]
+    if "findings" in overrides and "rule_outcomes" not in overrides:
+        payload["rule_outcomes"] = _align_outcomes_with_findings(
+            payload.get("rule_outcomes") or [],
+            payload.get("findings") or [],
+        )
     return ensure_strict_review_payload(payload)
+
+
+_OUTCOME_RANK = {
+    "NOT_APPLICABLE": 0,
+    "CLEAR": 1,
+    "UNVERIFIED": 2,
+    "MISSING": 3,
+    "RISK_IDENTIFIED": 4,
+    "AMBIGUOUS": 5,
+}
+
+
+def _align_outcomes_with_findings(
+    outcomes: list[dict[str, Any]],
+    findings: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep helper outcomes consistent with the findings a test supplies."""
+    by_rule = {str(row.get("rule_id")): dict(row) for row in outcomes}
+    for finding in findings:
+        status = str(finding.get("status") or "CLEAR")
+        finding_id = str(finding.get("finding_id") or "")
+        rule_ids = list(
+            dict.fromkeys(
+                [finding.get("rule_id"), *(finding.get("rule_ids") or [])]
+            )
+        )
+        for rule_id in rule_ids:
+            if not rule_id or rule_id not in by_rule:
+                continue
+            row = by_rule[str(rule_id)]
+            if row.get("classification") == "NOT_APPLICABLE":
+                continue
+            ids = list(row.get("finding_ids") or [])
+            if finding_id and finding_id not in ids:
+                ids.append(finding_id)
+            row["finding_ids"] = ids
+            if _OUTCOME_RANK.get(status, 0) > _OUTCOME_RANK.get(
+                str(row.get("classification") or "CLEAR"), 0
+            ):
+                row["classification"] = status
+    return [by_rule[str(row.get("rule_id"))] for row in outcomes]
 
 
 def assistant_json(payload: dict[str, Any]) -> ReviewTurn:

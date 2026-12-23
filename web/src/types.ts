@@ -56,6 +56,7 @@ export interface Finding {
   consequences?: string;
   verification_status?: Verdict | null;
   human_resolution?: string;
+  interpretation_status?: "NOT_REQUIRED" | "UNRESOLVED" | "RESOLVED" | string;
   confidence?: string;
   category?: string;
   revision?: number;

@@ -17,6 +17,7 @@ from contract_analysis.agents.review_schemas import (
     StructuredReview,
     VerificationResultReview,
 )
+from contract_analysis.core.ids import stable_id
 from contract_analysis.core.models import (
     CalculationRecord,
     CitationMatchStatus,
@@ -30,6 +31,7 @@ from contract_analysis.core.models import (
     RuleOutcome,
     VerificationResult,
 )
+from contract_analysis.validation.interpretation import apply_interpretation_status
 from contract_analysis.ingestion.lookup import (
     citation_is_absence_commentary,
     recover_citation_matches,
@@ -201,6 +203,16 @@ def finding_from_review_draft(draft: FindingReview, document: Document) -> Findi
     ]
     calculations = [
         CalculationRecord(
+            calculation_id=stable_id(
+                "calc",
+                draft.finding_id.strip(),
+                str(index),
+                record.operation,
+                json.dumps(
+                    {item.name: item.value for item in record.input_values},
+                    sort_keys=True,
+                ),
+            ),
             operation=record.operation,
             input_values={item.name: item.value for item in record.input_values},
             result=record.result,
@@ -208,36 +220,38 @@ def finding_from_review_draft(draft: FindingReview, document: Document) -> Findi
             currency=record.currency,
             supporting_evidence=_ground_list(document, record.supporting_evidence),
         )
-        for record in draft.calculation_records
+        for index, record in enumerate(draft.calculation_records)
     ]
     missing = list(draft.missing_information)
     question = (draft.human_review_question or "").strip()
     if question and question not in missing:
         missing.append(question)
-    return Finding(
-        finding_id=draft.finding_id.strip(),
-        task_id="review",
-        agent_role=None,
-        rule_id=draft.rule_id,
-        rule_ids=rule_ids,
-        title=draft.title,
-        observation=draft.observation,
-        status=draft.status,
-        severity=draft.severity,
-        confidence=draft.confidence,
-        reasoning=draft.reasoning,
-        evidence=evidence,
-        related_evidence=related,
-        conflicting_evidence=conflicting,
-        missing_information=missing,
-        alternative_interpretations=list(draft.alternative_interpretations),
-        recommended_action=draft.recommended_action,
-        affected_parties=list(draft.affected_parties),
-        company_policy_ids=list(draft.company_policy_ids),
-        criterion_assessments=assessments,
-        calculation_records=calculations,
-        consequences=draft.consequences,
-        verification_status=draft.verification_status,
+    return apply_interpretation_status(
+        Finding(
+            finding_id=draft.finding_id.strip(),
+            task_id="review",
+            agent_role=None,
+            rule_id=draft.rule_id,
+            rule_ids=rule_ids,
+            title=draft.title,
+            observation=draft.observation,
+            status=draft.status,
+            severity=draft.severity,
+            confidence=draft.confidence,
+            reasoning=draft.reasoning,
+            evidence=evidence,
+            related_evidence=related,
+            conflicting_evidence=conflicting,
+            missing_information=missing,
+            alternative_interpretations=list(draft.alternative_interpretations),
+            recommended_action=draft.recommended_action,
+            affected_parties=list(draft.affected_parties),
+            company_policy_ids=list(draft.company_policy_ids),
+            criterion_assessments=assessments,
+            calculation_records=calculations,
+            consequences=draft.consequences,
+            verification_status=draft.verification_status,
+        )
     )
 
 

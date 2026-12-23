@@ -14,9 +14,11 @@ from contract_analysis.core.models import (
     HumanDecision,
     HumanResolutionStatus,
     HumanReviewItem,
+    InterpretationStatus,
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.human_review.package import package_from_review_item
+from contract_analysis.validation.interpretation import apply_interpretation_status
 
 
 class HumanDecisionValidationError(ValueError):
@@ -162,7 +164,21 @@ def _revise_finding(
     resolution: HumanResolutionStatus,
 ) -> FindingRecord:
     current = record.current
-    updated = current.model_copy(update={"human_resolution": resolution})
+    interpretation = (
+        InterpretationStatus.RESOLVED
+        if resolution in {HumanResolutionStatus.ACCEPTED, HumanResolutionStatus.PROVIDED}
+        else InterpretationStatus.UNRESOLVED
+        if resolution == HumanResolutionStatus.UNRESOLVED
+        else current.interpretation_status
+    )
+    updated = apply_interpretation_status(
+        current.model_copy(
+            update={
+                "human_resolution": resolution,
+                "interpretation_status": interpretation,
+            }
+        )
+    )
     history = list(record.history)
     history.append(
         FindingRevision(

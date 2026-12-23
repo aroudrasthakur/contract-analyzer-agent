@@ -19,9 +19,12 @@ const view: ReportViewData = {
         rule_id: "FIN-01",
         title: "Conflicting invoice due dates",
         observation: "Two due dates are stated.",
-        status: "RISK_IDENTIFIED",
+        status: "AMBIGUOUS",
         severity: "HIGH",
         reasoning: "Sections 3.3 and 9.1 conflict.",
+        verification_status: "SUPPORTED",
+        interpretation_status: "UNRESOLVED",
+        human_resolution: "PENDING",
         evidence: [{ page_number: 1, exact_quote: "within 30 calendar days of receipt." }],
       },
     ],
@@ -63,6 +66,9 @@ describe("report presentation", () => {
     expect(markup).toContain("High severity");
     expect(markup).toContain("sev-box-HIGH");
     expect(markup).toContain("within 30 calendar days of receipt.");
+    expect(markup).toContain("Ambiguous");
+    expect(markup).toContain("Supported");
+    expect(markup).toContain("Unresolved interpretation");
     expect(markup).toContain("Software as a service agreement");
     expect(markup).not.toContain("SOFTWARE_AS_A_SERVICE_AGREEMENT");
     expect(markup).toContain("confidence: High");

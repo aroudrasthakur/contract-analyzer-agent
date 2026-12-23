@@ -4,6 +4,11 @@ from contract_analysis.validation.citations import (
     validate_citations,
     validate_review_citations,
 )
+from contract_analysis.validation.consistency import validate_review_consistency
+from contract_analysis.validation.interpretation import (
+    apply_interpretation_status,
+    derive_interpretation_status,
+)
 from contract_analysis.validation.coverage import (
     compute_coverage_metrics,
     validate_rule_coverage,
@@ -31,7 +36,10 @@ __all__ = [
     "evaluate_company_policy",
     "evaluate_structured_requirement",
     "semantic_policy_outcome_from_findings",
+    "apply_interpretation_status",
+    "derive_interpretation_status",
     "validate_citations",
     "validate_review_citations",
+    "validate_review_consistency",
     "validate_rule_coverage",
 ]

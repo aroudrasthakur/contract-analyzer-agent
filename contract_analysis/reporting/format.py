@@ -217,6 +217,9 @@ def _section(title: str, findings) -> str:
     for f in findings:
         parts.append(
             f"  [{f.severity.value}] {f.finding_id} ({f.rule_id}): {f.title} — {f.status.value}"
+            f" / verification={f.verification_status.value if f.verification_status else 'none'}"
+            f" / interpretation={f.interpretation_status.value}"
+            f" / human={f.human_resolution.value}"
         )
     return "\n".join(parts)
 
@@ -228,6 +231,9 @@ def _section_body(findings) -> str:
     for f in findings:
         parts.append(
             f"  [{f.severity.value}] {f.finding_id} ({f.rule_id}): {f.title} — {f.status.value}"
+            f" / verification={f.verification_status.value if f.verification_status else 'none'}"
+            f" / interpretation={f.interpretation_status.value}"
+            f" / human={f.human_resolution.value}"
         )
     return "\n".join(parts)
 

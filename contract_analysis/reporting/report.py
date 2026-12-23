@@ -24,6 +24,7 @@ from contract_analysis.reporting.summary import (
 )
 from contract_analysis.reporting.view import ReportView
 from contract_analysis.validation.coverage import compute_coverage_metrics
+from contract_analysis.validation.interpretation import apply_interpretation_status
 from contract_analysis.validation.policy import evaluate_company_policies
 
 
@@ -62,8 +63,13 @@ def build_report(state: ReviewState) -> ContractReport:
 
     classification = resolve_classification(state)
     metrics = compute_coverage_metrics(state)
-    all_findings = [rec.current for rec in (state.get("findings") or {}).values()]
+    all_findings = [
+        apply_interpretation_status(rec.current)
+        for rec in (state.get("findings") or {}).values()
+    ]
     verified, unresolved = partition_verified_findings(state)
+    verified = [apply_interpretation_status(item) for item in verified]
+    unresolved = [apply_interpretation_status(item) for item in unresolved]
     execution_metrics = state.get("execution_metrics") or ExecutionMetrics()
 
     report = ContractReport(

@@ -8,6 +8,7 @@ from contract_analysis.core.models import (
     DecisionType,
     FindingStatus,
     HumanResolutionStatus,
+    InterpretationStatus,
     Severity,
 )
 from contract_analysis.human_review import (
@@ -142,6 +143,8 @@ def test_accepted_interpretation_preserves_evidence() -> None:
     )
     updated = result["findings"][finding_a.finding_id].current
     assert updated.human_resolution == HumanResolutionStatus.ACCEPTED
+    assert updated.status == FindingStatus.AMBIGUOUS
+    assert updated.interpretation_status == InterpretationStatus.RESOLVED
     assert [ev.exact_quote for ev in updated.evidence] == original_quotes
     assert result["decision"].selected_interpretation == item.alternative_interpretations[0]
 

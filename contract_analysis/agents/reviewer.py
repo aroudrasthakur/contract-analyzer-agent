@@ -29,6 +29,7 @@ from contract_analysis.core.models import (
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.tools.review import review_tool_schemas
+from contract_analysis.validation.interpretation import needs_human_interpretation
 
 _TRANSPORT_FAILURES = {
     "refusal": "provider refused to produce a structured review",
@@ -115,7 +116,7 @@ def _merged_coverage_gaps(state: ReviewState, materialized: dict[str, Any]) -> l
 def _investigation_ids(findings: list) -> list[str]:
     ids: list[str] = []
     for finding in findings:
-        if finding.status == FindingStatus.AMBIGUOUS or finding.verification_status == Verdict.AMBIGUOUS:
+        if needs_human_interpretation(finding) and finding.status == FindingStatus.AMBIGUOUS:
             continue
         if finding.status == FindingStatus.UNVERIFIED:
             ids.append(finding.finding_id)
@@ -128,8 +129,7 @@ def _human_ids(findings: list) -> list[str]:
     return [
         finding.finding_id
         for finding in findings
-        if finding.status == FindingStatus.AMBIGUOUS
-        or finding.verification_status == Verdict.AMBIGUOUS
+        if needs_human_interpretation(finding) and finding.status == FindingStatus.AMBIGUOUS
     ]
 
 

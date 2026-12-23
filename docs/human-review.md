@@ -10,11 +10,11 @@ All paths below are relative to `contract_analysis/` unless noted.
 
 The system accepts three decision types. There is no separate reject type. Choosing a listed reading, supplying a different reading, or leaving the question open covers the available responses.
 
-| Decision type | UI label | Meaning | `Finding.human_resolution` |
-|---------------|----------|---------|----------------------------|
-| `ACCEPT_INTERPRETATION` | Accept an interpretation | The reviewer adopts one of the listed alternative interpretations and explains why. | `ACCEPTED` |
-| `PROVIDE_INTERPRETATION` | Provide an interpretation | The listed options are set aside. The reviewer writes a different interpretation and explains why. | `PROVIDED` |
-| `LEAVE_UNRESOLVED` | Leave unresolved | The reviewer declines to choose a reading. The ambiguity stays in the report. | `UNRESOLVED` |
+| Decision type | UI label | Meaning | `Finding.human_resolution` | `Finding.interpretation_status` |
+|---------------|----------|---------|----------------------------|--------------------------------|
+| `ACCEPT_INTERPRETATION` | Accept an interpretation | The reviewer adopts one of the listed alternative interpretations and explains why. | `ACCEPTED` | `RESOLVED` |
+| `PROVIDE_INTERPRETATION` | Provide an interpretation | The listed options are set aside. The reviewer writes a different interpretation and explains why. | `PROVIDED` | `RESOLVED` |
+| `LEAVE_UNRESOLVED` | Leave unresolved | The reviewer declines to choose a reading. The ambiguity stays in the report. | `UNRESOLVED` | `UNRESOLVED` |
 
 `ACCEPT_INTERPRETATION` requires `selected_interpretation` to match one of the review item's `alternative_interpretations` exactly. `PROVIDE_INTERPRETATION` requires a non-blank `selected_interpretation` written by the reviewer. `LEAVE_UNRESOLVED` must not set `selected_interpretation`.
 
@@ -86,7 +86,7 @@ These are excerpts from the full required `StructuredReview` object. An initial 
 `agents/reviewer.py` derives `needs_human_judgment` from several of these signals together:
 
 - `draft.needs_human_judgment`
-- any finding with `status: AMBIGUOUS` or `verification_status: AMBIGUOUS`
+- any finding whose interpretation is still unresolved and whose classification is `AMBIGUOUS`
 - any non-blank `human_review_questions`
 - `review_status: needs_human`
 
@@ -115,7 +115,9 @@ Human review is required when any of the following is true:
 - the review-agent context still has `needs_human_judgment`
 - a validation issue has `requires_human_review` or a human issue type (`AMBIGUITY`, `UNSUPPORTED_INPUT`, `EXTRACTION_FAILURE`)
 
-`human_review/prepare.py` then decides which findings actually become review items. A finding is skipped when `human_resolution` is already `ACCEPTED`, `PROVIDED`, or `UNRESOLVED`. A material ambiguous finding, conflicting evidence at material severity, an ambiguous verification verdict at medium severity or higher, a missing provision with missing information, or a high or critical unverified finding can still open a review item. Low-severity ambiguities without conflicting evidence and without two interpretations plus consequences are treated as minor and stay out of human review.
+`human_review/prepare.py` then decides which findings actually become review items. A finding is skipped when `human_resolution` is already `ACCEPTED`, `PROVIDED`, or `UNRESOLVED`. Human escalation uses `interpretation_status` and `human_resolution`. A material `AMBIGUOUS` finding with unresolved interpretation, conflicting evidence at material severity, a missing provision with missing information, or a high or critical unverified finding can still open a review item. A `SUPPORTED` verification verdict does not keep an unresolved ambiguity out of human review. Low-severity ambiguities without conflicting evidence and without two interpretations plus consequences are treated as minor and stay out of human review.
+
+When `prepare_human_review` creates items, related findings receive `human_resolution: PENDING`.
 
 Unreadable or partial PDF pages can also produce an extraction review item, because absence of a provision cannot be treated as established on those pages.
 
@@ -149,10 +151,10 @@ Example: accept the 90-day notice period and explain that Section 9.2 controls.
 1. `record_human_decisions` receives the resume payload.
 2. `validate_human_decision` checks the review identifier, requires the selected text to be one of the listed alternatives, and requires a justification.
 3. The `HumanDecision` is stored in `human_decisions`, keyed by `review_id`.
-4. Each related finding is revised. `human_resolution` becomes `ACCEPTED`. The previous finding is appended to revision history.
+4. Each related finding is revised. `human_resolution` becomes `ACCEPTED` and `interpretation_status` becomes `RESOLVED`. Classification stays `AMBIGUOUS`. The previous finding is appended to revision history.
 5. Because the decision type is `ACCEPT_INTERPRETATION`, the graph routes to `review_agent` for reassessment.
 
-Python records the human judgment. It does not rewrite the original quotations or automatically change the finding's `AMBIGUOUS` status. The later model turn can update the analytical findings after reading the decision.
+Python records the human judgment. It does not rewrite the original quotations or automatically change the finding's `AMBIGUOUS` status. `RESOLVED` means the interpretation was resolved for this review. It does not amend the contract. The later model turn can update the analytical findings after reading the decision. A closed acceptance does not open a second approval cycle.
 
 ### Provide an alternative interpretation
 
@@ -160,7 +162,7 @@ Example: the reviewer writes that the 90-day clause applies only after the first
 
 1. Validation requires a non-blank `selected_interpretation` and a justification. The text does not have to match a listed option.
 2. The decision is stored the same way as an acceptance.
-3. Related findings are revised with `human_resolution: PROVIDED`.
+3. Related findings are revised with `human_resolution: PROVIDED` and `interpretation_status: RESOLVED`. Classification stays `AMBIGUOUS`.
 4. The graph routes to `review_agent` for reassessment.
 
 This is the path for a reading that is not among the options the review package listed.
@@ -171,7 +173,7 @@ Example: the reviewer cannot determine which notice period governs and leaves th
 
 1. Validation clears `selected_interpretation`. A missing justification is filled with the default unresolved text.
 2. The decision is stored.
-3. Related findings are revised with `human_resolution: UNRESOLVED`.
+3. Related findings are revised with `human_resolution: UNRESOLVED` and `interpretation_status: UNRESOLVED`. Classification stays `AMBIGUOUS`.
 4. If this submission contains no acceptance and no provided interpretation, the model is not called for this decision alone.
 5. If other questions are still unanswered, the graph returns to `prepare_human_review`. If every pending question is now decided, the graph goes to `generate_report`.
 
@@ -222,13 +224,7 @@ An acceptance or a provided interpretation takes priority over remaining questio
 
 ## 7. What exactly gets updated
 
-Inside `human_review/decisions.py`, Python records the decision and changes the finding's `human_resolution` field:
-
-```python
-updated = current.model_copy(
-    update={"human_resolution": resolution}
-)
-```
+Inside `human_review/decisions.py`, Python records the decision and changes the finding's `human_resolution` and `interpretation_status` fields. Classification and original evidence stay in place.
 
 `_revise_finding` also appends the previous finding to `FindingRecord.history` and increments `current_revision`.
 
@@ -261,7 +257,7 @@ The model then reassesses the affected findings and any dependent rules. `valida
 
 ## 9. What the report keeps
 
-The deterministic report includes the recorded `human_decisions`. Unresolved findings stay visible. A completed run that still has a `LEAVE_UNRESOLVED` decision, or a finding whose human resolution is `UNRESOLVED`, is reported as `COMPLETE_WITH_UNRESOLVED_ISSUES`.
+The deterministic report includes the recorded `human_decisions`. Resolved and unresolved ambiguities stay visible, including classification `AMBIGUOUS` together with verification `SUPPORTED` and interpretation `UNRESOLVED` or `RESOLVED`. A completed run that still has a `LEAVE_UNRESOLVED` decision, or a finding whose interpretation or human resolution is `UNRESOLVED`, is reported as `COMPLETE_WITH_UNRESOLVED_ISSUES`.
 
 The executive summary may later be rewritten for readability. That presentation step does not change the recorded decisions or the findings.
 

@@ -149,7 +149,8 @@ Inside `validate_review_node`:
 | Coverage | `validation/coverage.py` | `validate_rule_coverage` | Accumulated applicability, outcomes, findings, extraction gaps, company policy |
 | Rule identifiers | `graph/nodes.py` | `_rule_id_issues` | Unknown rule IDs and incomplete finding structure |
 | Arithmetic | `graph/nodes.py`, `tools/calculator.py` | `_calculation_issues` → `Calculator.compute` | Recorded calculation results |
-| Verification | `graph/nodes.py` | `_verification_issues` | Model verdicts and remaining ambiguity |
+| Verification | `graph/nodes.py` | `_verification_issues` | Model verdicts and remaining unresolved interpretation |
+| Consistency | `validation/consistency.py` | `validate_review_consistency` | Rule-finding alignment, ambiguity classification, human escalation, verification completeness, calculation association |
 | Route | `graph/nodes.py` | `_choose_validate_route` | Correction, human review, or report |
 | Downstream feedback | `agents/feedback.py` | `feedback_for_issues` | Builds `VALIDATION FEEDBACK` when the route is `review_agent` |
 
@@ -394,14 +395,31 @@ Python interprets these verdicts and routes the workflow:
 
 | Condition | Handling |
 |-----------|----------|
-| Finding or verdict is `AMBIGUOUS` | `AMBIGUITY` issue, `requires_human_review=true`; human review if no correctable issues remain |
-| `UNSUPPORTED` or `PARTIALLY_SUPPORTED` on a non-ambiguous finding | `UNSUPPORTED_CONCLUSION`; return to `review_agent` for investigation |
-| `UNVERIFIED` finding that is not ambiguous | Investigation identifiers; return to `review_agent` |
+| Unresolved interpretation on a material `AMBIGUOUS` finding | `AMBIGUITY` issue, `requires_human_review=true`; human review if no correctable issues remain |
+| `UNSUPPORTED` or `PARTIALLY_SUPPORTED` when interpretation is not awaiting a human decision | `UNSUPPORTED_CONCLUSION`; return to `review_agent` for investigation |
+| `UNVERIFIED` finding that is not awaiting human interpretation | Investigation identifiers; return to `review_agent` |
 | Verification references an unknown finding | `INCOMPLETE_ANALYSIS` |
+| Adverse finding has no current verification result, or the finding verdict disagrees | `INCOMPLETE_ANALYSIS` |
 
-An ambiguous finding is a valid analytical result. In the payment-deadline example, both quotations can match the source, coverage can be complete, and the remaining conflict still goes to human review. `_investigation_ids` skips `AMBIGUOUS` findings so the same conflict is not treated as an unfinished investigation loop.
+An ambiguous finding is a valid analytical result. In the payment-deadline example, both quotations can match the source, coverage can be complete, verification can be `SUPPORTED`, and the remaining unresolved interpretation still goes to human review. After a human accepts or provides a reading, classification stays `AMBIGUOUS` and `interpretation_status` becomes `RESOLVED`. That closed decision does not reopen approval.
 
-Citation matching and semantic verification are independent. `Evidence.citation_match` records whether the quote matches original page text. `Finding.verification_status` and `VerificationResult.verdict` record whether the quoted language supports the conclusion. The same review agent performs any further semantic investigation. There is no separate verification agent.
+Citation matching, semantic verification, interpretation status, and human-review status are independent. `Evidence.citation_match` records whether the quote matches original page text. After a successful match, `validate_review` persists `citation_match=EXACT`. `Finding.verification_status` and `VerificationResult.verdict` record whether the quoted language supports the conclusion. `Finding.interpretation_status` records whether competing readings still need a review decision. The same review agent performs any further semantic investigation. There is no separate verification agent.
+
+## 9a. Error type H: Consistency errors
+
+File: `validation/consistency.py` → `validate_review_consistency`
+
+These checks run in `validate_review_node` after the review has been merged into state.
+
+| Condition | Handling |
+|-----------|----------|
+| `CLEAR` rule outcome linked to a `RISK_IDENTIFIED`, `MISSING`, or `AMBIGUOUS` finding | `INCONSISTENT_RULE_OUTCOME`; correction required. Free-text notes do not excuse the mismatch. |
+| Two or more competing interpretations remain unresolved while classification is not `AMBIGUOUS` | `INCONSISTENT_FINDING_CLASSIFICATION`; request reclassification |
+| Material unresolved ambiguity missing competing interpretations or a clarification question | `INCOMPLETE_ANALYSIS`; correction required |
+| Material unresolved ambiguity with those details present | `AMBIGUITY`; route to human review |
+| Calculation record missing operation, operands, or result; result disagrees with replay or a recorded calculator tool execution; financial discrepancy without a calculation | `UNSUPPORTED_CONCLUSION` |
+
+Python names the inconsistency. The reviewer decides the contractual correction.
 
 ## 10. How errors are handled
 
@@ -433,7 +451,7 @@ Routing details:
 - `route_after_review_agent` sends `model_error` to `generate_report` with `FAILED`.
 - `_choose_validate_route` and `route_after_validate` return correctable validation issues (`INVALID_CITATION`, `MISSING_RULE_EVALUATION`, `INVALID_APPLICABILITY`, `INCOMPLETE_ANALYSIS`, `UNSUPPORTED_CONCLUSION`, and related types) to `review_agent` when they do not require human review.
 - Human issue types are `AMBIGUITY`, `UNSUPPORTED_INPUT`, and `EXTRACTION_FAILURE`.
-- `register_repair_attempt` fingerprints the error kind plus normalized error text through `fingerprint_repair`. The same error may be repaired twice. A third identical failure sets `run_status` to `INCOMPLETE` with `Review repair stopped after 2 retries of the same error.` A different error starts a new count.
+- `register_repair_attempt` fingerprints the error kind plus normalized error text through `fingerprint_repair`. The same error may be repaired twice. A third identical failure sets `run_status` to `INCOMPLETE` with `Review repair stopped after 2 retries of the same error.` A different error starts a new count. Alternating errors therefore do not exhaust the same-error cap; the LangGraph recursion limit remains the bound that stops an endless loop.
 - `GraphRecursionError` is also treated as incomplete execution, never as a completed review.
 
 `prepare_review_messages` calls `append_pending_context` to append repair feedback. If the latest user message is not already the exact current feedback, a new `VALIDATION FEEDBACK` message is added. The original contract text stays in the conversation prefix and is not repeated.

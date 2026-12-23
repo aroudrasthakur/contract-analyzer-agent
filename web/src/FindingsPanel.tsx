@@ -39,6 +39,7 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
       if (
         unresolvedOnly &&
         finding.status !== "AMBIGUOUS" &&
+        finding.interpretation_status !== "UNRESOLVED" &&
         finding.human_resolution !== "PENDING" &&
         finding.human_resolution !== "UNRESOLVED"
       ) {
@@ -117,6 +118,9 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
                     {section ? <span>Section {section}</span> : null}
                     {page ? <span className="tabular">p. {page}</span> : null}
                     <span>{finding.verification_status ? humanizeToken(finding.verification_status) : "Unverified"}</span>
+                    {finding.interpretation_status && finding.interpretation_status !== "NOT_REQUIRED" ? (
+                      <span>{humanizeToken(finding.interpretation_status)} interpretation</span>
+                    ) : null}
                   </span>
                 </button>
                 {open ? <FindingDetail finding={finding} onOpenPage={onOpenPage} /> : null}
@@ -171,7 +175,13 @@ function FindingDetail({
         </p>
       ) : null}
       <p>
+        <strong>Classification.</strong> {humanizeToken(finding.status)}
+      </p>
+      <p>
         <strong>Verification.</strong> {finding.verification_status || "Not recorded"}
+      </p>
+      <p>
+        <strong>Interpretation.</strong> {humanizeToken(finding.interpretation_status || "NOT_REQUIRED")}
       </p>
       {finding.human_resolution && finding.human_resolution !== "NOT_REQUIRED" ? (
         <p>

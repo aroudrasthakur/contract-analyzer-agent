@@ -29,6 +29,24 @@ describe("review presentation", () => {
     expect(markup).toContain("Page 3");
   });
 
+  it("shows classification, verification, and interpretation as independent fields", () => {
+    const finding: Finding = {
+      finding_id: "f2", rule_id: "FIN-02", title: "Conflicting payment deadlines",
+      status: "AMBIGUOUS", severity: "MEDIUM", observation: "Two deadlines are stated.",
+      reasoning: "Both quotations match the source.", category: "financial",
+      verification_status: "SUPPORTED", interpretation_status: "UNRESOLVED",
+      human_resolution: "PENDING",
+      evidence: [{ page_number: 1, exact_quote: "within 30 calendar days of receipt." }],
+    };
+    const markup = renderToStaticMarkup(
+      <FindingsPanel findings={[finding]} initialOpenId="f2" onOpenPage={vi.fn()} />,
+    );
+    expect(markup).toContain("Ambiguous");
+    expect(markup).toContain("Supported");
+    expect(markup).toContain("Unresolved interpretation");
+    expect(markup).toContain("PENDING");
+  });
+
   it("renders a readable review-required status, not just a color", () => {
     const markup = renderToStaticMarkup(<StatusLabel status="AWAITING_HUMAN" />);
     expect(markup).toContain("tone-attention");

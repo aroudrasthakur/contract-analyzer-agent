@@ -1,0 +1,11 @@
+{
+  "scenario_id": "accept_first_listed",
+  "description": "Accept the first listed interpretation when one exists; otherwise leave the item unresolved.",
+  "default_decision": {
+    "decision_type": "ACCEPT_INTERPRETATION",
+    "select": "first_listed",
+    "fallback_decision_type": "LEAVE_UNRESOLVED",
+    "justification": "Evaluation scenario accepted the first listed interpretation.",
+    "reviewer": "evaluation-harness"
+  }
+}

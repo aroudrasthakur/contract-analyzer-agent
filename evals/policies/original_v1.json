@@ -1,0 +1,50 @@
+{
+  "policy_id": "original",
+  "policy_version": "original-v1",
+  "display_name": "Original targeted benchmark",
+  "dataset": "contract_analysis_golden_set",
+  "dataset_version": "1.0",
+  "contract_count": 12,
+  "page_count": 33,
+  "rule_count": 31,
+  "expected_issue_count": 16,
+  "expected_ambiguity_count": 9,
+  "expected_risk_count": 4,
+  "expected_missing_count": 3,
+  "clean_control_contract_count": 4,
+  "exhaustive_issue_universe": false,
+  "compute_precision": false,
+  "compute_recall": true,
+  "compute_f1": false,
+  "primary_metric": "original_targeted_recall",
+  "matching": {
+    "unit": "underlying_contractual_issue",
+    "require_evidence_overlap": true,
+    "count_issue_once_across_rule_ids": true,
+    "ignore_finding_titles": true,
+    "ignore_generated_finding_ids": true
+  },
+  "additional_findings": {
+    "automatic_false_positive": false,
+    "automatic_true_positive": false,
+    "hold_for_adjudication": true
+  },
+  "true_negatives": {
+    "defined": false,
+    "reason": "The original key enumerates targeted issues and does not define a complete candidate-issue universe."
+  },
+  "documented_historical_baseline": {
+    "source": "evals/evals.md",
+    "not_a_new_measurement": true,
+    "original_targeted_recall": 0.875,
+    "original_targeted_recall_fraction": "14/16",
+    "rule_coverage": 1.0,
+    "arithmetic_defect_detection": 1.0,
+    "final_ambiguity_classification_recall": 0.222
+  },
+  "notes": [
+    "Original targeted recall is detection of the 16 predefined issues.",
+    "Do not compute original-key precision from unmatched additional findings.",
+    "Detailed expected findings and quotations belong in an externally supplied golden key. This file is scoring-policy metadata only."
+  ]
+}

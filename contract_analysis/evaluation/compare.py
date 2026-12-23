@@ -170,6 +170,7 @@ def evaluate_report(
         "Scores compare a structured report with caller-supplied expected findings.",
         "Human waiting time is excluded from active latency.",
         "These measurements compare a report with caller-supplied expected findings.",
+        "Issue-level original and expanded policy scoring lives in contract_analysis.evaluation.scoring.score_run.",
     ]
     return EvaluationResult(
         expected_finding_count=len(expected),

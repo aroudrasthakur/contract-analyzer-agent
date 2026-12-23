@@ -1,0 +1,9 @@
+{
+  "scenario_id": "leave_unresolved",
+  "description": "Leave every pending human-review item unresolved.",
+  "default_decision": {
+    "decision_type": "LEAVE_UNRESOLVED",
+    "justification": "Left unresolved for further clarification.",
+    "reviewer": "evaluation-harness"
+  }
+}

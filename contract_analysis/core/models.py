@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -140,6 +141,23 @@ class HumanResolutionStatus(StrEnum):
     ACCEPTED = "ACCEPTED"
     PROVIDED = "PROVIDED"
     UNRESOLVED = "UNRESOLVED"
+
+
+class InterpretationStatus(StrEnum):
+    """Whether a competing contractual interpretation remains unresolved.
+
+    Application-owned. Independent of finding classification, semantic
+    verification, and whether human review is required.
+    """
+
+    NOT_REQUIRED = "NOT_REQUIRED"
+    UNRESOLVED = "UNRESOLVED"
+    RESOLVED = "RESOLVED"
+
+
+# Empty primary rule_id means the finding is outside the 31-rule book.
+# This is not a rule identifier and must not be added to the rule registry.
+UNSCOPED_FINDING_RULE_ID = ""
 
 
 ARCHITECTURE_VERSION = "2"
@@ -360,6 +378,7 @@ class Finding(BaseModel):
     conflicting_evidence: list[Evidence] = Field(default_factory=list)
     verification_status: Verdict | None = None
     human_resolution: HumanResolutionStatus = HumanResolutionStatus.NOT_REQUIRED
+    interpretation_status: InterpretationStatus = InterpretationStatus.NOT_REQUIRED
 
     @model_validator(mode="after")
     def validate_status_severity_evidence(self) -> Finding:
@@ -686,4 +705,21 @@ AnalysisReport = ContractReport
 def finding_payload_equal(left: Finding, right: Finding) -> bool:
     """Return True when two findings represent the same revision payload."""
     return left.model_dump(mode="json") == right.model_dump(mode="json")
+
+
+def current_semantic_verification(
+    finding: Finding,
+    verification_results: Mapping[str, VerificationResult] | None = None,
+) -> Verdict | None:
+    """Return the canonical current semantic verification for one finding.
+
+    ``ReviewState.verification_results[finding_id].verdict`` is authoritative
+    when a result is stored for that finding. ``Finding.verification_status``
+    is a compatibility mirror and is used only when no verification result
+    exists. Citation matching and finding classification are independent.
+    """
+    result = (verification_results or {}).get(finding.finding_id)
+    if result is not None:
+        return result.verdict
+    return finding.verification_status
 

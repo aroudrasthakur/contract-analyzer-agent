@@ -8,7 +8,7 @@ from contract_analysis.agents.review_business import validate_review_business
 from contract_analysis.agents.review_parse import parse_review_draft
 from contract_analysis.core.models import Document, ExtractionStatus, Page
 from contract_analysis.core.state import initial_review_state
-from tests.integration.review_helpers import complete_review_payload
+from tests.integration.review_helpers import complete_review_payload, ensure_strict_review_payload
 
 
 def _state():
@@ -88,3 +88,36 @@ def test_correction_turn_allows_partial_rule_arrays() -> None:
     state["rule_applicability"] = {"GEN-01": object()}
     errors = validate_review_business(draft, state)
     assert not any("exactly once" in item for item in errors)
+
+
+def test_unscoped_finding_is_accepted() -> None:
+    payload = complete_review_payload()
+    payload["findings"].append(
+        {
+            "finding_id": "finding_open",
+            "rule_id": "",
+            "rule_ids": [],
+            "title": "Unscoped observation",
+            "observation": "A commercial term is present outside the loaded rulebook.",
+            "status": "UNVERIFIED",
+            "severity": "LOW",
+            "confidence": "LOW",
+            "reasoning": "The reviewer recorded the observation without a rule assignment.",
+            "evidence": [],
+        }
+    )
+    draft, error = parse_review_draft(json.dumps(ensure_strict_review_payload(payload)))
+    assert error is None
+    assert draft is not None
+    errors = validate_review_business(draft, _state())
+    assert errors == []
+
+
+def test_duplicate_verification_for_one_finding_is_rejected() -> None:
+    payload = complete_review_payload()
+    payload["verification_results"].append(dict(payload["verification_results"][0]))
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    errors = validate_review_business(draft, _state())
+    assert any("duplicate verification" in item for item in errors)

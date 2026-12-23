@@ -149,11 +149,17 @@ def _reference_checks(draft: StructuredReview, state: ReviewState) -> list[str]:
                 errors.append(
                     f"rule_outcomes[{index}].finding_ids: unknown finding identifier {finding_id}."
                 )
+    seen_verification: set[str] = set()
     for index, result in enumerate(draft.verification_results):
         if result.finding_id not in finding_ids:
             errors.append(
                 f"verification_results[{index}].finding_id: unknown finding identifier {result.finding_id}."
             )
+        if result.finding_id in seen_verification:
+            errors.append(
+                f"verification_results[{index}].finding_id: duplicate verification for {result.finding_id}."
+            )
+        seen_verification.add(result.finding_id)
     return errors
 
 

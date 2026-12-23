@@ -136,7 +136,12 @@ class FindingReview(BaseModel):
 
     finding_id: str = Field(min_length=1, description="Stable identifier for this finding.")
     issue_id: str | None = Field(description="Optional related issue identifier.")
-    rule_id: str = Field(description="Primary general review rule identifier.")
+    rule_id: str = Field(
+        description=(
+            "Primary general review rule identifier, or an empty string when "
+            "the finding is outside the 31-rule book."
+        ),
+    )
     rule_ids: list[str] = Field(description="All related general review rule identifiers.")
     title: str = Field(min_length=1, description="Short finding title.")
     observation: str = Field(min_length=1, description="What the contract states or omits.")
@@ -168,6 +173,8 @@ class FindingReview(BaseModel):
     @field_validator("rule_id")
     @classmethod
     def known_rule_id(cls, value: str) -> str:
+        if value == "":
+            return value
         if value not in registry.ALL_GENERAL_RULE_IDS:
             raise ValueError(f"unknown rule_id: {value}")
         return value

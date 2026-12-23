@@ -29,6 +29,7 @@ from contract_analysis.core.models import (
     RuleAssignment,
     RuleOutcome,
     VerificationResult,
+    current_semantic_verification,
 )
 from contract_analysis.ingestion.lookup import (
     citation_is_absence_commentary,
@@ -186,7 +187,12 @@ def finding_from_review_draft(draft: FindingReview, document: Document) -> Findi
     evidence = _ground_list(document, draft.evidence)
     related = _ground_list(document, draft.related_evidence)
     conflicting = _ground_list(document, draft.conflicting_evidence)
-    rule_ids = list(dict.fromkeys([draft.rule_id, *draft.rule_ids]))
+    primary_rule_id = draft.rule_id.strip()
+    rule_ids = list(
+        dict.fromkeys(
+            [*([primary_rule_id] if primary_rule_id else []), *draft.rule_ids]
+        )
+    )
     assessments = [
         CriterionAssessment(
             rule_id=item.rule_id,
@@ -218,7 +224,7 @@ def finding_from_review_draft(draft: FindingReview, document: Document) -> Findi
         finding_id=draft.finding_id.strip(),
         task_id="review",
         agent_role=None,
-        rule_id=draft.rule_id,
+        rule_id=primary_rule_id,
         rule_ids=rule_ids,
         title=draft.title,
         observation=draft.observation,
@@ -242,7 +248,8 @@ def finding_from_review_draft(draft: FindingReview, document: Document) -> Findi
 
 
 def _issue_key(finding: Finding) -> str:
-    rules = ",".join(sorted(set(finding.rule_ids or [finding.rule_id])))
+    related = [rule_id for rule_id in (finding.rule_ids or [finding.rule_id]) if rule_id]
+    rules = ",".join(sorted(set(related)))
     title = re.sub(r"\s+", " ", finding.title.strip().lower())
     return f"{rules}|{title}"
 
@@ -261,7 +268,15 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
             order.append(finding.finding_id)
             continue
         current = by_id[existing_id]
-        merged_rules = list(dict.fromkeys([*current.rule_ids, *finding.rule_ids, finding.rule_id]))
+        merged_rules = list(
+            dict.fromkeys(
+                [
+                    rule_id
+                    for rule_id in [*current.rule_ids, *finding.rule_ids, finding.rule_id]
+                    if rule_id
+                ]
+            )
+        )
         evidence = list(current.evidence)
         seen_quotes = {(e.page_number, e.start_offset, e.end_offset, e.exact_quote) for e in evidence}
         for item in finding.evidence:
@@ -322,7 +337,8 @@ def applicability_from_drafts(
 def outcomes_from_drafts(drafts: list, findings: list[Finding]) -> list[RuleOutcome]:
     by_rule: dict[str, list[str]] = {}
     for finding in findings:
-        for rule_id in finding.rule_ids or [finding.rule_id]:
+        related = [rule_id for rule_id in (finding.rule_ids or [finding.rule_id]) if rule_id]
+        for rule_id in related:
             by_rule.setdefault(rule_id, []).append(finding.finding_id)
     results: list[RuleOutcome] = []
     seen: set[str] = set()
@@ -391,6 +407,7 @@ def materialize_review(
     applicability = applicability_from_drafts(draft.rule_applicability, document)
     outcomes = outcomes_from_drafts(draft.rule_outcomes, findings)
     verification = verification_from_drafts(draft.verification_results, document)
+    findings = _mirror_canonical_verification(findings, verification)
     classification = classification_from_draft(draft.classification, document)
     return {
         "findings": findings,
@@ -400,3 +417,19 @@ def materialize_review(
         "verification_results": verification,
         "coverage_gaps": coverage_gaps(applicability=applicability, outcomes=outcomes),
     }
+
+
+def _mirror_canonical_verification(
+    findings: list[Finding],
+    verification: list[VerificationResult],
+) -> list[Finding]:
+    """Copy the canonical verification verdict onto the finding compatibility field."""
+    by_id = {item.finding_id: item for item in verification}
+    mirrored: list[Finding] = []
+    for finding in findings:
+        verdict = current_semantic_verification(finding, by_id)
+        if verdict != finding.verification_status:
+            mirrored.append(finding.model_copy(update={"verification_status": verdict}))
+        else:
+            mirrored.append(finding)
+    return mirrored

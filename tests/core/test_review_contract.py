@@ -12,6 +12,7 @@ from contract_analysis.core.models import (
     ExtractionWarning,
     FindingStatus,
     HumanResolutionStatus,
+    InterpretationStatus,
     RuleOutcome,
     ToolCall,
     ToolResult,
@@ -37,6 +38,7 @@ def test_finding_keeps_rule_id_and_confidence_independent() -> None:
     assert finding.confidence == Confidence.LOW
     assert finding.verification_status is None
     assert finding.human_resolution == HumanResolutionStatus.NOT_REQUIRED
+    assert finding.interpretation_status == InterpretationStatus.NOT_REQUIRED
 
 
 def test_finding_merge_replaces_same_id() -> None:

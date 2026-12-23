@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import json
 
-from contract_analysis.agents.review_parse import parse_review_draft
+from contract_analysis.agents.review_parse import materialize_review, parse_review_draft
 from contract_analysis.agents.review_schema import (
     openai_review_response_format,
     structured_review_json_schema,
 )
-from contract_analysis.core.models import FindingStatus, Severity, Verdict
+from contract_analysis.core.models import (
+    Document,
+    ExtractionStatus,
+    FindingStatus,
+    Page,
+    Severity,
+    Verdict,
+)
 from contract_analysis.rules import registry
 from tests.integration.review_helpers import complete_review_payload
 
@@ -147,3 +154,116 @@ def test_openai_schema_uses_dynamic_rule_ids(monkeypatch) -> None:
     assert response_format["json_schema"]["strict"] is True
     assert response_format["json_schema"]["name"] == "contract_review"
     assert response_format["json_schema"]["schema"]["additionalProperties"] is False
+
+
+def test_schema_keeps_all_general_rule_ids_and_allows_unscoped_findings() -> None:
+    schema = structured_review_json_schema()
+    finding = schema["$defs"]["FindingReview"]["properties"]
+    assignment = schema["$defs"]["RuleAssignmentReview"]["properties"]["rule_id"]
+    outcome = schema["$defs"]["RuleOutcomeReview"]["properties"]["rule_id"]
+    criterion = schema["$defs"]["CriterionAssessmentDraft"]["properties"]["rule_id"]
+    finding_rule_ids = set(finding["rule_id"]["enum"])
+    related_rule_ids = set(finding["rule_ids"]["items"]["enum"])
+    assert registry.ALL_GENERAL_RULE_IDS <= finding_rule_ids
+    assert "" in finding_rule_ids
+    assert related_rule_ids == set(registry.ALL_GENERAL_RULE_IDS)
+    assert set(assignment["enum"]) == set(registry.ALL_GENERAL_RULE_IDS)
+    assert set(outcome["enum"]) == set(registry.ALL_GENERAL_RULE_IDS)
+    assert set(criterion["enum"]) == set(registry.ALL_GENERAL_RULE_IDS)
+    assert "" not in assignment["enum"]
+    assert len(registry.ALL_GENERAL_RULE_IDS) == 31
+    required = set(schema["$defs"]["FindingReview"]["required"])
+    assert required == set(finding)
+
+
+def test_unscoped_finding_parses_and_materializes_without_a_rule_id() -> None:
+    payload = complete_review_payload()
+    payload["findings"].append(
+        {
+            "finding_id": "finding_open",
+            "issue_id": None,
+            "rule_id": "",
+            "rule_ids": [],
+            "title": "Unscoped observation",
+            "observation": "A commercial term is present outside the loaded rulebook.",
+            "status": "UNVERIFIED",
+            "severity": "LOW",
+            "confidence": "LOW",
+            "reasoning": "The reviewer recorded the observation without a rule assignment.",
+            "evidence": [],
+            "related_evidence": [],
+            "conflicting_evidence": [],
+            "missing_information": [],
+            "alternative_interpretations": [],
+            "recommended_action": "",
+            "affected_parties": [],
+            "company_policy_ids": [],
+            "criterion_assessments": [],
+            "calculation_records": [],
+            "consequences": "",
+            "verification_status": None,
+            "human_review_question": None,
+        }
+    )
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    document = Document(
+        document_id="ab" * 32,
+        filename="inline.pdf",
+        page_count=1,
+        pages=[
+            Page(
+                page_number=1,
+                text="Services Agreement",
+                extraction_status=ExtractionStatus.COMPLETE,
+            )
+        ],
+    )
+    materialized = materialize_review(draft, document)
+    open_finding = next(item for item in materialized["findings"] if item.finding_id == "finding_open")
+    assert open_finding.rule_id == ""
+    assert open_finding.rule_ids == []
+
+
+def test_unknown_finding_rule_id_is_still_rejected() -> None:
+    payload = complete_review_payload()
+    payload["findings"][0]["rule_id"] = "OPEN-01"
+    payload["findings"][0]["rule_ids"] = ["OPEN-01"]
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert draft is None
+    assert error is not None
+    assert "unknown rule_id" in error
+
+
+def test_materialize_mirrors_canonical_verification_onto_the_finding() -> None:
+    payload = complete_review_payload()
+    payload["findings"][0]["status"] = "AMBIGUOUS"
+    payload["findings"][0]["severity"] = "MEDIUM"
+    payload["findings"][0]["verification_status"] = "AMBIGUOUS"
+    payload["verification_results"][0]["verdict"] = "SUPPORTED"
+    payload["verification_results"][0]["explanation"] = (
+        "The quoted language supports that competing readings remain open."
+    )
+    draft, error = parse_review_draft(json.dumps(payload))
+    assert error is None
+    assert draft is not None
+    document = Document(
+        document_id="ab" * 32,
+        filename="inline.pdf",
+        page_count=1,
+        pages=[
+            Page(
+                page_number=1,
+                text='Northbridge Analytics LLC ("Provider") and Helio Retail Inc. ("Customer")',
+                extraction_status=ExtractionStatus.COMPLETE,
+            )
+        ],
+    )
+    materialized = materialize_review(draft, document)
+    finding = materialized["findings"][0]
+    result = materialized["verification_results"][0]
+    assert finding.status == FindingStatus.AMBIGUOUS
+    assert result.verdict == Verdict.SUPPORTED
+    assert finding.verification_status == Verdict.SUPPORTED
+

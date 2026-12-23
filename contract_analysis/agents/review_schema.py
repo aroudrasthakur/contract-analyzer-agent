@@ -8,6 +8,7 @@ from copy import deepcopy
 from typing import Any
 
 from contract_analysis.agents.review_schemas import StructuredReview
+from contract_analysis.core.models import UNSCOPED_FINDING_RULE_ID
 from contract_analysis.rules import registry
 from contract_analysis.tools.review import REVIEW_CALCULATOR_OPERATIONS
 
@@ -21,6 +22,7 @@ def structured_review_json_schema() -> dict[str, Any]:
     raw = StructuredReview.model_json_schema()
     schema = _strictify(deepcopy(raw))
     _inject_rule_id_enums(schema, sorted(registry.ALL_GENERAL_RULE_IDS))
+    _allow_unscoped_finding_rule_id(schema)
     _inject_operation_enum(schema, sorted(REVIEW_CALCULATOR_OPERATIONS))
     schema.pop("title", None)
     return schema
@@ -114,6 +116,23 @@ def _inject_rule_id_enums(node: Any, rule_ids: list[str]) -> None:
     for key in ("anyOf", "oneOf", "allOf", "items", "prefixItems"):
         if key in node:
             _inject_rule_id_enums(node[key], rule_ids)
+
+
+def _allow_unscoped_finding_rule_id(schema: dict[str, Any]) -> None:
+    """Permit an empty finding rule_id without adding a registry rule identifier."""
+    defs = schema.get("$defs") or schema.get("definitions") or {}
+    finding = defs.get("FindingReview")
+    if not isinstance(finding, dict):
+        return
+    properties = finding.get("properties")
+    if not isinstance(properties, dict):
+        return
+    rule_id = properties.get("rule_id")
+    if not isinstance(rule_id, dict):
+        return
+    enum_values = rule_id.get("enum")
+    if isinstance(enum_values, list) and UNSCOPED_FINDING_RULE_ID not in enum_values:
+        rule_id["enum"] = [UNSCOPED_FINDING_RULE_ID, *enum_values]
 
 
 def _inject_operation_enum(node: Any, operations: list[str]) -> None:

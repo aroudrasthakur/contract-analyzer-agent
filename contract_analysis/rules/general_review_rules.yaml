@@ -1,4 +1,4 @@
-rulebook_version: "2.2"
+rulebook_version: "2.3"
 categories:
   - general contract identification
   - financial
@@ -22,42 +22,44 @@ tool_and_context_dependencies:
 general_finding_requirements:
   instructions:
     - "Every outcome must name its rule. Review all 31 rules; every applicable rule needs a supported outcome or an explicit unresolved status."
-    - "Decision order per rule: (1) determine applicability from the actual transaction, not from headings; (2) read all relevant provisions and referenced material; (3) check evidence availability and extraction quality; (4) distinguish absence, competing meanings and definite exposure; (5) classify, assign severity and confidence, cite evidence, decide whether human input is needed."
-    - "Mandatory rules are GEN-01, GEN-02, GEN-03 and CMP-01 to CMP-05; they are never NOT_APPLICABLE. All other rules may be NOT_APPLICABLE only with a positive scope reason. Missing language, a short contract or an absent heading is not a scope reason."
+    - "Decision order per applicable rule: (1) identify the contractual subject; (2) locate relevant provisions; (3) determine affected parties; (4) determine operative rights and obligations; (5) examine conditions and triggers, definitions, exceptions, amendments and precedence; (6) compare related provisions; (7) determine whether an issue is supported; (8) classify; (9) assess materiality and severity; (10) attach sufficient evidence."
+    - "Mandatory rules are GEN-01, GEN-02, GEN-03 and CMP-01 to CMP-05; they are never NOT_APPLICABLE. All other rules may be NOT_APPLICABLE only with a positive scope reason. Missing language, a short contract or an absent heading is not a scope reason. Do not exclude a rule solely because its subject is not mentioned."
     - "Information is necessary only when an operative obligation, dependency, explicit commitment or context makes it material. An omitted optional protection is not a defect."
-    - "Before declaring ambiguity or contradiction, compare parties, subject matter, trigger, period, conditions, definitions, amendments, exceptions, hierarchy and precedence. Values or conditions that can coexist are not a conflict."
+    - "Before declaring ambiguity or contradiction, compare subject, party, scope, triggering event, timing, obligation, exceptions, effect and precedence. Values or conditions that can coexist are not a conflict. Different numbers alone do not establish conflicting obligations."
     - "One underlying issue gets one finding. Link other relevant rules through existing fields. Distinct issues may have different statuses under one rule."
-    - "Do not use CLEAR for an incomplete review. Do not use UNVERIFIED merely because a clear term is unfavorable."
-    - "Keep confidence separate from severity. Assess impact on the named affected parties and do not assume which party the user represents."
-    - "Human review: escalate a material unresolved ambiguity only with at least two text-supported readings, their consequences and a specific question. For materially missing or unavailable information, request the exact information needed. A definite unfavorable clause or policy failure alone is not a request for interpretation."
-    - "Open-ended review: report material evidence-supported concerns the checklist does not name, attached to the most relevant existing rule (CMP rules where appropriate). Never invent a rule ID or claim coverage not performed."
+    - "Do not use CLEAR for an incomplete review. Do not use UNVERIFIED merely because a clear term is unfavorable. CLEAR does not establish that the entire contract is safe."
+    - "Keep confidence, severity, classification, semantic verification and human-review status independent. Assess impact on the named affected parties and do not assume which party the user represents."
+    - "Semantic verification asks whether the cited evidence supports the claimed finding. Evidence that an ambiguity, contradiction, absence or calculated difference exists can be SUPPORTED while the intended interpretation remains unresolved. Do not copy finding classification into the verification verdict."
+    - "Human review: escalate a material unresolved ambiguity only with at least two text-supported readings, their consequences and a specific question. For materially missing or unavailable information, request the exact information needed. A definite unfavorable clause or policy failure alone is not a request for interpretation. A clear commercial risk may still require human acceptance without being AMBIGUOUS."
+    - "Open-ended review: the rulebook is minimum required coverage. Report material evidence-supported concerns outside the 31 rules with rule_id as an empty string. rule_ids may contain only known general rule identifiers, or may be empty. Never invent a rule ID. Apply the same evidence and verification requirements. Deduplicate by underlying contractual issue."
     - "The rulebook sets no universal statutory requirements, jurisdiction-specific legal conclusions or default risk thresholds. Distinguish contractual exposure from enforceability."
     - "When one part of a rule is resolved and another is not, report them as separate issues rather than one blended status."
-  materiality_definition: "A fact, provision or gap is material when resolving it differently would change who must do or pay what, when, how much, or whether a party can exit, enforce or rely on a right, such that a reasonable reviewer would act on it. No monetary threshold is implied. Cosmetic, drafting-style or purely administrative differences are not material."
+    - "Give concise evidence-grounded explanations. Do not produce extensive chain-of-thought transcripts."
+  materiality_definition: "A fact, provision or gap is material when resolving it differently would change who must do or pay what, when, how much, or whether a party can exit, enforce or rely on a right, such that a reasonable reviewer would act on it. Require a supported exposure mechanism before identifying a commercial risk. Assess nature and magnitude of potential consequences, affected parties, duration of exposure, relevant limitations, and effect on contractual rights or performance. No monetary threshold is implied. Cosmetic, drafting-style or purely administrative differences are not material. Do not invent probabilities, statutory requirements or financial thresholds."
   default_rule_semantics:
-    applicability: "Unless a rule says otherwise, it is applicable whenever the transaction contemplates the subject matter, and may be excluded only on positive scope evidence."
+    applicability: "Unless a rule says otherwise, it is applicable whenever the transaction contemplates the subject matter, and may be excluded only on positive scope evidence. Absence of a heading or of expected language is not a scope reason."
     evidence: "Every finding cites exact original text with page number and section identifier, including decisive qualifications, exceptions and competing provisions. Rule-level evidence_requirements list only what is additional."
-    escalation: "Rule-level human_escalation_criteria apply only to material uncertainty. Present the competing readings or the exact information needed, and the consequence of each."
-    unverified: "UNVERIFIED is available under every rule when source text, extraction, external material or calculation inputs are insufficient, even where a rule does not list it."
+    escalation: "Rule-level human_escalation_criteria apply only to material uncertainty. Present the competing readings or the exact information needed, and the consequence of each. Human review is not itself a classification."
+    unverified: "UNVERIFIED is available under every rule when source text, extraction, external material or calculation inputs are insufficient, even where a rule does not list it. General document-authentication limits are not document-specific adverse findings without specific justification."
   classifications:
-    CLEAR: "Applicable rule adequately reviewed with available evidence; no material issue found. Optional terms may be absent. Not for reviews with an essential part unresolved."
-    RISK_IDENTIFIED: "Evidence supports a definite substantive exposure, adverse allocation, inconsistency or objectively incorrect computation with a concrete consequence. Meaning is sufficiently clear; no competing reading required. Not merely for unusual wording or optional protection that is absent."
-    MISSING: "A specific material provision, value or referenced item needed to understand or perform the agreement is confirmed absent from a readable copy. Explain why it is expected, what was inspected and what is missing. An inaccessible provision is UNVERIFIED. A referenced attachment absent from the supplied package may itself be MISSING."
-    AMBIGUOUS: "At least two reasonable readings supported by the wording remain after context and precedence and lead to materially different consequences. State both readings and the unresolved question. Unfavorable but clear discretion, a simple omission or insufficient evidence is not ambiguity."
-    NOT_APPLICABLE: "Optional rule outside the agreement demonstrable scope; state the positive scope basis. Never inferred from absent language; never used for mandatory rules."
-    UNVERIFIED: "A conclusion cannot be supported because material source text, extraction, external information or calculation inputs are unavailable or insufficient. State what could not be confirmed and what would resolve it. Never present an inference as confirmed."
+    CLEAR: "The applicable rule has been evaluated against relevant contractual language and no supported adverse issue was identified. Optional terms may be absent. CLEAR does not establish that the entire contract is safe. Not for reviews with an essential part unresolved."
+    RISK_IDENTIFIED: "Available contractual language establishes an identifiable commercial, financial, operational or legal exposure. Require original contractual evidence, affected parties, a clear exposure mechanism, practical consequences and justified severity. Do not flag ordinary terms merely because alternative terms might be more favorable. Meaning is sufficiently clear; a competing reading is not required."
+    MISSING: "Relevant information is absent from the supplied adequately readable document. Distinguish an incomplete supplied copy from an assertion that information is absent from the entire contractual relationship. Explain why the item is expected, what was inspected and what is missing. Do not fabricate quotations demonstrating absence. An inaccessible provision is UNVERIFIED."
+    AMBIGUOUS: "Two or more plausible readings of contractual language are supported by the evidence, selecting between them materially changes the contractual consequences, and remaining context does not adequately resolve which reading controls. Check definitions, conditions, exceptions, amendments and precedence. Do not use AMBIGUOUS solely because a human decision is required, information is missing, multiple theoretical explanations are possible, the user's intended commercial outcome is unknown, or a confirmed numerical discrepancy requires clarification."
+    NOT_APPLICABLE: "The rule's subject genuinely falls outside the contract's scope. Require positive contract-specific justification. Never inferred from absent language or an unmentioned subject. Never used for mandatory rules."
+    UNVERIFIED: "Available evidence is insufficient to establish the asserted conclusion adequately. State what could not be confirmed and what would resolve it. Never present an inference as confirmed. Do not convert general authentication limits into document-specific adverse findings without specific justification."
   confidence_independent_of_severity: true
   confidence_scale:
     HIGH: "Decisive text read directly on COMPLETE pages; no competing reading; any calculation fully supported by cited inputs."
     MEDIUM: "Conclusion supported by the text but relies on some inference, cross-reference interpretation, or nearby PARTIAL extraction."
     LOW: "Conclusion rests on limited or degraded evidence or substantial inference; human confirmation is advisable."
-  severity_guidance: "Assess consequence, not wording or confidence. NONE: no concern. LOW: limited administrative or readily correctable impact. MEDIUM: material but bounded operational, financial or rights impact. HIGH: substantial exposure or loss of a material right or obligation. CRITICAL: evidence supports an exceptionally severe consequence for a core obligation, continuity or major exposure. No invented monetary threshold. Do not assign severity merely because a clause is absent or a reading is uncertain; for unresolved issues explain plausible impact and confidence separately. CLEAR uses NONE. MISSING and NOT_APPLICABLE use NONE or LOW only. RISK_IDENTIFIED uses LOW, MEDIUM, HIGH or CRITICAL."
+  severity_guidance: "Assess consequence, not wording, confidence, classification or human-review status. NONE: no adverse issue requiring severity. LOW: limited administrative or operational consequences. MEDIUM: meaningful commercial, financial or operational consequences. HIGH: significant exposure, impaired rights, serious asymmetry or material disruption to contractual performance. CRITICAL: exceptional, evidence-supported consequences threatening fundamental contractual viability or creating extreme exposure. No invented monetary threshold. Do not assign severity merely because a clause is absent or a reading is uncertain; for unresolved issues explain plausible impact and confidence separately. CLEAR uses NONE. MISSING and NOT_APPLICABLE use NONE or LOW only. RISK_IDENTIFIED uses LOW, MEDIUM, HIGH or CRITICAL and requires at least one quotation."
   citation_requirements:
     - "Copy exact original text with page number and section identifier when available, including decisive qualifications, exceptions and competing provisions. Never fabricate quotations."
     - "MISSING: cite surrounding provisions or the reference to the missing item where available; otherwise give no quotation, and explain what was inspected (pages, search terms used) and why the absence matters. Never quote an invented absence statement."
     - "UNVERIFIED: name the unavailable pages, referenced documents or missing data and limit conclusions accordingly."
     - "AMBIGUOUS: cite the wording supporting each reading and explain why related language does not resolve it."
-  financial_arithmetic: "Use the calculate tool (Decimal arithmetic) for every computation; never compute mentally. Compare only like currency, units, quantities, periods and charge categories; separate recurring from one-time costs, taxes, discounts and prorating. Record cited inputs, operation, calculated amount, stated amount and difference. If competing readings change the inputs, analyze each separately. Do not invent inputs; if required inputs are absent, classify the calculation UNVERIFIED and flag the missing term separately when supported."
+  financial_arithmetic: "Use the calculate tool (Decimal arithmetic) for every material computation; never compute mentally. Compare only like currency, units, quantities, periods and charge categories; separate recurring from one-time costs, taxes, discounts and prorating. Record cited inputs, operation, calculated amount, stated amount and difference. If competing readings change the inputs, analyze each separately. Do not invent inputs; if required inputs are absent, classify the calculation UNVERIFIED and flag the missing term separately when supported. A confirmed arithmetic discrepancy is RISK_IDENTIFIED even if the parties' intended amount is unknown; that discrepancy is not itself AMBIGUOUS."
   legal_invalidity_prohibition: "Do not infer legal invalidity solely from unfavorable, missing or asymmetric provisions."
 
 company_policy_evaluation:
@@ -90,21 +92,23 @@ rules:
     category: general contract identification
     mandatory: true
     requires_evidence: true
-    purpose: "Identify every contracting party, defined role and related entity so obligations, payment, ownership and liability attach to an identifiable legal person."
+    purpose: "Identify every contracting party by legal name and defined role so obligations, payment, ownership and liability attach to an identifiable legal person."
     extraction_requirements:
       - "Full legal names, entity types, defined roles (supplier, customer, licensee, contractor), business addresses."
       - "Representatives and signatories when identified; affiliates, subsidiaries and third parties referenced."
     review_criteria:
-      - "Names and role assignments are used consistently."
-      - "Every obligation can be tied to an identifiable party; aliases map to the correct entities."
-      - "Signature blocks name the same parties as the introduction."
+      - "Match legal party names across the introduction, definitions, operative clauses and signature blocks."
+      - "Confirm that defined roles map to those legal names and that aliases identify the same entities."
+      - "Every obligation can be tied to an identifiable party."
     applicability_criteria:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids: [GEN-02, GEN-03, FIN-01, OBL-01, CMP-01, CMP-05]
     finding_conditions:
+      - "CLEAR: Legal names and defined roles are identifiable and used consistently enough to attach material obligations."
       - "RISK_IDENTIFIED: A definite mismatch of contracting entities or responsibility creates material exposure."
-      - "MISSING: An identity needed to identify a bound party or obligation owner is absent."
-      - "AMBIGUOUS: Two plausible party identities or role assignments materially change who is bound."
+      - "MISSING: An identity needed to identify a bound party or obligation owner is absent from the readable supplied copy."
+      - "AMBIGUOUS: Two plausible party identities or role assignments are text-supported and materially change who is bound."
+      - "False positive: A trade name, short form or defined role is not a defect when it clearly maps to a legal name. Do not require extra corporate formalities the contract does not use."
     evidence_requirements:
       - "Cite party-naming, alias, role-definition and signature-block language; include conflicting name evidence."
     human_escalation_criteria:
@@ -125,9 +129,11 @@ rules:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids: [GEN-01, OBL-02, CMP-01, CMP-04, CMP-05]
     finding_conditions:
+      - "CLEAR: Operative scope is identifiable and consistent with the stated purpose and supplied attachments."
       - "RISK_IDENTIFIED: A clear scope exclusion, inconsistent requirement or unsupported allocation creates concrete exposure."
       - "MISSING: A necessary scope specification or expressly referenced scope document is absent from the supplied copy."
       - "AMBIGUOUS: Competing supported scope descriptions materially change covered work or rights."
+      - "False positive: A concise purpose clause is not incomplete merely because later operative terms supply the detail."
     evidence_requirements:
       - "Cite purpose, scope, exclusion and attachment language; include conflicting scope language across sources."
     human_escalation_criteria:
@@ -138,21 +144,24 @@ rules:
     category: general contract identification
     mandatory: true
     requires_evidence: true
-    purpose: "Record what the supplied copy shows about execution, signatures and effectiveness conditions, without treating extracted text as proof of legal execution or signatory authority."
+    purpose: "Record what the supplied copy shows about execution, signatures, legal party names in signature blocks, and effectiveness conditions, without treating extracted text as proof of legal execution or signatory authority."
     extraction_requirements:
-      - "Signature blocks, signatory names, titles, signing dates, signing capacity."
+      - "Signature blocks, signatory names, titles, signing dates, signing capacity, and the legal names of the entities being bound."
       - "Witness or notarization information when the contract requires it; stated conditions for effectiveness."
     review_criteria:
-      - "Compare signatories and entities against GEN-01."
+      - "Compare signatories and entities against GEN-01 legal names and defined roles."
+      - "Identify specific execution defects shown by readable text, such as a signature block naming a different entity, a required effectiveness condition left unstated, or a required execution field demonstrably blank."
       - "A visible signature field is not a verified signature. Do not assert legal execution from extracted text, assume an unsigned copy is unenforceable, or assume signatory authority."
     applicability_criteria:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids: [GEN-01, LIF-01, CMP-01]
     finding_conditions:
+      - "CLEAR: Readable execution text identifies the bound entities and any stated effectiveness conditions without a supported defect. Absence of a visible signature image is not itself a defect."
       - "RISK_IDENTIFIED: Readable execution information shows a definite entity or execution-condition mismatch with practical consequences."
       - "MISSING: A required execution field is demonstrably blank in readable source, or a required execution item is confirmed absent."
       - "AMBIGUOUS: Competing execution entities or effectiveness conditions materially change who is bound or when."
       - "UNVERIFIED: A signature, signing date or authority cannot be established from extracted text; do not infer an unsigned or unenforceable copy."
+      - "False positive: Do not treat ordinary extracted-text limits, missing wet-ink appearance, or unknown signatory authority as a document-specific adverse finding without specific contractual justification."
     evidence_requirements:
       - "Cite signature-block, date, capacity and effectiveness language. If a required item is absent, cite the clause requiring it and state the extraction status of the signature page."
     human_escalation_criteria:
@@ -166,19 +175,22 @@ rules:
     purpose: "Identify who pays whom, in what currency, what amounts, and what triggers, delays, reduces or eliminates payment."
     extraction_requirements:
       - "Payer, payee, currency, amounts, recurring and one-time obligations, fixed, variable and usage-based charges, deposits, payment methods."
-      - "Conditions that trigger, delay, reduce or eliminate payment."
+      - "Conditions that trigger, delay, reduce or eliminate payment, including acceptance, dispute and set-off conditions."
     review_criteria:
-      - "Payer and payee identity, pricing definitions, currency consistency, links to milestones or acceptance."
-      - "Keep one-time and recurring charges distinct unless the contract combines them."
+      - "Identify payer and payee, pricing definitions, currency consistency, and links to milestones or acceptance."
+      - "Keep recurring charges, one-time charges and contingent charges distinct unless the contract combines them."
+      - "Read payment conditions and exceptions before treating a stated amount as immediately and unconditionally owed."
     applicability_criteria:
       - "Applicable to fees, consideration, reimbursement, monetary remedies or other payment duties; exclude only if scope demonstrably creates no monetary obligation."
     related_rule_ids: [GEN-01, FIN-02, FIN-03, FIN-04, OBL-02, LIF-04]
     finding_conditions:
-      - "RISK_IDENTIFIED: A clear charge allocation or incompatible payment obligation creates exposure."
+      - "CLEAR: Payer, payee, amount or pricing basis, currency and payment trigger are identifiable, and payment conditions do not create a supported exposure."
+      - "RISK_IDENTIFIED: A clear charge allocation, incompatible payment obligation or unsupported payment condition creates exposure."
       - "MISSING: A necessary payer, payee, amount, currency, trigger or calculation basis is confirmed absent."
       - "AMBIGUOUS: Two text-supported readings materially change party, amount, currency or trigger."
+      - "False positive: A stated price is not a risk merely because a different commercial bargain might be more favorable. A one-time fee is not a recurring charge unless the text makes it recurring."
     evidence_requirements:
-      - "Cite payment, currency, payer, payee and trigger language; include conflicting amount or currency evidence."
+      - "Cite payment, currency, payer, payee, trigger, condition and exception language; include conflicting amount or currency evidence."
     human_escalation_criteria:
       - "Escalate when payer, payee, amount, currency or trigger cannot be determined and this materially affects what is owed."
 
@@ -193,16 +205,19 @@ rules:
       - "Disputed-invoice procedures, payment commencement conditions, business-day or calendar-day conventions."
     review_criteria:
       - "Compare schedules across the agreement, statements of work and schedules; check alignment with commencement, deliverables, acceptance and termination."
-      - "Distinguish invoice timing from due dates."
+      - "Distinguish invoice timing from due dates, and distinguish recurring billing from one-time milestone payments."
+      - "Check whether a payment condition or exception delays or excuses a stated due date."
     applicability_criteria:
       - "Applicable when payment duties, invoices or milestones exist or are contemplated."
     related_rule_ids: [FIN-01, FIN-04, LIF-01, LIF-03, OBL-02]
     finding_conditions:
+      - "CLEAR: Invoice timing and due dates are identifiable and compatible with the stated commencement, acceptance and termination mechanics."
       - "RISK_IDENTIFIED: An objectively incompatible deadline or clear payment mechanism imposes concrete exposure."
       - "MISSING: A payment deadline or milestone dependency needed to determine the due date is absent."
       - "AMBIGUOUS: Competing supported deadlines, triggers or dispute procedures materially change when money is owed."
+      - "False positive: Different dates for invoicing and payment are not a conflict. A net period is not defective merely because a shorter period might be preferred."
     evidence_requirements:
-      - "Cite invoice, due-date, installment, grace-period and dispute-procedure language; include conflicts between main agreement and attachments."
+      - "Cite invoice, due-date, installment, grace-period, condition and dispute-procedure language; include conflicts between main agreement and attachments."
     human_escalation_criteria:
       - "Escalate when competing deadlines or milestone dependencies would materially change when payment is due."
 
@@ -217,15 +232,18 @@ rules:
       - "Price adjustments, cancellation charges, early termination fees, other contingent financial obligations."
       - "For each: responsible party, trigger, amount or formula, currency, frequency, exceptions, approval requirements, stated maximum."
     review_criteria:
-      - "Check for unclear allocation, duplicate charges, undefined formulas, uncapped variable expenses, conflicting adjustment provisions, unexpected contingent obligations."
+      - "Check for unclear allocation, duplicate charges, undefined formulas, uncapped variable expenses, conflicting adjustment provisions and unexpected contingent obligations."
+      - "Separate recurring additional costs from one-time charges. Read exceptions, approvals and caps before treating a contingent cost as unbounded."
       - "Apply no interest-rate or fee threshold unless a company policy supplies one."
     applicability_criteria:
       - "Applicable where a monetary obligation could include expenses, fees, adjustments, penalties or ancillary costs; exclude only if scope expressly excludes them or has no monetary exposure."
     related_rule_ids: [FIN-01, FIN-04, LIF-03, OBL-04]
     finding_conditions:
+      - "CLEAR: Additional costs that the contract contemplates have an identifiable allocation, trigger and amount or formula, or the contract clearly excludes them."
       - "RISK_IDENTIFIED: A supported duplicate charge, uncapped variable exposure or adverse allocation has a specific practical consequence."
       - "MISSING: A contemplated charge lacks a necessary allocation, formula or trigger."
       - "AMBIGUOUS: Competing supported allocations, formulas or adjustment mechanisms materially change amounts owed."
+      - "False positive: The mere existence of a late fee, tax allocation or reimbursable expense is not a defect. Do not invent a fee cap or interest threshold."
     evidence_requirements:
       - "Cite each additional cost with responsible party, trigger, amount or formula, and any cap or exception. Cite a policy threshold separately from the general finding."
     human_escalation_criteria:
@@ -239,24 +257,26 @@ rules:
     purpose: "Reconcile material quantities, rates, durations, amounts and stated totals with the calculate tool, without inventing missing inputs."
     extraction_requirements:
       - "Every quantity, rate, duration, amount and stated total needed, with currency, period, cost category and condition."
-      - "Termination-fee formulas, discounts, increases, subtotals and grand totals."
+      - "Termination-fee formulas, discounts, increases, subtotals and grand totals. Keep recurring totals separate from one-time charges."
     review_criteria:
-      - "Compute with calculate (add, subtract, multiply, divide, percentage, percentage_change, recurring_total). Typical checks: fee x duration, unit price x quantity, installment sums, percentage discounts and increases with a known base, recurring versus one-time totals, stated termination-fee formulas, subtotals and grand totals."
+      - "Compute with calculate (add, subtract, multiply, divide, percentage, percentage_change, recurring_total). Typical checks: rate times duration, unit price times quantity, installment sums, percentage discounts and increases with a known base, recurring versus one-time totals, stated termination-fee formulas, subtotals and grand totals."
       - "Compare only matching currency, period, cost category and condition. Do not combine one-time and recurring fees unless the contract does. Separate guaranteed from contingent amounts. Do not assume unknown variables."
-      - "Example that must be followed: monthly fee $12,000, 24 months, stated recurring total $300,000. Expected $12,000 x 24 = $288,000; discrepancy $12,000. A separately described $18,000 implementation fee stays out of this comparison."
+      - "When a recurring amount, duration and stated recurring total are all present, calculate the expected recurring total and compare it with the stated total. Keep any separately described one-time fee out of that comparison unless the contract includes it."
       - "Report inputs, formula, expected result, stated result and difference. If a formula input is unavailable, mark the calculation unresolved."
     applicability_criteria:
       - "Applicable whenever figures or formulas govern monetary terms; exclude only for demonstrably nonmonetary scope."
     related_rule_ids: [FIN-01, FIN-02, FIN-03, CMP-02]
     finding_conditions:
-      - "RISK_IDENTIFIED: Calculation shows an actual mismatch after comparing equivalent quantities, currencies and periods."
+      - "CLEAR: Stated totals, rates, quantities and durations reconcile, or no material arithmetic relationship is asserted."
+      - "RISK_IDENTIFIED: Calculation shows an actual mismatch after comparing equivalent quantities, currencies and periods. The mismatch remains RISK_IDENTIFIED even if the intended amount is unknown."
       - "MISSING: A material quantity, unit price, frequency or necessary formula input is absent; the calculation itself is UNVERIFIED."
-      - "AMBIGUOUS: Two supported readings of a formula or its inputs produce materially different results."
+      - "AMBIGUOUS: Two supported readings of a formula or its inputs produce materially different results. A confirmed numerical discrepancy is not AMBIGUOUS merely because clarification is useful."
       - "UNVERIFIED: Required inputs or calculation operations are unavailable; report the unresolved calculation, not a confirmed mismatch."
+      - "False positive: Do not treat different figures as a discrepancy when they govern different periods, categories or conditions. Do not add a one-time charge into a recurring total unless the contract does."
     evidence_requirements:
       - "Cite each input and stated total. Record inputs, formula, expected result, stated result and difference with the finding."
     human_escalation_criteria:
-      - "Escalate when a material discrepancy remains after calculation, or when missing formula inputs materially affect the amount owed."
+      - "Escalate when a material discrepancy remains after calculation, or when missing formula inputs materially affect the amount owed. Escalation does not change a confirmed mismatch into AMBIGUOUS."
 
   - rule_id: LIF-01
     name: Effective date and duration
@@ -273,9 +293,11 @@ rules:
       - "Applicable if rights, obligations or conditions depend on effectiveness, commencement or duration."
     related_rule_ids: [GEN-03, LIF-02, LIF-03, FIN-02, CMP-02]
     finding_conditions:
+      - "CLEAR: Effectiveness, commencement and duration are identifiable, and stated dates serve compatible purposes."
       - "RISK_IDENTIFIED: Incompatible operative dates or duration create a definite consequential conflict."
       - "MISSING: A necessary effective date, commencement condition or duration is absent."
       - "AMBIGUOUS: Competing supported commencement or end-date readings materially alter the term."
+      - "False positive: An execution date that differs from an effective or commencement date is not a conflict."
     evidence_requirements:
       - "Cite execution, effective, commencement, duration, expiration and extension language; include conflicting date evidence."
     human_escalation_criteria:
@@ -296,9 +318,11 @@ rules:
       - "Applicable where duration or continuation matters, including a fixed term with no renewal."
     related_rule_ids: [LIF-01, LIF-03, FIN-01, FIN-03]
     finding_conditions:
+      - "CLEAR: Continuation or expiry is identifiable. A fixed term with no renewal can be CLEAR."
       - "RISK_IDENTIFIED: A clear renewal provision creates concrete exposure, or renewal requirements are objectively incompatible."
       - "MISSING: A contemplated renewal mechanism lacks a necessary length, price or notice term."
       - "AMBIGUOUS: Competing renewal mechanisms, deadlines or pricing readings materially change continuation."
+      - "False positive: Absence of automatic renewal is not a defect."
     evidence_requirements:
       - "Cite renewal, non-renewal notice, term and pricing language. If none exists, cite the duration or expiration language supporting that observation."
     human_escalation_criteria:
@@ -320,9 +344,11 @@ rules:
       - "Applicable whenever termination, cancellation, exit or ending performance can affect a right or duty."
     related_rule_ids: [LIF-01, LIF-02, LIF-04, OBL-04, OBL-05, FIN-03, CMP-02]
     finding_conditions:
+      - "CLEAR: Material exit rights are identifiable, and different notice or cure periods attach to different events or are reconciled by exception or precedence."
       - "RISK_IDENTIFIED: A clear adverse allocation, incompatible same-trigger requirements or definite fee exposure has a material consequence."
       - "MISSING: A contemplated termination event or material exit right lacks a necessary notice, cure, fee or consequence."
       - "AMBIGUOUS: After checking hierarchy, multiple readings materially change termination rights, notice, cure, fees or consequences."
+      - "False positive: Asymmetric termination rights or a convenience right held by only one party are not defects merely because they are one-sided."
     evidence_requirements:
       - "Cite every competing material termination provision with exceptions, cross-references and precedence language."
     human_escalation_criteria:
@@ -355,9 +381,11 @@ rules:
         OBL-03,
       ]
     finding_conditions:
+      - "CLEAR: Continuing duties that matter to this contract are identifiable, or operative clauses already state their post-termination effect."
       - "RISK_IDENTIFIED: A clear or conflicting survival instruction produces identifiable material exposure."
       - "MISSING: A post-termination duty needed to understand continuing rights lacks a material duration or other essential term. Absent generic survival language is not automatically an issue."
       - "AMBIGUOUS: Competing supported readings materially change whether or how long a substantive obligation survives."
+      - "False positive: Absence of a generic survival clause is not a defect when the operative provisions already address continuation."
     evidence_requirements:
       - "Cite the survival list and the individual clauses that continue or end; include conflicts between them."
     human_escalation_criteria:
@@ -378,9 +406,11 @@ rules:
       - "Applicable to any contract imposing duties or responsibilities."
     related_rule_ids: [GEN-01, OBL-02, OBL-03, OBL-04, CMP-03]
     finding_conditions:
+      - "CLEAR: Material duties have an identifiable owner, action and, where needed, trigger or timing."
       - "RISK_IDENTIFIED: A definite incompatible responsibility, deadline or adverse allocation has a practical consequence."
       - "MISSING: A material obligation lacks a necessary owner, trigger, deadline or dependency."
       - "AMBIGUOUS: Competing assignments or deadlines materially change who must perform, when or under what conditions."
+      - "False positive: A discretionary right or a commercially ordinary allocation of work is not a defect merely because another allocation is possible."
     evidence_requirements:
       - "Cite obligation language with party, action, trigger and deadline; include conflicting assignments of the same duty."
     human_escalation_criteria:
@@ -393,20 +423,24 @@ rules:
     requires_evidence: true
     purpose: "Identify what must be delivered or performed, how acceptance and service levels work, and whether these fit scope and payment."
     extraction_requirements:
-      - "Deliverables, specifications, delivery milestones, acceptance procedures and deadlines, rejection procedures."
+      - "Deliverables, specifications, delivery milestones, performance deadlines, acceptance procedures and deadlines, rejection procedures."
       - "Service levels, performance targets, measurement methods, remediation obligations, service credits."
+      - "Operational definitions used to judge completion, acceptance or service-level compliance."
     review_criteria:
       - "Compare deliverables with payment conditions, scope, acceptance and breach provisions."
-      - "Identify subjective performance language that gives insufficient guidance for judging compliance."
+      - "Identify the triggering event for delivery, acceptance and rejection, the applicable deadline, and the acceptance criteria."
+      - "Follow operational definitions that determine whether performance is complete or acceptable. Identify subjective performance language that gives insufficient guidance for judging compliance when the consequence is material."
     applicability_criteria:
       - "Applicable to goods, services, work product or measurable performance."
-    related_rule_ids: [GEN-02, FIN-01, FIN-02, OBL-01, OBL-04, CMP-03]
+    related_rule_ids: [GEN-02, FIN-01, FIN-02, OBL-01, OBL-04, CMP-03, CMP-05]
     finding_conditions:
+      - "CLEAR: Required performance, deadlines and acceptance or service-level criteria are identifiable enough to judge compliance."
       - "RISK_IDENTIFIED: Definite incompatible acceptance or service-level criteria, or a clear allocation, creates material performance risk."
-      - "MISSING: An operative deliverable or acceptance obligation lacks a necessary specification, test or remediation condition."
+      - "MISSING: An operative deliverable or acceptance obligation lacks a necessary specification, test, deadline or remediation condition."
       - "AMBIGUOUS: Competing supported specifications, service levels or acceptance readings materially change required performance."
+      - "False positive: Ordinary professional-quality language is not AMBIGUOUS unless its application is consequential and the remaining text does not resolve the standard. Do not require a service-level regime the contract does not contemplate."
     evidence_requirements:
-      - "Cite deliverable, specification, milestone, acceptance, service-level and remediation language; include conflicts."
+      - "Cite deliverable, specification, milestone, deadline, acceptance, service-level, definition and remediation language; include conflicts."
     human_escalation_criteria:
       - "Escalate when acceptance, service levels or remediation cannot be applied without choosing among materially different readings."
 
@@ -425,9 +459,11 @@ rules:
       - "Applicable when restrictions, permissions, approvals, grants, assignment, audit or similar rights can affect scope."
     related_rule_ids: [OBL-01, RSK-03, RSK-04, RSK-07, RSK-10, CMP-02]
     finding_conditions:
+      - "CLEAR: Material grants and restrictions can be applied together, including stated exceptions."
       - "RISK_IDENTIFIED: A clear restrictive allocation or unilateral discretion has a concrete adverse consequence; asymmetry alone is not invalidity."
       - "MISSING: A material operative right or restriction lacks a necessary scope or approval condition."
       - "AMBIGUOUS: Competing permissions, restrictions or approval readings materially change permitted conduct."
+      - "False positive: A restriction that coexists with a narrower grant or a stated exception is not a contradiction."
     evidence_requirements:
       - "Cite restriction, permission, exception and approval language; include both a grant and the restriction that may undermine it."
     human_escalation_criteria:
@@ -448,9 +484,11 @@ rules:
       - "Applicable to contracts with performance commitments or express breach, default or remedy provisions."
     related_rule_ids: [LIF-03, FIN-02, FIN-03, RSK-01, RSK-02, OBL-02]
     finding_conditions:
+      - "CLEAR: Breach triggers, notice, cure and available remedies are identifiable for the material performance duties."
       - "RISK_IDENTIFIED: Definite incompatible remedies or a clear adverse remedy allocation has material exposure."
       - "MISSING: An express breach or remedy mechanism lacks a necessary trigger, cure period or consequence."
       - "AMBIGUOUS: Competing provisions materially change cure, exclusivity, remedy or termination for the same breach."
+      - "False positive: Cumulative remedies are not a conflict with a liability cap unless the text makes them irreconcilable. Absence of a liquidated-damages clause is not a defect."
     evidence_requirements:
       - "Cite breach, notice, cure, suspension, remedy and limitation language; include conflicting cure or remedy evidence."
     human_escalation_criteria:
@@ -461,24 +499,26 @@ rules:
     category: obligations
     mandatory: false
     requires_evidence: true
-    purpose: "Identify how the agreement may be changed, which document controls in a conflict, and how formal notices are given, because other rules depend on these mechanics."
+    purpose: "Identify how the agreement may be changed, which document controls in a conflict, and whether formal notices can practically be given, received and used to meet deadlines."
     extraction_requirements:
       - "Amendment and change-control procedures, written-form or signature requirements for changes, entire-agreement and supersession clauses."
       - "Order-of-precedence language among agreement, schedules, statements of work and amendments."
-      - "Notice addresses, delivery methods and deemed-receipt rules."
+      - "Notice addresses, recipient identification, delivery methods, acknowledgment or deemed-receipt rules, and notice-dependent deadlines."
     review_criteria:
       - "Check whether precedence language resolves conflicts found under CMP-02 and LIF-03."
       - "Check whether amendments or later documents in the package supersede earlier terms."
-      - "Check that notice methods are compatible with notice-dependent deadlines elsewhere."
+      - "Assess practical usability of notice delivery: whether a recipient is identified, whether the permitted methods can actually be used, whether acknowledgment is required, and whether deemed-receipt timing is compatible with notice-dependent deadlines elsewhere."
     applicability_criteria:
       - "Applicable when the agreement has multiple documents, change rights or notice-dependent rights; exclude only on positive scope evidence."
     related_rule_ids: [LIF-02, LIF-03, OBL-04, CMP-02, CMP-04]
     finding_conditions:
+      - "CLEAR: Change control, precedence and notice mechanics are usable for the rights that depend on them."
       - "RISK_IDENTIFIED: A clear unilateral change right, incompatible precedence clauses or unworkable notice mechanism creates concrete exposure."
-      - "MISSING: A referenced change procedure, precedence rule or notice address needed to apply a deadline is absent."
+      - "MISSING: A referenced change procedure, precedence rule, notice address or recipient needed to apply a deadline is absent."
       - "AMBIGUOUS: Competing supported readings of which document controls or when a notice is effective materially change outcomes."
+      - "False positive: Requiring written notice is not unworkable merely because email is not listed, unless the remaining text makes timely notice impracticable. Absence of a precedence clause is not a defect when no conflict needs resolving."
     evidence_requirements:
-      - "Cite amendment, precedence, entire-agreement and notice language."
+      - "Cite amendment, precedence, entire-agreement, recipient, delivery, acknowledgment and deemed-receipt language."
     human_escalation_criteria:
       - "Escalate when unresolved precedence or notice mechanics materially affect rights, deadlines or payment."
 
@@ -487,22 +527,24 @@ rules:
     category: legal and commercial risks
     mandatory: false
     requires_evidence: true
-    purpose: "Identify how liability is allocated, capped, excluded and carved out, preserving every material exception."
+    purpose: "Identify how liability is allocated, capped, excluded and carved out, preserving every material exception and the interaction with indemnity and exclusive remedies."
     extraction_requirements:
       - "Liability allocation per party; monetary caps, aggregate versus per-claim; fees-based cap calculations and measurement periods."
       - "Excluded damages, consequential and lost-profit exclusions, uncapped categories, exceptions, carve-outs, special limitations."
       - "Relationship to exclusive remedies and to indemnification."
     review_criteria:
-      - "Evaluate each cap for the relevant party and claim type; follow every material exception."
-      - "Example that must be preserved: a $100,000 general cap may have exceptions for fraud, confidentiality violations or other stated conduct; findings must keep these exceptions."
-      - "Asymmetric liability does not automatically violate a general requirement."
+      - "Evaluate each cap for the relevant party and claim type; follow every material exception, carve-out and exclusion."
+      - "Read a stated cap together with its exceptions. A general cap does not apply to carved-out conduct unless the text says so."
+      - "Check interaction among caps, exclusions, indemnity, exclusive remedies and survival. Asymmetric liability does not automatically violate a general requirement."
     applicability_criteria:
       - "Applicable when breach, losses, claims or performance could create liability, including short or confidentiality-only agreements."
     related_rule_ids: [RSK-02, RSK-04, RSK-08, RSK-09, OBL-04, LIF-04, CMP-02]
     finding_conditions:
-      - "RISK_IDENTIFIED: Supported uncapped or asymmetric liability, or incompatible caps or carve-outs, create identifiable exposure; retain all exceptions."
+      - "CLEAR: Liability allocation, caps, exclusions and carve-outs can be applied together without a supported exposure beyond the stated allocation. Absence of a cap is not automatically adverse."
+      - "RISK_IDENTIFIED: Supported uncapped or asymmetric liability, or incompatible caps, exclusions or carve-outs, create identifiable exposure; retain all exceptions."
       - "MISSING: An express cap or liability mechanism lacks a necessary calculation basis or scope. Do not assume every agreement requires a cap."
-      - "AMBIGUOUS: Competing cap, exception or indemnity readings materially alter exposure."
+      - "AMBIGUOUS: Competing cap, exception, exclusion or indemnity readings materially alter exposure."
+      - "False positive: Do not describe a cap as absolute when the same contract states exceptions. Do not treat asymmetry alone as invalidity or as a defect without a supported exposure mechanism."
     evidence_requirements:
       - "Cite cap, exclusion, carve-out and allocation language; always include exception language when describing a cap."
     human_escalation_criteria:
@@ -513,19 +555,22 @@ rules:
     category: legal and commercial risks
     mandatory: false
     requires_evidence: true
-    purpose: "Identify who indemnifies whom, for which claims and losses, under which procedures, and whether caps apply."
+    purpose: "Identify who indemnifies whom, for which claims and losses, under which procedures, and whether caps, exclusions or carve-outs apply."
     extraction_requirements:
       - "Indemnifying and protected parties, covered claims, losses and expenses, third-party versus direct claims, triggers, fault or negligence conditions."
       - "Duty to defend, notice, defense control, settlement authority, cooperation, exceptions, applicable caps, survival."
     review_criteria:
-      - "Check the relationship with liability, confidentiality, IP and insurance provisions where relevant."
+      - "Check the relationship with liability caps, exclusions, carve-outs, confidentiality, IP and insurance provisions where relevant."
+      - "Determine whether indemnity is inside or outside a liability cap, and whether one party bears a materially broader indemnity than the other."
     applicability_criteria:
       - "Applicable where express indemnification or material third-party claim exposure is contemplated."
     related_rule_ids: [RSK-01, RSK-03, RSK-04, RSK-09, LIF-04, OBL-04]
     finding_conditions:
+      - "CLEAR: Any indemnity that the contract provides has identifiable parties, covered claims and operative conditions, and its relationship to caps is readable."
       - "RISK_IDENTIFIED: A clear broad, asymmetric or incompatible indemnity creates concrete exposure."
       - "MISSING: An express indemnity lacks a necessary claim, defense or operative condition. Do not assume every agreement requires indemnity."
       - "AMBIGUOUS: Competing supported readings materially change claim coverage, defense duties or cap applicability."
+      - "False positive: Absence of an indemnity is not a defect unless this contract's allocation makes that indemnity necessary. Asymmetry alone is not invalidity."
     evidence_requirements:
       - "Cite indemnity, defense, procedure, exception and cap-relationship language; include conflicting procedures."
     human_escalation_criteria:
@@ -536,24 +581,28 @@ rules:
     category: legal and commercial risks
     mandatory: false
     requires_evidence: true
-    purpose: "Identify ownership, licenses, restrictions and post-termination IP rights, and whether they are consistent."
+    purpose: "Identify ownership, licenses, restrictions, retained rights and post-termination IP rights, including how ownership transfer interacts with delivery, acceptance and payment."
     extraction_requirements:
-      - "Ownership of pre-existing IP, new work, improvements and derivatives; transfer conditions."
-      - "License recipients, scope, duration, territory, exclusivity, transferability, sublicensing, permitted uses, restrictions."
+      - "Ownership of pre-existing IP, new work, improvements and derivatives; transfer conditions, including any link to delivery, acceptance or payment."
+      - "License recipients, scope, duration, territory, exclusivity, transferability, sublicensing, permitted uses, restrictions and retained rights."
       - "Third-party IP conditions and rights surviving termination."
     review_criteria:
-      - "Compare ownership, license, payment and confidentiality provisions."
+      - "Compare ownership, license, delivery, acceptance, payment and confidentiality provisions."
+      - "Determine whether ownership transfers on creation, delivery, acceptance or payment, and which rights each party retains after transfer or license."
+      - "Check whether a license grant is narrowed by use restrictions, confidentiality limits or post-termination cut-off."
     applicability_criteria:
       - "Applicable to work product, software, content, data, branding, licensing or similar rights."
     related_rule_ids: [GEN-02, OBL-03, RSK-04, RSK-08, LIF-04, FIN-01]
     finding_conditions:
+      - "CLEAR: Ownership, licenses, retained rights and any transfer trigger are identifiable and consistent with delivery, acceptance and payment terms."
       - "RISK_IDENTIFIED: Clear conflicting rights or adverse ownership or license allocation generates concrete exposure."
-      - "MISSING: An operative transfer or license lacks material ownership, permitted-use or transfer conditions."
-      - "AMBIGUOUS: Competing supported ownership, license or post-termination readings materially change permitted use."
+      - "MISSING: An operative transfer or license lacks material ownership, permitted-use, transfer or retained-right conditions."
+      - "AMBIGUOUS: Competing supported ownership, license, transfer-trigger or post-termination readings materially change permitted use."
+      - "False positive: A license instead of an ownership transfer is not a defect merely because ownership might have been assigned. Retained background rights are not a conflict with a work-product assignment unless the text overlaps incompatibly."
     evidence_requirements:
-      - "Cite ownership, license, restriction and survival language; include conflicts."
+      - "Cite ownership, license, restriction, retained-right, transfer-trigger, delivery, acceptance, payment and survival language; include conflicts."
     human_escalation_criteria:
-      - "Escalate when ownership or license scope is uncertain and materially affects use, payment or post-termination rights."
+      - "Escalate when ownership, transfer timing or license scope is uncertain and materially affects use, payment or post-termination rights."
 
   - rule_id: RSK-04
     name: Confidentiality
@@ -564,17 +613,21 @@ rules:
     extraction_requirements:
       - "Definition of confidential information, disclosing and receiving parties, exclusions, permitted uses and recipients, compelled disclosure."
       - "Protection obligations, duration, return or destruction, record-retention exceptions, survival, remedies."
+      - "Any commercialization, residual-use or data-disclosure rights that interact with confidentiality restrictions."
     review_criteria:
-      - "Check consistency with data protection, IP and termination clauses."
+      - "Check consistency with data protection, IP, permitted-use and termination clauses."
+      - "Compare permitted disclosure and use against any conflicting restriction, including commercialization or onward-transfer rights."
     applicability_criteria:
       - "Applicable when information sharing, sensitive information or confidentiality duties are contemplated."
     related_rule_ids: [RSK-03, RSK-07, LIF-03, LIF-04, OBL-03, CMP-05]
     finding_conditions:
+      - "CLEAR: Protected information, permitted use, permitted disclosure and duration are identifiable and consistent with related use or data clauses."
       - "RISK_IDENTIFIED: A clear confidentiality or disclosure allocation creates concrete exposure, or duties are objectively incompatible."
       - "MISSING: A necessary confidentiality term or referenced confidentiality agreement is confirmed absent where required."
       - "AMBIGUOUS: Competing supported duration, disclosure, return or survival readings materially change protection."
+      - "False positive: Standard exclusions for public or independently developed information are not defects. A shorter duration is not adverse without a supported exposure mechanism."
     evidence_requirements:
-      - "Cite definition, exclusion, use, duration, return and remedy language; include conflicting duration or return evidence."
+      - "Cite definition, exclusion, use, disclosure, duration, return and remedy language; include conflicting duration, use or return evidence."
     human_escalation_criteria:
       - "Escalate when permitted disclosure, duration or survival is uncertain and materially affects protection of information."
 
@@ -594,9 +647,11 @@ rules:
       - "Applicable to agreements with obligations, rights or claim mechanisms that can give rise to disputes."
     related_rule_ids: [LIF-04, RSK-01, CMP-02, CMP-04]
     finding_conditions:
+      - "CLEAR: Dispute handling is identifiable, or the contract is silent on optional forum terms without creating a same-dispute conflict."
       - "RISK_IDENTIFIED: Incompatible same-dispute procedures or a clear burdensome proceeding allocation creates concrete exposure, without enforceability conclusions."
       - "MISSING: An express dispute procedure lacks an essential forum, trigger or step. Lack of an optional choice-of-law clause alone is not a defect."
       - "AMBIGUOUS: Competing supported venue, forum or process readings materially alter dispute handling."
+      - "False positive: Governing law and forum may differ. Absence of arbitration is not a defect."
     evidence_requirements:
       - "Cite governing-law, forum, venue, arbitration, mediation and escalation language; keep governing-law citations distinct from forum citations."
     human_escalation_criteria:
@@ -617,9 +672,11 @@ rules:
       - "Applicable when interruption could materially affect performance, deadlines, payment or termination."
     related_rule_ids: [LIF-03, OBL-01, OBL-04, FIN-01]
     finding_conditions:
+      - "CLEAR: Interruption relief, if provided, is identifiable; having no force majeure clause can be CLEAR when no material dependency requires it."
       - "RISK_IDENTIFIED: Clear interruption allocation or objectively incompatible notice or relief provisions create material exposure."
       - "MISSING: Interruption relief that is contemplated, or needed to resolve a material dependency, lacks an essential term. Having no force majeure clause is not automatically a defect."
       - "AMBIGUOUS: Competing supported relief, payment, notice or prolonged-interruption readings materially change duties."
+      - "False positive: Do not invent a force majeure requirement. Payment continuing during suspension is not a defect unless it creates a supported exposure."
     evidence_requirements:
       - "Cite covered-event, exclusion, notice, mitigation, suspension, payment and termination language; include conflicts."
     human_escalation_criteria:
@@ -630,23 +687,27 @@ rules:
     category: legal and commercial risks
     mandatory: false
     requires_evidence: true
-    purpose: "Identify contractual data-handling and security commitments without inferring regulatory obligations the contract or supplied policy does not establish."
+    purpose: "Identify contractual data-handling, disclosure, permitted-use, commercialization and security commitments without inferring regulatory obligations the contract or supplied policy does not establish."
     extraction_requirements:
       - "Data categories, handling parties, permitted uses, processing instructions, confidentiality obligations, defined security measures."
       - "Incident notification and response, subprocessor conditions, audits, retention, return or deletion."
       - "Referenced data protection agreements, security schedules and expressly referenced standards."
+      - "Any commercialization, analytics or onward-disclosure rights, and any conflicting restriction on use or disclosure."
     review_criteria:
       - "Check relationships with confidentiality, IP, subcontracting, liability and termination."
+      - "Compare permitted use, disclosure and commercialization rights with confidentiality, purpose-limitation and deletion restrictions."
       - "Do not infer regulatory obligations or regulatory compliance without a basis in the contract or supplied policy."
     applicability_criteria:
       - "Applicable when access to personal or customer data, systems, security commitments, retention, processing or disclosure is contemplated."
     related_rule_ids: [RSK-01, RSK-03, RSK-04, OBL-03, LIF-04, CMP-04]
     finding_conditions:
-      - "RISK_IDENTIFIED: Clear incompatible incident, use, retention or deletion requirements, or a definite exposure, have practical consequences."
+      - "CLEAR: Data use, disclosure, retention and security commitments that this contract contemplates are identifiable and consistent."
+      - "RISK_IDENTIFIED: Clear incompatible incident, use, retention, deletion or commercialization requirements, or a definite exposure, have practical consequences."
       - "MISSING: An expressly referenced data agreement or material data-handling commitment lacks a necessary condition; do not invent regulatory thresholds."
-      - "AMBIGUOUS: Competing supported data-use, incident or deletion readings materially change handling."
+      - "AMBIGUOUS: Competing supported data-use, disclosure, incident or deletion readings materially change handling."
+      - "False positive: Do not invent a statutory privacy duty. A permitted internal use is not a defect merely because a narrower use might have been stated."
     evidence_requirements:
-      - "Cite data-use, security, incident, retention, deletion and referenced-schedule language. If a regulatory standard is discussed, cite the contract or policy language establishing it."
+      - "Cite data-use, disclosure, commercialization, security, incident, retention, deletion and referenced-schedule language. If a regulatory standard is discussed, cite the contract or policy language establishing it."
     human_escalation_criteria:
       - "Escalate when data-use permissions, incident deadlines or retention and deletion duties are uncertain and materially affect handling of data."
 
@@ -665,9 +726,11 @@ rules:
       - "Applicable to goods, services, software, deliverables or any representation of fact or quality."
     related_rule_ids: [OBL-02, OBL-04, RSK-01, RSK-03, LIF-04]
     finding_conditions:
+      - "CLEAR: Warranties, disclaimers and warranty remedies can be applied together without a supported inconsistency."
       - "RISK_IDENTIFIED: A clear disclaimer, short warranty period or one-sided representation creates concrete exposure."
       - "MISSING: An express warranty lacks a necessary period, standard or remedy."
       - "AMBIGUOUS: Competing supported readings of warranty scope, period or remedy materially change recourse."
+      - "False positive: An as-is disclaimer is not automatically a defect. Do not treat a commercially ordinary warranty period as adverse without a supported exposure mechanism."
     evidence_requirements:
       - "Cite warranty, disclaimer, period and remedy language; include conflicting provisions."
     human_escalation_criteria:
@@ -687,9 +750,11 @@ rules:
       - "Applicable when the agreement contemplates insurance requirements or risk transfer through insurance."
     related_rule_ids: [RSK-01, RSK-02, OBL-01]
     finding_conditions:
+      - "CLEAR: Contemplated insurance terms are identifiable, or the contract does not contemplate insurance."
       - "RISK_IDENTIFIED: A clear insurance requirement is incompatible with other provisions or creates concrete exposure."
       - "MISSING: A contemplated insurance requirement lacks a necessary coverage type, limit or duration."
       - "AMBIGUOUS: Competing supported readings of required coverage or limits materially change obligations."
+      - "False positive: Absence of insurance is not a defect unless the contract or its risk allocation contemplates it."
     evidence_requirements:
       - "Cite insurance coverage, limit, duration and certificate language."
     human_escalation_criteria:
@@ -710,9 +775,11 @@ rules:
       - "Applicable when compliance duties or restrictive covenants are stated or contextually necessary; exclude only on positive scope evidence."
     related_rule_ids: [OBL-03, LIF-04, RSK-05, RSK-07]
     finding_conditions:
+      - "CLEAR: Stated compliance duties or covenants are identifiable, or the contract's scope does not include them."
       - "RISK_IDENTIFIED: A clear covenant or compliance duty creates concrete exposure or conflicts with another provision."
       - "MISSING: An express covenant or compliance duty lacks a necessary scope, duration or party."
       - "AMBIGUOUS: Competing supported readings of covenant scope or duration materially change restricted conduct."
+      - "False positive: Do not invent a regulatory duty. Absence of a non-compete is not a defect."
     evidence_requirements:
       - "Cite compliance and covenant language with scope, duration and geography."
     human_escalation_criteria:
@@ -734,10 +801,12 @@ rules:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids: [GEN-01, GEN-02, GEN-03, FIN-01, LIF-01, LIF-03, CMP-04]
     finding_conditions:
+      - "CLEAR: Information needed to understand and perform this contract is present in the readable supplied copy, or omitted items are optional for this transaction."
       - "RISK_IDENTIFIED: An independently supported material completeness exposure is definite; prefer the more specific domain rule for the same issue."
-      - "MISSING: A consequential provision, necessary value or expressly referenced attachment is confirmed absent; distinguish the attachment from its unverified contents."
+      - "MISSING: A consequential provision, necessary value or expressly referenced attachment is confirmed absent; distinguish the attachment from its unverified contents. A missing exhibit is MISSING, not AMBIGUOUS, unless competing readings change which document is required."
       - "AMBIGUOUS: Competing scope or dependency readings materially change which information is required; mere absence is not ambiguity."
       - "UNVERIFIED: Relevant pages, extraction or attachment contents are unavailable; no conclusion of absence for their contents."
+      - "False positive: Do not require every possible clause. Do not treat an unsupplied external document's unknown contents as confirmed absence of those contents."
     evidence_requirements:
       - "Cite the language making the item relevant. Identify unavailable or unreadable pages that prevent a definitive absence claim."
     human_escalation_criteria:
@@ -748,21 +817,24 @@ rules:
     category: completeness
     mandatory: true
     requires_evidence: true
-    purpose: "Identify true contradictions across the complete contract after checking whether provisions can coexist."
+    purpose: "Identify true cross-clause contradictions across the complete contract after checking whether provisions can coexist."
     extraction_requirements:
       - "Compare material provisions across the contract for conflicting amounts, dates, notice periods, obligations, ownership rights, definitions, liability caps, termination provisions, and permissions versus restrictions."
     review_criteria:
       - "A contradiction requires overlapping circumstances and incompatible requirements."
       - "Complete this coexistence check first: 1 affected parties; 2 triggering event; 3 scope and conditions; 4 definitions; 5 exceptions; 6 cross-references; 7 amendments; 8 precedence language (see OBL-05); 9 whether the provisions can reasonably coexist."
-      - "Investigate precedence, exceptions and amendments before declaring a contradiction unresolved."
+      - "When assessing competing clauses, compare subject, party, scope, triggering event, timing, obligation, exceptions, effect and precedence. Different numbers alone do not establish conflicting obligations."
+      - "Investigate precedence, exceptions and amendments before declaring a contradiction unresolved. A general provision and a specific exception can coexist."
     applicability_criteria:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids:
       [FIN-04, LIF-01, LIF-03, OBL-03, OBL-05, RSK-01, CMP-04, CMP-05]
     finding_conditions:
+      - "CLEAR: Material provisions that address the same subject can reasonably coexist after the coexistence check."
       - "RISK_IDENTIFIED: Overlapping operative requirements are irreconcilable after the coexistence check and create a definite material conflict."
       - "MISSING: A necessary referred provision is absent; link CMP-01 or the domain rule rather than duplicating the omission."
-      - "AMBIGUOUS: Two plausible supported priority or interpretation readings remain after the coexistence check and materially change the result."
+      - "AMBIGUOUS: Two plausible supported priority or interpretation readings remain after the coexistence check and materially change the result. A confirmed arithmetic discrepancy is not a contradiction of meaning unless the clauses impose incompatible obligations."
+      - "False positive: Different values for different parties, periods, triggers or charge categories are not contradictions. Do not duplicate a domain-rule finding unless the cross-clause conflict is itself the issue."
     evidence_requirements:
       - "Cite every material conflicting provision, plus the exceptions, amendments, definitions and precedence language considered."
     human_escalation_criteria:
@@ -773,20 +845,23 @@ rules:
     category: completeness
     mandatory: true
     requires_evidence: true
-    purpose: "Identify language supporting multiple plausible readings with materially different consequences, distinguishing ambiguity from risk and from unverified claims."
+    purpose: "Identify language supporting multiple plausible readings with materially different consequences, distinguishing ambiguity from risk, missing information and unverified claims."
     extraction_requirements:
       - "Look for unclear responsible parties, uncertain triggers, undefined calculation bases, uncertain dates, unclear exception scope, uncertain precedence, undefined discretion, and language that materially obscures rights or obligations."
     review_criteria:
       - "For each ambiguity record: source language, applicable rule, affected parties, competing readings with supporting evidence, consequences of each, information needed, and a specific question for the human reviewer."
-      - "A clearly unfavorable term is a risk finding; a claim lacking evidence is UNVERIFIED; materially different plausible readings are AMBIGUOUS."
+      - "A clearly unfavorable term is a risk finding; a claim lacking evidence is UNVERIFIED; a confirmed absence is MISSING; materially different plausible readings that remain after context are AMBIGUOUS."
       - "Do not manufacture alternative readings because language is broad. Flag undefined standards such as reasonable or material only when their application is consequential and unclear."
+      - "Do not use AMBIGUOUS solely because a human decision is required, information is missing, multiple theoretical explanations are possible, the user's intended commercial outcome is unknown, or a confirmed numerical discrepancy requires clarification."
     applicability_criteria:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids: [OBL-01, OBL-02, FIN-01, LIF-03, CMP-02, CMP-05]
     finding_conditions:
-      - "RISK_IDENTIFIED: A clearly unfavorable term is a risk finding, not ambiguity; associate the domain rule."
+      - "CLEAR: Material operative language has a controlling reading after definitions, conditions, exceptions, amendments and precedence are applied."
+      - "RISK_IDENTIFIED: A clearly unfavorable term is a risk finding, not ambiguity; associate the domain rule. A clear commercial risk can require human acceptance without being AMBIGUOUS."
       - "MISSING: A necessary provision is genuinely absent; use the domain rule or CMP-01, not an invented competing reading."
-      - "AMBIGUOUS: Two or more text-supported meanings remain after checking definitions, exceptions and precedence, with materially different consequences."
+      - "AMBIGUOUS: Two or more text-supported meanings remain after checking definitions, exceptions, amendments and precedence, with materially different consequences. Semantic verification may be SUPPORTED when the evidence establishes that those readings remain open."
+      - "False positive: Broad wording, unused theoretical readings, unknown user preference, and a request for clarification of a confirmed figure are not ambiguity."
     evidence_requirements:
       - "Cite language supporting each competing reading, with related and conflicting evidence for each."
     human_escalation_criteria:
@@ -807,10 +882,12 @@ rules:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids: [GEN-02, OBL-05, RSK-07, CMP-01, CMP-02, CMP-05]
     finding_conditions:
+      - "CLEAR: Consequential references resolve to the expected material in the supplied copy, or the contract contains no such references."
       - "RISK_IDENTIFIED: A definitely broken, incorrect or circular reference in readable source creates concrete exposure."
       - "MISSING: A referenced attachment, exhibit or provision is demonstrably absent from the supplied copy."
       - "AMBIGUOUS: Competing plausible referents materially alter an operative obligation or right."
       - "UNVERIFIED: The contents of an unavailable referenced document are not known; distinguish this from the document not having been supplied."
+      - "False positive: Repeated section numbers across exhibits are not broken references when context identifies the intended document."
     evidence_requirements:
       - "Cite the referring language and, when present, the referenced heading or attachment label. For external unsupplied material, cite the reference and state it is unavailable for review."
     human_escalation_criteria:
@@ -821,21 +898,25 @@ rules:
     category: completeness
     mandatory: true
     requires_evidence: true
-    purpose: "Extract consequential defined terms and flag only uncertainty or inconsistency affecting obligations, pricing, scope, termination, liability or ownership."
+    purpose: "Extract consequential defined terms, including operational definitions that control triggers, deadlines, acceptance and pricing, and flag only uncertainty or inconsistency affecting obligations, pricing, scope, termination, liability or ownership."
     extraction_requirements:
       - "Consequential defined terms; terms defined more than once or conflictingly; undefined material capitalized terms; circular definitions; inconsistent usage."
       - "Definitions that add exceptions or alter pricing, scope, termination, liability or ownership; terms defined in unavailable attachments."
+      - "Operational definitions that determine triggering events, performance deadlines, acceptance criteria or calculation bases."
     review_criteria:
-      - "Follow definitions when analyzing affected provisions. Do not flag ordinary undefined words or immaterial capitalization differences."
+      - "Follow definitions when analyzing affected provisions, including operational definitions used to decide whether a trigger has occurred, a deadline has run, or acceptance criteria are met."
+      - "Flag only uncertainty or inconsistency that affects obligations, pricing, scope, termination, liability or ownership. Do not flag ordinary undefined words or immaterial capitalization differences."
     applicability_criteria:
       - "Always applicable; never NOT_APPLICABLE."
     related_rule_ids:
-      [GEN-01, GEN-02, FIN-01, RSK-01, RSK-04, CMP-02, CMP-03, CMP-04]
+      [GEN-01, GEN-02, FIN-01, OBL-02, RSK-01, RSK-04, CMP-02, CMP-03, CMP-04]
     finding_conditions:
+      - "CLEAR: Consequential terms have an ascertainable meaning in context, including operational terms needed to apply triggers, deadlines or acceptance."
       - "RISK_IDENTIFIED: A definite inconsistent definition or usage creates concrete exposure."
       - "MISSING: A material term essential to an operative obligation has no definition or ascertainable meaning; capitalization alone is not a defect."
-      - "AMBIGUOUS: Competing supported term meanings materially alter obligations, rights or pricing."
+      - "AMBIGUOUS: Competing supported term meanings materially alter obligations, rights, pricing, triggers, deadlines or acceptance."
+      - "False positive: Ordinary dictionary words, stylistic capitalization and unused defined terms are not defects."
     evidence_requirements:
-      - "Cite the definition and the operative use of the term; include conflicting definitions."
+      - "Cite the definition and the operative use of the term; include conflicting definitions and the trigger, deadline or acceptance language that depends on the term."
     human_escalation_criteria:
-      - "Escalate when a consequential definition conflict or undefined material term would change obligations, pricing, scope, termination, liability or ownership."
+      - "Escalate when a consequential definition conflict or undefined material term would change obligations, pricing, scope, termination, liability, ownership, deadlines or acceptance."

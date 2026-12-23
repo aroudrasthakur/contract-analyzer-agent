@@ -158,6 +158,27 @@ def _supported_risk_without_ambiguity(state: Mapping[str, Any], finding: Finding
     return True
 
 
+def _has_clarification_question(finding: Finding) -> bool:
+    return any("?" in item for item in finding.missing_information if str(item).strip())
+
+
+def _review_context(state: Mapping[str, Any]) -> dict[str, Any]:
+    ctx = state.get("observability_context") or {}
+    return ctx if isinstance(ctx, dict) else {}
+
+
+def _requested_human_finding_ids(state: Mapping[str, Any]) -> set[str]:
+    ctx = _review_context(state)
+    return {str(item) for item in (ctx.get("human_review_finding_ids") or []) if item}
+
+
+def _human_judgment_requested(state: Mapping[str, Any]) -> bool:
+    ctx = _review_context(state)
+    if ctx.get("needs_human_judgment"):
+        return True
+    return any(str(item).strip() for item in (ctx.get("human_review_questions") or []))
+
+
 def _finding_needs_human(state: Mapping[str, Any], finding: Finding) -> bool:
     if finding.human_resolution in (
         HumanResolutionStatus.ACCEPTED,
@@ -167,18 +188,24 @@ def _finding_needs_human(state: Mapping[str, Any], finding: Finding) -> bool:
         return False
     if finding.human_resolution == HumanResolutionStatus.PENDING:
         return True
+    if finding.finding_id in _requested_human_finding_ids(state):
+        return True
+    if _has_clarification_question(finding):
+        return True
+    if _human_judgment_requested(state) and finding.status not in {
+        FindingStatus.CLEAR,
+        FindingStatus.NOT_APPLICABLE,
+    }:
+        return True
     if _supported_risk_without_ambiguity(state, finding):
         return False
-    if finding.status == FindingStatus.AMBIGUOUS:
-        return not _is_minor_ambiguity(finding)
     if finding.conflicting_evidence and finding.severity in _MATERIAL_SEVERITIES | {
         Severity.LOW
     }:
         if finding.severity == Severity.LOW and _is_minor_ambiguity(finding):
             return False
         return finding.severity != Severity.NONE
-    verdict = _verdict_for(state, finding)
-    if verdict == Verdict.AMBIGUOUS and finding.severity in _MATERIAL_SEVERITIES:
+    if finding.missing_information and finding.severity in _MATERIAL_SEVERITIES:
         return True
     if finding.status == FindingStatus.MISSING and finding.missing_information:
         return True

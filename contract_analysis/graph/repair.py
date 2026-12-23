@@ -23,6 +23,7 @@ def clear_repair_state() -> dict[str, Any]:
         "repair_error_key": "",
         "repair_attempts": 0,
         "repair_exhausted": False,
+        "repair_key_counts": {},
     }
 
 
@@ -36,22 +37,32 @@ def register_repair_attempt(
     Record one repair for this error.
 
     The same error may be repaired twice. A third identical failure is exhausted.
-    A different error starts a new repair count.
+    Counts are kept per error fingerprint so alternating errors cannot reset
+    the cap and create an unbounded correction loop.
     """
     ctx = context if isinstance(context, dict) else {}
     key = fingerprint_repair(kind, error_text)
     previous_key = str(ctx.get("repair_error_key") or "")
-    attempts = int(ctx.get("repair_attempts") or 0) if previous_key == key else 0
-    if attempts >= REPAIR_RETRY_CAP:
+    counts = {
+        str(item_key): int(item_value)
+        for item_key, item_value in dict(ctx.get("repair_key_counts") or {}).items()
+    }
+    consecutive = int(ctx.get("repair_attempts") or 0) if previous_key == key else 0
+    total_for_key = int(counts.get(key) or 0)
+    if consecutive >= REPAIR_RETRY_CAP or total_for_key >= REPAIR_RETRY_CAP:
+        counts[key] = max(total_for_key, consecutive)
         return {
             "repair_error_key": key,
-            "repair_attempts": attempts,
+            "repair_attempts": max(consecutive, total_for_key),
             "repair_exhausted": True,
+            "repair_key_counts": counts,
         }, True
+    counts[key] = total_for_key + 1
     return {
         "repair_error_key": key,
-        "repair_attempts": attempts + 1,
+        "repair_attempts": consecutive + 1,
         "repair_exhausted": False,
+        "repair_key_counts": counts,
     }, False
 
 

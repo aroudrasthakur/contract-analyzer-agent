@@ -29,6 +29,18 @@ def test_same_error_allows_two_repairs_then_stops() -> None:
     assert third["repair_exhausted"] is True
 
 
+def test_alternating_errors_cannot_reset_the_same_error_cap() -> None:
+    ctx, _ = register_repair_attempt({}, kind="validation", error_text="error_a")
+    ctx, _ = register_repair_attempt(ctx, kind="validation", error_text="error_b")
+    ctx, exhausted = register_repair_attempt(ctx, kind="validation", error_text="error_a")
+    assert exhausted is False
+    ctx, exhausted = register_repair_attempt(ctx, kind="validation", error_text="error_b")
+    assert exhausted is False
+    ctx, exhausted = register_repair_attempt(ctx, kind="validation", error_text="error_a")
+    assert exhausted is True
+    assert ctx["repair_exhausted"] is True
+
+
 def test_different_error_starts_a_new_repair_count() -> None:
     ctx, _ = register_repair_attempt({}, kind="parse_error", error_text="first error")
     ctx, _ = register_repair_attempt(ctx, kind="parse_error", error_text="first error")

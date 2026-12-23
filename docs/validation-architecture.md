@@ -147,9 +147,9 @@ Inside `validate_review_node`:
 |------|------|----------|-----------------|
 | Citations | `validation/citations.py` | `validate_review_citations` | Quotes, pages, offsets, unreadable source, absence claims |
 | Coverage | `validation/coverage.py` | `validate_rule_coverage` | Accumulated applicability, outcomes, findings, extraction gaps, company policy |
-| Rule identifiers | `graph/nodes.py` | `_rule_id_issues` | Unknown rule IDs and incomplete finding structure |
-| Arithmetic | `graph/nodes.py`, `tools/calculator.py` | `_calculation_issues` → `Calculator.compute` | Recorded calculation results |
-| Verification | `graph/nodes.py` | `_verification_issues` | Model verdicts and remaining ambiguity |
+| Integrity | `validation/integrity.py` | `validate_review_integrity` | Rule rows, identities, references, recorded arithmetic, canonical verification, human-review associations |
+| Arithmetic | `validation/integrity.py`, `tools/calculator.py` | `calculation_issues` → `Calculator.compute` | Recorded calculation records on the owning finding |
+| Verification | `validation/integrity.py` | `verification_issues` | Canonical `VerificationResult.verdict`; mirrors are synchronized in Python |
 | Route | `graph/nodes.py` | `_choose_validate_route` | Correction, human review, or report |
 | Downstream feedback | `agents/feedback.py` | `feedback_for_issues` | Builds `VALIDATION FEEDBACK` when the route is `review_agent` |
 
@@ -351,10 +351,10 @@ Coverage also requires a company-policy evaluation when a policy file was loaded
 
 Files:
 
-- `graph/nodes.py` → `_calculation_issues`
+- `validation/integrity.py` → `calculation_issues`
 - `tools/calculator.py` → `Calculator.compute`
 
-`validate_review_node` calls `_calculation_issues`, which recalculates each recorded operation with `Calculator.compute`.
+`validate_review_node` calls `validate_review_integrity`, which recalculates each recorded operation with `Calculator.compute`. Arithmetic is required only when a finding stores a calculation record. Amounts, dates, rates, or a comparison of two stated deadlines do not by themselves require a calculator call. Calculation records stay on the finding that owns them.
 
 Example:
 
@@ -375,7 +375,7 @@ This validates calculations the model recorded. It does not guarantee that the m
 Files:
 
 - `agents/reviewer.py` → `_investigation_ids`, `_human_ids`
-- `graph/nodes.py` → `_verification_issues`
+- `validation/integrity.py` → `verification_issues`
 
 `ReviewAgent.invoke` uses `_investigation_ids` and `_human_ids` after materialization. `validate_review_node` then calls `_verification_issues`.
 
@@ -394,14 +394,14 @@ Python interprets these verdicts and routes the workflow:
 
 | Condition | Handling |
 |-----------|----------|
-| Finding or verdict is `AMBIGUOUS` | `AMBIGUITY` issue, `requires_human_review=true`; human review if no correctable issues remain |
-| `UNSUPPORTED` or `PARTIALLY_SUPPORTED` on a non-ambiguous finding | `UNSUPPORTED_CONCLUSION`; return to `review_agent` for investigation |
-| `UNVERIFIED` finding that is not ambiguous | Investigation identifiers; return to `review_agent` |
-| Verification references an unknown finding | `INCOMPLETE_ANALYSIS` |
+| `UNSUPPORTED` or `PARTIALLY_SUPPORTED` | `UNSUPPORTED_CONCLUSION`; return to `review_agent` unless the reviewer already requested human judgment |
+| Active finding with no verification result and no compatibility mirror | `INCOMPLETE_ANALYSIS`; request one verification result |
+| Verification references an unknown finding or duplicates a current record | `INCOMPLETE_ANALYSIS` |
+| `AMBIGUOUS` finding with `SUPPORTED` verification | Valid. Classification is not rewritten from the verdict |
 
-An ambiguous finding is a valid analytical result. In the payment-deadline example, both quotations can match the source, coverage can be complete, and the remaining conflict still goes to human review. `_investigation_ids` skips `AMBIGUOUS` findings so the same conflict is not treated as an unfinished investigation loop.
+An ambiguous finding is a valid analytical result. Human review is independent of the `AMBIGUOUS` classification. Genuine unresolved issues still go to human review when the reviewer requests judgment, supplies a clarification question, records missing information, or cites conflicting passages at material severity. `_investigation_ids` skips `AMBIGUOUS` findings so the same conflict is not treated as an unfinished investigation loop.
 
-Citation matching and semantic verification are independent. `Evidence.citation_match` records whether the quote matches original page text. `Finding.verification_status` and `VerificationResult.verdict` record whether the quoted language supports the conclusion. The same review agent performs any further semantic investigation. There is no separate verification agent.
+Citation matching and semantic verification are independent. `Evidence.citation_match` records whether the quote matches original page text. The canonical semantic verification is `VerificationResult.verdict`, read through `current_semantic_verification`. `Finding.verification_status` is a compatibility mirror and is synchronized in Python. The same review agent performs any further semantic investigation. There is no separate verification agent.
 
 ## 10. How errors are handled
 

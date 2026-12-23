@@ -124,7 +124,7 @@ def test_ambiguous_finding_with_partial_verification_goes_to_human_review() -> N
         status=FindingStatus.AMBIGUOUS,
         severity=Severity.MEDIUM,
         with_evidence=True,
-    ).model_copy(update={"verification_status": Verdict.AMBIGUOUS, "rule_id": "RSK-03"})
+    ).model_copy(update={"verification_status": Verdict.PARTIALLY_SUPPORTED, "rule_id": "RSK-03"})
     state = {
         "findings": {
             "F-3": FindingRecord(finding_id="F-3", current_revision=1, current=finding),
@@ -146,8 +146,8 @@ def test_ambiguous_finding_with_partial_verification_goes_to_human_review() -> N
     }
     issues = _verification_issues(state)
     assert len(issues) == 1
-    assert issues[0].issue_type == IssueType.AMBIGUITY
-    assert issues[0].requires_human_review is True
+    assert issues[0].issue_type == IssueType.UNSUPPORTED_CONCLUSION
+    assert issues[0].requires_human_review is False
     assert _choose_validate_route(state, issues) == "prepare_human_review"
 
 

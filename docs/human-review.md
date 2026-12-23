@@ -86,7 +86,7 @@ These are excerpts from the full required `StructuredReview` object. An initial 
 `agents/reviewer.py` derives `needs_human_judgment` from several of these signals together:
 
 - `draft.needs_human_judgment`
-- any finding with `status: AMBIGUOUS` or `verification_status: AMBIGUOUS`
+- any finding with a clarification question, pending human resolution, or missing-information request
 - any non-blank `human_review_questions`
 - `review_status: needs_human`
 
@@ -115,7 +115,7 @@ Human review is required when any of the following is true:
 - the review-agent context still has `needs_human_judgment`
 - a validation issue has `requires_human_review` or a human issue type (`AMBIGUITY`, `UNSUPPORTED_INPUT`, `EXTRACTION_FAILURE`)
 
-`human_review/prepare.py` then decides which findings actually become review items. A finding is skipped when `human_resolution` is already `ACCEPTED`, `PROVIDED`, or `UNRESOLVED`. A material ambiguous finding, conflicting evidence at material severity, an ambiguous verification verdict at medium severity or higher, a missing provision with missing information, or a high or critical unverified finding can still open a review item. Low-severity ambiguities without conflicting evidence and without two interpretations plus consequences are treated as minor and stay out of human review.
+`human_review/prepare.py` then decides which findings actually become review items. A finding is skipped when `human_resolution` is already `ACCEPTED`, `PROVIDED`, or `UNRESOLVED`. Human review is not opened merely because a finding is classified `AMBIGUOUS`. A clarification question, pending human resolution, conflicting evidence at material severity, a missing provision with missing information, or a high or critical unverified finding can still open a review item. A review item may cover multiple findings when the association is explicit. Previously decided questions stay closed unless the cited evidence materially changed.
 
 Unreadable or partial PDF pages can also produce an extraction review item, because absence of a provision cannot be treated as established on those pages.
 

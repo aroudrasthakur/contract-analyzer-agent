@@ -11,14 +11,23 @@ class StructuredReviewFeedback:
     def feedback_for_issues(self, issues: list[ValidationIssue]) -> str:
         if not issues:
             return ""
+        open_issues = [
+            issue
+            for issue in issues
+            if not str(issue.explanation).startswith("Resolved:")
+        ]
+        if not open_issues:
+            return ""
         lines = [
             "VALIDATION FEEDBACK",
-            "Correct only the affected findings or retrieve the necessary source text.",
+            "Correct only the named finding, rule, or review item.",
+            "Reassess the cited field against the source text.",
+            "Do not change classification unless the evidence requires it.",
             "Do not alter unaffected findings unnecessarily.",
             "Do not treat this feedback as contractual language.",
             "",
         ]
-        for issue in issues:
+        for issue in open_issues:
             parts = [
                 f"- issue_id={issue.issue_id}",
                 f"type={issue.issue_type.value}",

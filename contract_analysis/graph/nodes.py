@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +27,10 @@ from contract_analysis.core.models import (
     ExecutionMetrics,
     ExtractionStatus,
     Finding,
-    FindingStatus,
     IssueType,
     OverallStatus,
     Page,
     ValidationIssue,
-    Verdict,
 )
 from contract_analysis.core.state import ReviewState, initial_review_state, new_analysis_id
 from contract_analysis.core.state_updates import StateUpdateError, apply_canonical_review_update
@@ -64,13 +61,18 @@ from contract_analysis.reporting.report import build_report
 from contract_analysis.reporting.risks import aggregate_risks
 from contract_analysis.rules.loader import load_operational_rulebook
 from contract_analysis.rules.source import BundledRulebookSource
-from contract_analysis.tools.calculator import Calculator, CalculatorError
 from contract_analysis.validation.citations import validate_review_citations
 from contract_analysis.validation.coverage import compute_coverage_metrics, validate_rule_coverage
+from contract_analysis.validation.integrity import (
+    calculation_issues,
+    calculation_results_match as integrity_calculation_results_match,
+    synchronize_verification_mirrors,
+    validate_review_integrity,
+    verification_issues,
+)
 from contract_analysis.validation.metrics import citation_validation_metrics, review_coverage_metrics
 
 _FEEDBACK = StructuredReviewFeedback()
-_CALCULATOR = Calculator()
 _RULES = BundledRulebookSource()
 
 
@@ -179,134 +181,20 @@ def _preserve_human_resolution(state: ReviewState, findings: list[Finding]) -> l
     return preserved
 
 
-def _rule_id_issues(state: ReviewState, findings: list[Finding]) -> list[ValidationIssue]:
-    known = {rule.rule_id for rule in (state.get("review_rules") or [])}
-    issues: list[ValidationIssue] = []
-    for finding in findings:
-        ids = [finding.rule_id, *finding.rule_ids]
-        unknown = [rid for rid in ids if rid and rid not in known]
-        if unknown:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "unknown_rule", finding.finding_id, ",".join(unknown)),
-                    finding_id=finding.finding_id,
-                    rule_id=unknown[0],
-                    issue_type=IssueType.INCOMPLETE_ANALYSIS,
-                    explanation=f"Finding {finding.finding_id} cites unknown rule identifiers: {unknown}.",
-                    suggested_followup="Use only identifiers from the loaded general rulebook.",
-                    requires_human_review=False,
-                )
-            )
-        if not finding.finding_id or not finding.title or not finding.observation:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "finding_structure", finding.finding_id or "missing"),
-                    finding_id=finding.finding_id or None,
-                    rule_id=finding.rule_id,
-                    issue_type=IssueType.INCOMPLETE_ANALYSIS,
-                    explanation="Finding is missing a stable identifier, title, or observation.",
-                    suggested_followup="Return a complete finding structure.",
-                    requires_human_review=False,
-                )
-            )
-    return issues
-
-
 def calculation_results_match(recorded: str, computed: str) -> bool:
     """Treat numerically equal amounts as a match, including 12000 and 12000.00."""
-    recorded_text = str(recorded).strip()
-    computed_text = str(computed).strip()
-    try:
-        return Decimal(recorded_text) == Decimal(computed_text)
-    except (InvalidOperation, ValueError):
-        return recorded_text == computed_text
+    return integrity_calculation_results_match(recorded, computed)
 
 
-def _calculation_issues(findings: list[Finding]) -> list[ValidationIssue]:
-    issues: list[ValidationIssue] = []
-    for finding in findings:
-        for index, record in enumerate(finding.calculation_records):
-            try:
-                computed = _CALCULATOR.compute(record.operation, dict(record.input_values))
-            except (CalculatorError, KeyError, TypeError, ValueError) as exc:
-                issues.append(
-                    ValidationIssue(
-                        issue_id=stable_id("issue", "calculation", finding.finding_id, str(index)),
-                        finding_id=finding.finding_id,
-                        rule_id=finding.rule_id,
-                        issue_type=IssueType.UNSUPPORTED_CONCLUSION,
-                        explanation=f"Calculation {record.operation!r} could not be reproduced: {exc}.",
-                        suggested_followup="Recompute using the deterministic calculator and original inputs.",
-                        requires_human_review=False,
-                    )
-                )
-                continue
-            if not calculation_results_match(record.result, computed.result):
-                issues.append(
-                    ValidationIssue(
-                        issue_id=stable_id("issue", "calculation_mismatch", finding.finding_id, str(index)),
-                        finding_id=finding.finding_id,
-                        rule_id=finding.rule_id,
-                        issue_type=IssueType.UNSUPPORTED_CONCLUSION,
-                        explanation=(
-                            f"Recorded calculation result {record.result!r} does not match "
-                            f"the deterministic result {computed.result!r}."
-                        ),
-                        suggested_followup="Replace the recorded result with the calculator output.",
-                        requires_human_review=False,
-                    )
-                )
-    return issues
+def _calculation_issues(
+    findings: list[Finding],
+    state: ReviewState | None = None,
+) -> list[ValidationIssue]:
+    return calculation_issues(findings, state)
 
 
 def _verification_issues(state: ReviewState) -> list[ValidationIssue]:
-    issues: list[ValidationIssue] = []
-    findings = state.get("findings") or {}
-    for finding_id, result in (state.get("verification_results") or {}).items():
-        if finding_id not in findings:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "verification_orphan", finding_id),
-                    finding_id=finding_id,
-                    issue_type=IssueType.INCOMPLETE_ANALYSIS,
-                    explanation=f"Verification result references unknown finding {finding_id}.",
-                    suggested_followup="Associate verification with an existing finding_id.",
-                    requires_human_review=False,
-                )
-            )
-            continue
-        finding = findings[finding_id].current
-        finding_is_ambiguous = (
-            finding.status == FindingStatus.AMBIGUOUS
-            or finding.verification_status == Verdict.AMBIGUOUS
-            or result.verdict == Verdict.AMBIGUOUS
-        )
-        if finding_is_ambiguous:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "verification_ambiguous", finding_id),
-                    finding_id=finding_id,
-                    rule_id=finding.rule_id,
-                    issue_type=IssueType.AMBIGUITY,
-                    explanation=result.explanation or f"Finding {finding_id} remains ambiguous.",
-                    suggested_followup="Request human judgment if the ambiguity is material.",
-                    requires_human_review=True,
-                )
-            )
-        elif result.verdict in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
-            issues.append(
-                ValidationIssue(
-                    issue_id=stable_id("issue", "verification", finding_id, result.verdict.value),
-                    finding_id=finding_id,
-                    rule_id=finding.rule_id,
-                    issue_type=IssueType.UNSUPPORTED_CONCLUSION,
-                    explanation=result.explanation or f"Finding {finding_id} is {result.verdict.value}.",
-                    suggested_followup="Investigate additional source text or revise the finding.",
-                    requires_human_review=result.verdict == Verdict.UNSUPPORTED
-                    and finding.severity.value in {"HIGH", "CRITICAL"},
-                )
-            )
-    return issues
+    return verification_issues(state)
 
 
 def investigation_still_required(ctx: dict[str, Any]) -> bool:
@@ -317,16 +205,40 @@ def investigation_still_required(ctx: dict[str, Any]) -> bool:
     return bool(ctx.get("needs_additional_investigation") and investigation_ids)
 
 
+def _human_judgment_requested(ctx: dict[str, Any], issues: list[ValidationIssue]) -> bool:
+    if ctx.get("needs_human_judgment"):
+        return True
+    if any(str(item).strip() for item in (ctx.get("human_review_questions") or [])):
+        return True
+    return any(
+        issue.requires_human_review or issue.issue_type in HUMAN_ISSUE_TYPES for issue in issues
+    )
+
+
+def _is_semantic_verification_issue(issue: ValidationIssue) -> bool:
+    return issue.issue_type == IssueType.UNSUPPORTED_CONCLUSION and str(
+        issue.suggested_followup
+    ).startswith("SEMANTIC_REASSESSMENT:")
+
+
 def _choose_validate_route(state: ReviewState, issues: list[ValidationIssue]) -> str:
-    if any(issue.issue_type in CORRECTABLE_ISSUE_TYPES and not issue.requires_human_review for issue in issues):
-        return "review_agent"
     ctx = state.get("observability_context") or {}
+    human_requested = _human_judgment_requested(ctx, issues)
+    blocking = [
+        issue
+        for issue in issues
+        if issue.issue_type in CORRECTABLE_ISSUE_TYPES and not issue.requires_human_review
+    ]
+    if human_requested:
+        blocking = [
+            issue for issue in blocking if not _is_semantic_verification_issue(issue)
+        ]
+    if blocking:
+        return "review_agent"
     if investigation_still_required(ctx):
         return "review_agent"
     pending = pending_review_items(state)
-    if pending or ctx.get("needs_human_judgment") or any(
-        issue.requires_human_review or issue.issue_type in HUMAN_ISSUE_TYPES for issue in issues
-    ):
+    if pending or human_requested:
         return "prepare_human_review"
     if ctx.get("review_complete") or not issues:
         return "generate_report"
@@ -678,29 +590,30 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
     instrument = _instrument(config)
     span_cm = instrument.node(operation="validate_review") if instrument is not None else _null_cm()
     with span_cm:
+        synced_findings = synchronize_verification_mirrors(
+            state.get("findings") or {},
+            state.get("verification_results") or {},
+        )
+        working_state: ReviewState = dict(state)  # type: ignore[assignment]
+        working_state["findings"] = synced_findings
         citation_issues: list[ValidationIssue] = []
         coverage_issues: list[ValidationIssue] = []
         if instrument is not None:
             with instrument.citation_validation() as span:
-                citation_issues = validate_review_citations(state)
+                citation_issues = validate_review_citations(working_state)
                 instrument.record_citation_validation(
-                    span, citation_validation_metrics({**state, "validation_issues": {
+                    span, citation_validation_metrics({**working_state, "validation_issues": {
                         issue.issue_id: issue for issue in citation_issues
                     }})
                 )
             with instrument.rule_coverage_validation() as span:
-                coverage_issues = validate_rule_coverage(state)
-                instrument.record_rule_coverage(span, review_coverage_metrics(state))
+                coverage_issues = validate_rule_coverage(working_state)
+                instrument.record_rule_coverage(span, review_coverage_metrics(working_state))
         else:
-            citation_issues = validate_review_citations(state)
-            coverage_issues = validate_rule_coverage(state)
+            citation_issues = validate_review_citations(working_state)
+            coverage_issues = validate_rule_coverage(working_state)
 
-        findings = [record.current for record in (state.get("findings") or {}).values()]
-        extra = [
-            *_rule_id_issues(state, findings),
-            *_calculation_issues(findings),
-            *_verification_issues(state),
-        ]
+        extra = validate_review_integrity(working_state)
         merged: dict[str, ValidationIssue] = {}
         for issue in [*citation_issues, *coverage_issues, *extra]:
             merged[issue.issue_id] = issue
@@ -724,7 +637,7 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             (item for item in merged.values() if item.issue_id in current_ids),
             key=lambda item: item.issue_id,
         )
-        working: ReviewState = dict(state)  # type: ignore[assignment]
+        working: ReviewState = dict(working_state)  # type: ignore[assignment]
         working["validation_issues"] = {issue.issue_id: issue for issue in issues}
         route = _choose_validate_route(working, issues)
         feedback = _FEEDBACK.feedback_for_issues(issues) if route == "review_agent" else ""
@@ -760,6 +673,7 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
             metrics = metrics.model_copy(update={"validation_passes": metrics.validation_passes + 1})
         _ = compute_coverage_metrics(working)
         updates = {
+            "findings": synced_findings,
             "validation_issues": merged,
             "validation_feedback": feedback,
             "phase": AnalysisPhase.VALIDATE_REVIEW,

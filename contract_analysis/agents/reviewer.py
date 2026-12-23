@@ -23,9 +23,11 @@ from contract_analysis.core.models import (
     Document,
     ExecutionMetrics,
     FindingStatus,
+    HumanResolutionStatus,
     ReviewTurn,
     ToolCall,
     Verdict,
+    current_semantic_verification,
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.tools.review import review_tool_schemas
@@ -112,25 +114,51 @@ def _merged_coverage_gaps(state: ReviewState, materialized: dict[str, Any]) -> l
     )
 
 
-def _investigation_ids(findings: list) -> list[str]:
+def _verification_map(verification_results: list | dict | None) -> dict:
+    if not verification_results:
+        return {}
+    if isinstance(verification_results, dict):
+        return verification_results
+    return {
+        item.finding_id: item
+        for item in verification_results
+        if getattr(item, "finding_id", None)
+    }
+
+
+def _investigation_ids(findings: list, verification_results: list | dict | None = None) -> list[str]:
     ids: list[str] = []
+    results = _verification_map(verification_results)
     for finding in findings:
-        if finding.status == FindingStatus.AMBIGUOUS or finding.verification_status == Verdict.AMBIGUOUS:
+        if finding.status == FindingStatus.AMBIGUOUS:
             continue
+        if finding.human_resolution == HumanResolutionStatus.PENDING:
+            continue
+        if any("?" in item for item in finding.missing_information if str(item).strip()):
+            continue
+        verdict = current_semantic_verification(finding, results)
         if finding.status == FindingStatus.UNVERIFIED:
             ids.append(finding.finding_id)
-        elif finding.verification_status in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
+        elif verdict in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}:
             ids.append(finding.finding_id)
     return ids
 
 
 def _human_ids(findings: list) -> list[str]:
-    return [
-        finding.finding_id
-        for finding in findings
-        if finding.status == FindingStatus.AMBIGUOUS
-        or finding.verification_status == Verdict.AMBIGUOUS
-    ]
+    ids: list[str] = []
+    for finding in findings:
+        if finding.human_resolution in {
+            HumanResolutionStatus.ACCEPTED,
+            HumanResolutionStatus.PROVIDED,
+            HumanResolutionStatus.UNRESOLVED,
+        }:
+            continue
+        if finding.human_resolution == HumanResolutionStatus.PENDING:
+            ids.append(finding.finding_id)
+            continue
+        if any("?" in item for item in finding.missing_information if str(item).strip()):
+            ids.append(finding.finding_id)
+    return ids
 
 
 def _classify_kind(
@@ -419,12 +447,14 @@ class ReviewAgent:
         )
         findings = materialized["findings"]
         coverage = _merged_coverage_gaps(state, materialized)
-        investigation_ids = _investigation_ids(findings)
+        investigation_ids = _investigation_ids(
+            findings, materialized.get("verification_results")
+        )
         human_ids = _human_ids(findings)
         questions = [q for q in draft.human_review_questions if str(q).strip()]
         for finding in findings:
             for item in finding.missing_information:
-                if item not in questions and finding.status == FindingStatus.AMBIGUOUS:
+                if item not in questions and "?" in item:
                     questions.append(item)
         status = draft.review_status.value
         needs_human = bool(

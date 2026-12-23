@@ -1,0 +1,74 @@
+{
+  "policy_id": "expanded",
+  "policy_version": "expanded-v1",
+  "display_name": "Expanded adjudicated liability and notice policy",
+  "dataset": "contract_analysis_golden_set",
+  "dataset_version": "1.0",
+  "includes_original_targets": true,
+  "original_expected_issue_count": 16,
+  "supplemental_liability_targets": 9,
+  "supplemental_notice_targets": 9,
+  "expected_issue_count": 34,
+  "exhaustive_issue_universe": false,
+  "compute_precision": true,
+  "compute_recall": true,
+  "compute_f1": true,
+  "primary_metrics": [
+    "expanded_precision",
+    "expanded_recall",
+    "expanded_f1"
+  ],
+  "strict_precision": {
+    "indeterminate_counts_as_non_match": true,
+    "rejected_counts_as_non_match": true,
+    "pending_adjudication_excluded_from_final_score": true
+  },
+  "supplemental_scope": {
+    "liability": "Identify confidentiality exposure beyond the general liability cap in the eight later templates that contain the shared carve-out and in Technology Services. Inventory Processing uses a different liability design and is scored on its original targets.",
+    "notice": "Identify acknowledgment-dependent notice mechanics and/or missing delivery or contact details as one combined notice-administration issue in each of the nine later templates. The three previously supplied contracts are outside this narrow notice-policy test."
+  },
+  "document_expected_counts": {
+    "ambiguous_technology_services_agreement.pdf": 7,
+    "clean_master_services_agreement.pdf": 0,
+    "data_operations_services_agreement.pdf": 3,
+    "equipment_monitoring_agreement.pdf": 2,
+    "field_support_agreement.pdf": 2,
+    "asset_tracking_agreement.pdf": 3,
+    "workflow_maintenance_agreement.pdf": 3,
+    "records_conversion_agreement.pdf": 2,
+    "catalog_management_agreement.pdf": 3,
+    "platform_assistance_agreement.pdf": 3,
+    "inventory_processing_agreement.pdf": 3,
+    "customer_analytics_agreement.pdf": 3
+  },
+  "matching": {
+    "unit": "underlying_contractual_issue",
+    "require_evidence_overlap": true,
+    "count_issue_once_across_rule_ids": true,
+    "ignore_finding_titles": true,
+    "ignore_generated_finding_ids": true
+  },
+  "additional_findings": {
+    "automatic_false_positive": false,
+    "automatic_true_positive": false,
+    "hold_for_adjudication": true
+  },
+  "true_negatives": {
+    "defined": false,
+    "reason": "A finite true-negative issue universe was not defined for the expanded policy."
+  },
+  "documented_historical_baseline": {
+    "source": "evals/evals.md",
+    "not_a_new_measurement": true,
+    "expanded_precision": 0.875,
+    "expanded_precision_fraction": "21/24",
+    "expanded_recall": 0.618,
+    "expanded_recall_fraction": "21/34",
+    "expanded_f1": 0.724
+  },
+  "notes": [
+    "Keep expanded scores labeled separately from original targeted recall.",
+    "Supplemental targets must be applied to every matching document in scope, including misses.",
+    "Detailed expected findings belong in an externally supplied expanded key. This file is scoring-policy metadata only."
+  ]
+}

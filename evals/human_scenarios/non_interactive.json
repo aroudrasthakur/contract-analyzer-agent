@@ -1,0 +1,5 @@
+{
+  "scenario_id": "non_interactive",
+  "description": "Stop at the first human-review interrupt and preserve the checkpoint.",
+  "resume": false
+}

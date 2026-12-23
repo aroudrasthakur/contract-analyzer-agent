@@ -1,5 +1,6 @@
-"""Lightweight comparison of structured reports against externally supplied expected findings."""
+"""Evaluation helpers: lightweight report comparison and the reproducible harness."""
 
 from contract_analysis.evaluation.compare import EvaluationResult, evaluate_report
+from contract_analysis.evaluation.scoring import ScoreCard, score_run
 
-__all__ = ["EvaluationResult", "evaluate_report"]
+__all__ = ["EvaluationResult", "ScoreCard", "evaluate_report", "score_run"]

@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { humanizeReportText, humanizeToken, severityClass, statusLabel } from "./format";
+import { useState } from "react";
+import { citationValidity, displayStatus, humanizeReportText, humanizeToken, severityClass, statusLabel } from "./format";
 import type { Finding, HumanDecision, ReportView as ReportViewData } from "./types";
 
 export default function ReportView({
@@ -15,8 +15,10 @@ export default function ReportView({
 }) {
   const report = view.report;
   const [readableOpen, setReadableOpen] = useState(false);
-  const findings = useMemo(() => uniqueFindings(view), [view]);
-  const riskLevel = view.risk_detail?.overall_level || highestSeverity(findings);
+  const substantiatedRisk = view.risk_detail?.overall_level || "NONE";
+  const unresolvedRisk = view.risk_detail?.highest_unresolved_severity || "NONE";
+  const overviewSeverity = highestOf(substantiatedRisk, unresolvedRisk);
+  const status = displayStatus(view.run_status, report.overall_analysis_status);
 
   return (
     <div className="report-view">
@@ -41,12 +43,15 @@ export default function ReportView({
         </section>
       ) : null}
 
-      <section className={`report-box report-overview ${severityClass(riskLevel)}`}>
+      <section className={`report-box report-overview ${severityClass(overviewSeverity)}`}>
         <h2>Overview</h2>
         <dl className="report-facts">
           <div><dt>Contract</dt><dd>{report.filename}</dd></div>
-          <div><dt>Status</dt><dd>{statusLabel(report.overall_analysis_status)}</dd></div>
-          <div><dt>Overall risk</dt><dd className={`sev-${riskLevel}`}>{humanizeToken(riskLevel)}</dd></div>
+          <div><dt>Status</dt><dd>{statusLabel(status)}</dd></div>
+          <div><dt>Execution status</dt><dd>{statusLabel(view.run_status)}</dd></div>
+          <div><dt>Analytical resolution</dt><dd>{statusLabel(report.overall_analysis_status)}</dd></div>
+          <div><dt>Highest substantiated commercial risk</dt><dd className={`sev-${substantiatedRisk}`}>{humanizeToken(substantiatedRisk)}</dd></div>
+          <div><dt>Highest unresolved material issue</dt><dd className={`sev-${unresolvedRisk}`}>{humanizeToken(unresolvedRisk)}</dd></div>
           <div><dt>Contract type</dt><dd>{humanizeToken(report.classification.primary_type)}</dd></div>
           <div><dt>Classification confidence</dt><dd>{humanizeToken(report.classification.confidence)}</dd></div>
           <div><dt>Parties</dt><dd>{view.parties?.length ? view.parties.join(", ") : "Not identified"}</dd></div>
@@ -107,13 +112,29 @@ export default function ReportView({
       </section>
 
       <section className="report-box">
-        <h2>Human decisions</h2>
+        <h2>Human interpretations and decisions</h2>
+        <p className="muted">Recorded human interpretations are separate from original contractual evidence.</p>
         {report.human_decisions.length ? (
           report.human_decisions.map((decision) => <DecisionCard key={decision.review_id} decision={decision} />)
         ) : (
           <p className="muted">None recorded.</p>
         )}
       </section>
+
+      {report.rule_coverage?.length ? (
+        <section className="report-box">
+          <h2>Rule coverage</h2>
+          <p className="muted">Rule coverage records whether rules were evaluated. It does not measure semantic verification or contractual correctness.</p>
+          <ul className="report-list">
+            {report.rule_coverage.map((entry) => (
+              <li key={entry.rule_id}>
+                {entry.rule_id}: {entry.evaluated ? "evaluated" : "not evaluated"}
+                {entry.finding_ids.length ? ` · findings ${entry.finding_ids.join(", ")}` : ""}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {view.extraction_quality?.length || report.extraction_warnings.length ? (
         <section className="report-box">
@@ -163,7 +184,10 @@ function FindingCard({
         <p className="report-finding-meta">
           <span className={`status-${finding.status}`}>{humanizeToken(finding.status)}</span>
           <span className={`sev-${finding.severity}`}>{humanizeToken(finding.severity)} severity</span>
-          {finding.verification_status ? <span>{humanizeToken(finding.verification_status)}</span> : null}
+          <span>{finding.verification_status ? humanizeToken(finding.verification_status) : "Not reviewed"}</span>
+          <span>Citation {humanizeToken(citationValidity(finding))}</span>
+          <span>Interpretation {humanizeToken(finding.interpretation_status || "NOT_REQUIRED")}</span>
+          <span>Human {humanizeToken(finding.human_resolution || "NOT_REQUIRED")}</span>
         </p>
       </header>
       <p>{finding.observation}</p>
@@ -203,29 +227,9 @@ function DecisionCard({ decision }: { decision: HumanDecision }) {
   );
 }
 
-function uniqueFindings(view: ReportViewData): Finding[] {
-  const seen = new Set<string>();
-  const findings: Finding[] = [];
-  for (const group of [
-    view.report.financial_findings,
-    view.report.lifecycle_findings,
-    view.report.obligations_findings,
-    view.report.legal_risk_findings,
-    view.report.completeness_findings,
-    view.report.unresolved_findings,
-  ]) {
-    for (const finding of group) {
-      if (seen.has(finding.finding_id)) continue;
-      seen.add(finding.finding_id);
-      findings.push(finding);
-    }
-  }
-  return findings;
-}
-
-function highestSeverity(findings: Finding[]): string {
+function highestOf(left: string, right: string): string {
   const order = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"];
-  return order.find((level) => findings.some((finding) => finding.severity === level)) || "NONE";
+  return order.find((level) => level === left || level === right) || "NONE";
 }
 
 function humanizeCalculation(value: string): string {

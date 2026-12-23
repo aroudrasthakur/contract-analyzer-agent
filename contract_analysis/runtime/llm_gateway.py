@@ -87,6 +87,16 @@ def responses_request_input(
             delta = messages[last_assistant + 1 :]
             if delta:
                 return previous, conversation_to_responses_input(delta)
+            # Keep provider continuity. Do not resend the complete history.
+            return previous, [
+                {
+                    "role": "user",
+                    "content": (
+                        "Continue from the current analysis state. "
+                        "The complete contract remains in the original conversation prefix."
+                    ),
+                }
+            ]
     return None, conversation_to_responses_input(messages)
 
 
@@ -313,11 +323,12 @@ class OpenAIReviewModel:
         *,
         model: str,
         tools: list[dict[str, object]] | None = None,
-        purpose: str = "review_agent",
+        purpose: str = "initial_review",
         iteration: int | None = None,
         request_kind: str = "initial",
         previous_response_id: str | None = None,
         prompt_cache_key: str | None = None,
+        validation_issue: str | None = None,
     ) -> ReviewTurn:
         requested = (model or "").strip() or self._model
         if requested != self._model:
@@ -332,6 +343,7 @@ class OpenAIReviewModel:
             request_kind=request_kind,
             previous_response_id=previous_response_id,
             prompt_cache_key=prompt_cache_key,
+            validation_issue=validation_issue,
         )
         turn, outcome = review_turn_from_provider(completion)
         self.last_transport_outcome = outcome
@@ -352,11 +364,12 @@ class OpenAIReviewModel:
         messages: list[ConversationMessage],
         *,
         tools: list[dict[str, object]] | None = None,
-        purpose: str = "review_agent",
+        purpose: str = "initial_review",
         iteration: int | None = None,
         request_kind: str = "initial",
         previous_response_id: str | None = None,
         prompt_cache_key: str | None = None,
+        validation_issue: str | None = None,
     ) -> Any:
         use_responses = _supports_reasoning_effort(self._model)
         continuation_id = None
@@ -366,13 +379,16 @@ class OpenAIReviewModel:
             )
         else:
             openai_messages = conversation_to_openai_messages(messages)
-        estimated_input = estimate_tokens_from_messages(messages)
+        estimated_input = estimate_tokens_from_messages(openai_messages)
         started_wall = datetime.now(timezone.utc)
         started = time.perf_counter()
         instrumentation = self._instrumentation
         span_inputs: dict[str, Any] = {
             "message_count": len(messages),
+            "request_item_count": len(openai_messages),
             "tool_count": len(tools or []),
+            "used_previous_response_id": bool(continuation_id),
+            "estimated_input_tokens": estimated_input,
         }
         tracer = getattr(instrumentation, "tracer", None) if instrumentation is not None else None
         if tracer is not None and getattr(tracer, "content_mode", False):
@@ -385,6 +401,7 @@ class OpenAIReviewModel:
                 attempt=1,
                 request_kind=request_kind,
                 inputs=span_inputs,
+                validation_issue=validation_issue,
             )
             if instrumentation is not None
             else _null_span()
@@ -402,6 +419,9 @@ class OpenAIReviewModel:
                     "message_count": len(messages),
                     "tool_count": len(tools or []),
                     "estimated_input_tokens": estimated_input,
+                    "used_previous_response_id": bool(continuation_id),
+                    "request_item_count": len(openai_messages),
+                    "validation_issue": validation_issue,
                     "started_at": started_wall.isoformat(),
                 },
             )
@@ -459,7 +479,7 @@ class OpenAIReviewModel:
                 )
                 self._collector.record_llm(
                     success=True,
-                    retry=request_kind == "retry",
+                    retry=request_kind in {"retry", "repair"},
                     duration_seconds=duration,
                     input_tokens=usage.input_tokens,
                     output_tokens=usage.output_tokens,
@@ -469,8 +489,23 @@ class OpenAIReviewModel:
                     cost_usd=cost,
                     model=usage.model_name or self._model,
                     assumptions=price_assumptions(usage.model_name or self._model),
-                    correction=purpose in {"correction", "structured_repair"},
-                    reassessment=purpose == "reassessment",
+                    correction=purpose
+                    in {
+                        "correction",
+                        "structured_repair",
+                        "schema_repair",
+                        "business_correction",
+                        "semantic_correction",
+                    },
+                    reassessment=purpose in {"reassessment", "human_reassessment"},
+                )
+                _record_trace_stats(
+                    instrumentation,
+                    retry=request_kind in {"retry", "repair"},
+                    failed=False,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cost_usd=cost,
                 )
                 if span is not None:
                     self._finish_model_span(
@@ -484,6 +519,7 @@ class OpenAIReviewModel:
                         purpose=purpose,
                         request_kind=request_kind,
                         outcome="success",
+                        validation_issue=validation_issue,
                     )
                 if self._logger is not None:
                     self._logger.emit(
@@ -504,6 +540,11 @@ class OpenAIReviewModel:
                             "tool_call_count": tool_call_count,
                             "ended_at": ended_wall.isoformat(),
                             "usage_source": "provider" if usage.available else "unavailable",
+                            "validation_issue": validation_issue,
+                            "cached_input_tokens": usage.cached_input_tokens,
+                            "reasoning_tokens": usage.reasoning_tokens,
+                            "estimated_cost_usd": cost,
+                            "duration_ms": duration * 1000,
                         },
                     )
                 return completion
@@ -512,7 +553,7 @@ class OpenAIReviewModel:
             category = categorize_error(exc)
             self._collector.record_llm(
                 success=False,
-                retry=request_kind == "retry",
+                retry=request_kind in {"retry", "repair"},
                 duration_seconds=duration,
                 input_tokens=None,
                 output_tokens=None,
@@ -522,6 +563,14 @@ class OpenAIReviewModel:
                 cost_usd=None,
                 model=self._model,
                 assumptions=price_assumptions(self._model),
+            )
+            _record_trace_stats(
+                instrumentation,
+                retry=request_kind in {"retry", "repair"},
+                failed=True,
+                input_tokens=None,
+                output_tokens=None,
+                cost_usd=None,
             )
             self._collector.record_provider_error(category)
             if self._logger is not None:
@@ -552,6 +601,7 @@ class OpenAIReviewModel:
         purpose: str,
         request_kind: str,
         outcome: str,
+        validation_issue: str | None = None,
     ) -> None:
         try:
             span.add_metadata(
@@ -570,6 +620,7 @@ class OpenAIReviewModel:
                     "response_status": outcome,
                     "request_purpose": purpose,
                     "request_kind": request_kind,
+                    "validation_issue": validation_issue,
                     "estimated_cost_usd": cost,
                     "cost_source": COST_SOURCE if cost is not None else None,
                     "price_assumptions": price_assumptions(usage.model_name or self._model),
@@ -586,6 +637,35 @@ class OpenAIReviewModel:
             )
         except Exception:  # noqa: BLE001
             span.tracer.stats.record_internal_error()
+
+
+def _record_trace_stats(
+    instrumentation: Any | None,
+    *,
+    retry: bool,
+    failed: bool,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    cost_usd: float | None,
+) -> None:
+    tracer = getattr(instrumentation, "tracer", None) if instrumentation is not None else None
+    stats = getattr(tracer, "stats", None)
+    if stats is None:
+        return
+    try:
+        stats.record_llm(
+            retry=retry,
+            failed=failed,
+            structured_failure=False,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+            concurrent=1,
+        )
+    except Exception:  # noqa: BLE001
+        recorder = getattr(stats, "record_internal_error", None)
+        if recorder is not None:
+            recorder()
 
 
 def _transport_error_category(outcome: str) -> str | None:

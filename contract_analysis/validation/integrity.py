@@ -110,6 +110,64 @@ def validate_review_integrity(state: ReviewState) -> list[ValidationIssue]:
     return issues
 
 
+def repair_deterministic_calculations(
+    findings: Mapping[str, FindingRecord],
+) -> dict[str, FindingRecord]:
+    """Replace recorded results that Python can recompute from stored operands."""
+    repaired: dict[str, FindingRecord] = {}
+    for finding_id, record in findings.items():
+        current = record.current
+        changed = False
+        updated_records: list[CalculationRecord] = []
+        for item in current.calculation_records:
+            operation = (item.operation or "").strip().lower()
+            if (
+                not operation
+                or operation not in REGISTERED_CALCULATOR_OPERATIONS
+                or not item.input_values
+            ):
+                updated_records.append(item)
+                continue
+            missing = [
+                name
+                for name in _REQUIRED_OPERANDS.get(operation, ())
+                if not str(item.input_values.get(name, "")).strip()
+            ]
+            if missing:
+                updated_records.append(item)
+                continue
+            try:
+                computed = _CALCULATOR.compute(operation, dict(item.input_values))
+            except (CalculatorError, KeyError, TypeError, ValueError):
+                updated_records.append(item)
+                continue
+            updates: dict[str, Any] = {}
+            if str(item.result).strip() and not calculation_results_match(
+                item.result, computed.result
+            ):
+                updates["result"] = computed.result
+            if not (item.unit or "").strip() and (computed.unit or "").strip():
+                updates["unit"] = computed.unit
+            if not (item.currency or "").strip() and (computed.currency or "").strip():
+                updates["currency"] = computed.currency
+            if updates:
+                updated_records.append(item.model_copy(update=updates))
+                changed = True
+            else:
+                updated_records.append(item)
+        if changed:
+            repaired[finding_id] = record.model_copy(
+                update={
+                    "current": current.model_copy(
+                        update={"calculation_records": updated_records}
+                    )
+                }
+            )
+        else:
+            repaired[finding_id] = record
+    return repaired
+
+
 def calculation_issues(
     findings: list[Finding],
     state: ReviewState | None = None,

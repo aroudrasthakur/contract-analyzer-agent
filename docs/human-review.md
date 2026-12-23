@@ -150,9 +150,9 @@ Example: accept the 90-day notice period and explain that Section 9.2 controls.
 2. `validate_human_decision` checks the review identifier, requires the selected text to be one of the listed alternatives, and requires a justification.
 3. The `HumanDecision` is stored in `human_decisions`, keyed by `review_id`.
 4. Each related finding is revised. `human_resolution` becomes `ACCEPTED`. The previous finding is appended to revision history.
-5. Because the decision type is `ACCEPT_INTERPRETATION`, the graph routes to `review_agent` for reassessment.
+5. The listed interpretation and its consequences were already evaluated, so Python records the decision and continues without another reviewer call unless the resume also supplies new material information.
 
-Python records the human judgment. It does not rewrite the original quotations or automatically change the finding's `AMBIGUOUS` status. The later model turn can update the analytical findings after reading the decision.
+Python records the human judgment. It does not rewrite the original quotations or automatically change the finding's `AMBIGUOUS` status. The accepted interpretation remains distinguishable from the original contractual evidence.
 
 ### Provide an alternative interpretation
 
@@ -161,7 +161,7 @@ Example: the reviewer writes that the 90-day clause applies only after the first
 1. Validation requires a non-blank `selected_interpretation` and a justification. The text does not have to match a listed option.
 2. The decision is stored the same way as an acceptance.
 3. Related findings are revised with `human_resolution: PROVIDED`.
-4. The graph routes to `review_agent` for reassessment.
+4. If the supplied reading was not among the previously evaluated options, or the resume includes additional material information, the graph routes to `review_agent` for targeted reassessment.
 
 This is the path for a reading that is not among the options the review package listed.
 
@@ -196,13 +196,16 @@ flowchart TD
   kind -->|Accept| accepted[Mark ACCEPTED]
   kind -->|Provide interpretation| provided[Mark PROVIDED]
   kind -->|Leave unresolved| unresolved[Mark UNRESOLVED]
-  accepted --> reassess[review_agent reassessment]
-  provided --> reassess
+  accepted --> recorded[Record decision in Python]
+  provided --> newinfo{New material interpretation?}
+  newinfo -->|Yes| reassess[review_agent reassessment]
+  newinfo -->|No| recorded
+  recorded --> pending{Other questions pending?}
   reassess --> validate[validate_review]
   validate --> more{Further issues?}
   more -->|Yes| reviewLoop[Continue review or human review]
   more -->|No| report[generate_report]
-  unresolved --> pending{Other questions pending?}
+  unresolved --> pending
   pending -->|Yes| prepare
   pending -->|No| report
 ```
@@ -211,12 +214,13 @@ flowchart TD
 
 | Decisions in this resume | Next action |
 |--------------------------|-------------|
-| Any `ACCEPT_INTERPRETATION` or `PROVIDE_INTERPRETATION` | Reinvoke `review_agent` |
+| `ACCEPT_INTERPRETATION` of a previously evaluated option, with no new material information | Record the decision; continue without a reviewer call |
+| `PROVIDE_INTERPRETATION` that supplies a reading not already evaluated, or any decision with additional material information | Reinvoke `review_agent` for targeted reassessment |
 | Only `LEAVE_UNRESOLVED`, and other questions remain | Return to `prepare_human_review` |
 | Only `LEAVE_UNRESOLVED`, and no questions remain | `generate_report` |
 | Invalid or missing decision | Return to `human_review_interrupt` |
 
-An acceptance or a provided interpretation takes priority over remaining questions. The model reassesses first. After that reassessment and validation, any still-open questions can return to human review.
+Recording a decision does not itself force a model call. Targeted reassessment runs only when genuinely new material information requires semantic evaluation. After that reassessment and validation, any still-open questions can return to human review.
 
 `route_after_human_decisions` in `graph/routing.py` follows the stored `human_route`. If that value is absent, it sends an invalid decision back to the interrupt, sends a reassessment case to `review_agent` when `human_requires_reassessment` is set, otherwise returns to prepare when items remain pending, and otherwise generates the report.
 

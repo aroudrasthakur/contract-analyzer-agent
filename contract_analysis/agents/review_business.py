@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from contract_analysis.agents.review_context import has_accepted_review_baseline
 from contract_analysis.agents.review_schemas import StructuredReview
 from contract_analysis.core.models import FindingStatus, Severity
 from contract_analysis.core.state import ReviewState
@@ -22,13 +23,8 @@ _MISSING_LANGUAGE = re.compile(
 
 
 def is_correction_turn(state: ReviewState) -> bool:
-    if (state.get("validation_feedback") or "").strip():
-        return True
-    if state.get("human_decisions"):
-        return True
-    if state.get("rule_applicability") or state.get("rule_outcomes") or state.get("findings"):
-        return True
-    return False
+    """Partial updates are allowed only after a complete initial review is stored."""
+    return has_accepted_review_baseline(state)
 
 
 def validate_review_business(

@@ -35,9 +35,10 @@ def test_reviewer_system_prompt_core_is_assembled() -> None:
     assert "Every field in the schema is required" in REVIEWER_SYSTEM_PROMPT
     assert "applicability_reason is mandatory for every rule" in REVIEWER_SYSTEM_PROMPT
     assert "MISSING and NOT_APPLICABLE findings use severity NONE or LOW only" in REVIEWER_SYSTEM_PROMPT
-    assert "Use a tool only when a required quotation, page text, or calculation is not already available" in (
+    assert "Do not call lookup_page or find_exact_text when the needed quotation or page text is already present" in (
         REVIEWER_SYSTEM_PROMPT
     )
+    assert "Use calculate only for a material computed claim" in REVIEWER_SYSTEM_PROMPT
     assert "return the completed structured review instead of another tool call" in REVIEWER_SYSTEM_PROMPT
     assert "Financial Analysis Agent" not in REVIEWER_SYSTEM_PROMPT
     assert "Verification Agent" not in REVIEWER_SYSTEM_PROMPT

@@ -8,13 +8,18 @@ from typing import Any, Mapping
 from contract_analysis.core.models import (
     Finding,
     FindingStatus,
-    HumanResolutionStatus,
     RiskAggregation,
     Severity,
     SpecialistRole,
     Verdict,
+    current_semantic_verification,
 )
 from contract_analysis.core.state import ReviewState
+from contract_analysis.reporting.canonical import (
+    finding_is_unresolved_material,
+    highest_severity,
+    material_or_any,
+)
 from contract_analysis.reporting.sorting import category_for_rule, sort_findings
 from contract_analysis.rules.registry import RULE_PREFIX_TO_ROLE
 from contract_analysis.validation.policy import PolicyOutcome, evaluate_company_policies
@@ -40,6 +45,8 @@ class DetailedRiskAggregation:
     unresolved_ambiguity_ids: list[str] = field(default_factory=list)
     missing_information_ids: list[str] = field(default_factory=list)
     overall_level_finding_ids: list[str] = field(default_factory=list)
+    highest_unresolved_severity: Severity = Severity.NONE
+    unresolved_severity_finding_ids: list[str] = field(default_factory=list)
     groups: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
@@ -73,10 +80,9 @@ def _role_for_finding(finding: Finding) -> SpecialistRole:
 
 
 def _verdict_for(state: Mapping[str, Any], finding: Finding) -> Verdict | None:
-    result = (state.get("verification_results") or {}).get(finding.finding_id)
-    if result is not None:
-        return result.verdict
-    return finding.verification_status
+    return current_semantic_verification(
+        finding, state.get("verification_results") or {}
+    )
 
 
 def _is_verified_risk(
@@ -166,7 +172,7 @@ def _aggregate_review_risks(state: ReviewState) -> DetailedRiskAggregation:
         role = _role_for_finding(finding)
         buckets[role].findings.append(finding)
 
-        if finding.status == FindingStatus.AMBIGUOUS or verdict == Verdict.AMBIGUOUS:
+        if finding_is_unresolved_material(finding):
             ambiguities.append(finding)
         if finding.status == FindingStatus.MISSING or finding.missing_information:
             missing.append(finding)
@@ -223,6 +229,18 @@ def _aggregate_review_risks(state: ReviewState) -> DetailedRiskAggregation:
         elif finding.severity == overall and overall != Severity.NONE:
             overall_ids.append(finding.finding_id)
 
+    unresolved_material = []
+    seen_unresolved: set[str] = set()
+    for finding in sort_findings(findings):
+        if finding.finding_id in seen_unresolved:
+            continue
+        if finding_is_unresolved_material(finding):
+            unresolved_material.append(finding)
+            seen_unresolved.add(finding.finding_id)
+    unresolved_level, unresolved_ids = highest_severity(
+        material_or_any(unresolved_material)
+    )
+
     policy_failures = [
         f"{o.policy_id}: {o.explanation}"
         for o in evaluate_company_policies(state)
@@ -246,5 +264,7 @@ def _aggregate_review_risks(state: ReviewState) -> DetailedRiskAggregation:
         unresolved_ambiguity_ids=sorted({f.finding_id for f in ambiguities}),
         missing_information_ids=sorted({f.finding_id for f in missing}),
         overall_level_finding_ids=overall_ids,
+        highest_unresolved_severity=unresolved_level,
+        unresolved_severity_finding_ids=unresolved_ids,
         groups=groups,
     )

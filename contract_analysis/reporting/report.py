@@ -9,8 +9,16 @@ from contract_analysis.core.models import (
     ContractType,
     ExecutionMetrics,
     Finding,
+    current_semantic_verification,
 )
 from contract_analysis.core.state import ReviewState
+from contract_analysis.human_review.prepare import pending_review_items
+from contract_analysis.reporting.canonical import (
+    canonical_finding,
+    canonical_findings,
+    established_parties,
+    finding_citation_validity,
+)
 from contract_analysis.reporting.risks import aggregate_risks_detailed
 from contract_analysis.reporting.sorting import (
     category_for_rule,
@@ -62,8 +70,11 @@ def build_report(state: ReviewState) -> ContractReport:
 
     classification = resolve_classification(state)
     metrics = compute_coverage_metrics(state)
-    all_findings = [rec.current for rec in (state.get("findings") or {}).values()]
+    all_findings = canonical_findings(state)
     verified, unresolved = partition_verified_findings(state)
+    results = state.get("verification_results") or {}
+    verified = [canonical_finding(finding, results) for finding in verified]
+    unresolved = [canonical_finding(finding, results) for finding in unresolved]
     execution_metrics = state.get("execution_metrics") or ExecutionMetrics()
 
     report = ContractReport(
@@ -97,25 +108,30 @@ def build_report(state: ReviewState) -> ContractReport:
 def build_report_view(state: ReviewState) -> ReportView:
     report = build_report(state)
     document = state.get("document")
-    findings = [rec.current for rec in (state.get("findings") or {}).values()]
-    parties: list[str] = []
+    findings = canonical_findings(state)
+    parties = established_parties(state)
     calculations: list[str] = []
     evidence_refs: list[str] = []
     findings_by_category: dict[str, list[Finding]] = {}
+    issues = state.get("validation_issues") or {}
+    results = state.get("verification_results") or {}
     for finding in sort_findings(findings):
-        for party in finding.affected_parties:
-            if party not in parties:
-                parties.append(party)
         category = category_for_rule(finding.rule_id)
         findings_by_category.setdefault(category, []).append(finding)
         for calc in finding.calculation_records:
             calculations.append(
                 f"{finding.finding_id}: {calc.operation} -> {calc.result} {calc.unit}".strip()
             )
+        citation = finding_citation_validity(finding, issues)
         for ev in finding.evidence:
             evidence_refs.append(
                 f"{finding.finding_id} p.{ev.page_number} "
-                f"{ev.start_offset}-{ev.end_offset}: {ev.exact_quote}"
+                f"{ev.start_offset}-{ev.end_offset}: {ev.exact_quote} "
+                f"[citation {ev.citation_match.value}]"
+            )
+        if finding.evidence:
+            evidence_refs.append(
+                f"{finding.finding_id} citation validity: {citation.value}"
             )
 
     extraction_quality: list[str] = []
@@ -127,13 +143,15 @@ def build_report_view(state: ReviewState) -> ReportView:
         extraction_quality.extend(document.extraction_warnings)
 
     verification_outcomes: list[str] = []
-    for fid, result in sorted((state.get("verification_results") or {}).items()):
-        verification_outcomes.append(f"{fid}: {result.verdict.value} — {result.explanation}")
-    for finding in findings:
-        if finding.verification_status is not None:
-            verification_outcomes.append(
-                f"{finding.finding_id}: {finding.verification_status.value}"
-            )
+    for finding in sort_findings(findings):
+        verdict = current_semantic_verification(finding, results)
+        stored = results.get(finding.finding_id)
+        explanation = stored.explanation if stored is not None else ""
+        verdict_text = verdict.value if verdict is not None else "NOT_REVIEWED"
+        line = f"{finding.finding_id}: {verdict_text}"
+        if explanation:
+            line = f"{line} — {explanation}"
+        verification_outcomes.append(line)
 
     policy_lines = [
         f"{outcome.policy_id}: {outcome.outcome.value} — {outcome.explanation}"
@@ -158,6 +176,12 @@ def build_report_view(state: ReviewState) -> ReportView:
     if classification is not None:
         purpose = classification.explanation
 
+    pending_items = []
+    try:
+        pending_items = pending_review_items(state)
+    except Exception:
+        pending_items = []
+
     return ReportView(
         report=report,
         run_status=determine_run_status(state),
@@ -165,13 +189,10 @@ def build_report_view(state: ReviewState) -> ReportView:
         purpose_and_scope=purpose,
         extraction_quality=extraction_quality,
         evidence_references=evidence_refs,
-        verification_outcomes=list(dict.fromkeys(verification_outcomes)),
+        verification_outcomes=verification_outcomes,
         company_policy_evaluations=policy_lines,
         unresolved_material_issues=unresolved_issues,
-        human_review_items=sorted(
-            (state.get("human_review_items") or {}).values(),
-            key=lambda item: item.review_id,
-        ),
+        human_review_items=pending_items,
         human_decisions=list(report.human_decisions),
         extra_metrics=extra_metrics,
         risk_detail=aggregate_risks_detailed(state),

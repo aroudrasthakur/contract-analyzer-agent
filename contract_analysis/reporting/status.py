@@ -12,6 +12,10 @@ from contract_analysis.core.models import (
     OverallStatus,
 )
 from contract_analysis.core.state import ReviewState
+from contract_analysis.reporting.canonical import (
+    finding_has_unresolved_interpretation,
+    unresolved_validation_failures,
+)
 from contract_analysis.validation.coverage import compute_coverage_metrics
 
 
@@ -71,6 +75,7 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
     )
     invalid_citations = any(
         issue.issue_type == IssueType.INVALID_CITATION
+        and not str(issue.explanation).startswith("Resolved:")
         for issue in (state.get("validation_issues") or {}).values()
     )
     extraction_gap = any(
@@ -78,10 +83,17 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
         for page in document.pages
     ) or any(
         issue.issue_type == IssueType.EXTRACTION_FAILURE
+        and not str(issue.explanation).startswith("Resolved:")
         for issue in (state.get("validation_issues") or {}).values()
     )
 
-    if incomplete_execution or coverage_gap or invalid_citations or extraction_gap:
+    if (
+        incomplete_execution
+        or coverage_gap
+        or invalid_citations
+        or extraction_gap
+        or unresolved_validation_failures(state)
+    ):
         if not findings and (run_status == AnalysisRunStatus.FAILED or not document.pages):
             return OverallStatus.FAILED
         return OverallStatus.PARTIAL
@@ -92,9 +104,10 @@ def _determine_review_status(state: ReviewState) -> OverallStatus:
         for d in (state.get("human_decisions") or {}).values()
     )
     unresolved_findings = any(
-        rec.current.status in (FindingStatus.AMBIGUOUS, FindingStatus.UNVERIFIED)
+        rec.current.status == FindingStatus.UNVERIFIED
         or rec.current.human_resolution
         in (HumanResolutionStatus.PENDING, HumanResolutionStatus.UNRESOLVED)
+        or finding_has_unresolved_interpretation(rec.current)
         for rec in findings.values()
     )
     if pending_review or unresolved_decisions or unresolved_findings:

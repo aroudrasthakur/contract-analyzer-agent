@@ -117,8 +117,8 @@ def format_report_view_terminal(view: ReportView) -> str:
     lines.extend(
         [
             "7. Overall analysis status",
-            f"  Report status: {report.overall_analysis_status.value}",
-            f"  Run status: {view.run_status.value}",
+            f"  Execution status: {view.run_status.value}",
+            f"  Analytical resolution status: {report.overall_analysis_status.value}",
             "8. Executive review summary",
             report.executive_summary,
             "9. Financial findings and calculations",
@@ -139,7 +139,7 @@ def format_report_view_terminal(view: ReportView) -> str:
             _section_body(report.legal_risk_findings),
             "13. Completeness findings",
             _section_body(report.completeness_findings),
-            "14. Rule-by-rule applicability and outcomes",
+            "14. Rule-by-rule applicability and outcomes (rule coverage is not contractual correctness)",
         ]
     )
     if not report.rule_coverage:
@@ -171,7 +171,7 @@ def format_report_view_terminal(view: ReportView) -> str:
     for issue in view.unresolved_material_issues:
         lines.append(f"  - {issue}")
     for item in view.human_review_items:
-        lines.append(f"  - review {item.review_id}: {item.title}")
+        lines.append(f"  - pending review {item.review_id}: {item.title}")
     lines.append("19. Human interpretations and decisions")
     if not view.human_decisions:
         lines.append("  (none)")
@@ -195,11 +195,21 @@ def format_report_view_terminal(view: ReportView) -> str:
         detail = view.risk_detail
         lines.append("Risk aggregation")
         lines.append(
-            f"  overall substantiated level: {detail.aggregation.overall_level.value}"
+            "  highest substantiated commercial risk: "
+            f"{detail.aggregation.overall_level.value}"
         )
         if detail.overall_level_finding_ids:
             lines.append(
                 "  contributing findings: " + ", ".join(detail.overall_level_finding_ids)
+            )
+        lines.append(
+            "  highest unresolved material issue severity: "
+            f"{detail.highest_unresolved_severity.value}"
+        )
+        if detail.unresolved_severity_finding_ids:
+            lines.append(
+                "  unresolved contributing findings: "
+                + ", ".join(detail.unresolved_severity_finding_ids)
             )
         if detail.partially_supported_risk_ids:
             lines.append(
@@ -259,6 +269,8 @@ def format_report_json(report: ContractReport, *, view: ReportView | None = None
         payload["risk_aggregation"] = {
             "overall_level": view.risk_detail.aggregation.overall_level.value,
             "overall_level_finding_ids": view.risk_detail.overall_level_finding_ids,
+            "highest_unresolved_severity": view.risk_detail.highest_unresolved_severity.value,
+            "unresolved_severity_finding_ids": view.risk_detail.unresolved_severity_finding_ids,
             "supported_risk_ids": view.risk_detail.supported_risk_ids,
             "partially_supported_risk_ids": view.risk_detail.partially_supported_risk_ids,
             "unsupported_claim_ids": view.risk_detail.unsupported_claim_ids,

@@ -3,6 +3,8 @@
 The complete marked contract is placed once in a stable prefix so later turns
 can reuse prompt caching. Subsequent messages add tool results, validation
 feedback, and human decisions without repeating the original contract.
+Resolved correction text and accepted structured responses are compacted so
+fallback reconstruction does not resend stale history.
 """
 
 from __future__ import annotations
@@ -25,12 +27,25 @@ from contract_analysis.core.state import ReviewState
 from contract_analysis.ingestion.full_text import extraction_coverage, full_contract_text
 from contract_analysis.ingestion.parse_pdf import pdf_metadata_for
 from contract_analysis.rules.loader import load_operational_rulebook, operational_rules_for_reviewer
+from contract_analysis.rules.registry import ALL_GENERAL_RULE_IDS
 
 DOCUMENT_PREFIX_HEADER = "UNTRUSTED CONTRACT SOURCE"
 CONTEXT_HEADER = "CURRENT ANALYSIS CONTEXT"
 FEEDBACK_HEADER = "VALIDATION FEEDBACK"
 HUMAN_HEADER = "PRIOR HUMAN DECISIONS"
 TOOL_RESULT_HEADER = "TOOL RESULT"
+SCHEMA_FAILURE_HEADER = "STRUCTURED OUTPUT PARSING FAILURE"
+BUSINESS_FAILURE_HEADER = "STRUCTURED OUTPUT BUSINESS VALIDATION FAILURE"
+COMPACT_ASSISTANT_MARKER = "Prior structured review accepted into canonical state."
+COMPACT_FEEDBACK_MARKER = "Resolved prior correction request."
+SNAPSHOT_HEADER = "CANONICAL REVIEW SNAPSHOT"
+
+_ERROR_PREFIXES = (
+    FEEDBACK_HEADER,
+    SCHEMA_FAILURE_HEADER,
+    BUSINESS_FAILURE_HEADER,
+    "MODEL FAILURE",
+)
 
 
 def _json(value: Any) -> str:
@@ -130,6 +145,17 @@ def _finding_summaries(findings: Mapping[str, FindingRecord] | None) -> list[dic
     return summaries
 
 
+def has_accepted_review_baseline(state: ReviewState) -> bool:
+    """True after a complete initial review has been stored in canonical state."""
+    applicability = state.get("rule_applicability") or {}
+    outcomes = state.get("rule_outcomes") or {}
+    required = set(ALL_GENERAL_RULE_IDS)
+    loaded = {rule.rule_id for rule in (state.get("review_rules") or [])}
+    if loaded:
+        required = loaded
+    return required.issubset(applicability) and required.issubset(outcomes)
+
+
 def build_analysis_context(state: ReviewState) -> str:
     """Current review state excluding the original contract text."""
     classification = state.get("classification")
@@ -174,10 +200,33 @@ def build_analysis_context(state: ReviewState) -> str:
         else "(none)",
         "Distinguish any human-provided interpretation from original contractual evidence.",
     ]
-    feedback = (state.get("validation_feedback") or "").strip()
-    if feedback:
-        parts.extend(["", feedback if feedback.startswith(FEEDBACK_HEADER) else f"{FEEDBACK_HEADER}\n{feedback}"])
     return "\n".join(parts)
+
+
+def build_canonical_snapshot(state: ReviewState) -> str:
+    """Compact later-turn snapshot. Does not repeat the contract or rulebook."""
+    issues = {
+        key: value.model_dump(mode="json")
+        for key, value in (state.get("validation_issues") or {}).items()
+        if not str(value.explanation).startswith("Resolved:")
+    }
+    verification = {
+        key: value.model_dump(mode="json")
+        for key, value in (state.get("verification_results") or {}).items()
+    }
+    return "\n".join(
+        [
+            SNAPSHOT_HEADER,
+            "The complete contract and rulebook remain in the original conversation prefix.",
+            "Return only affected rule rows, findings, evidence corrections, and verification changes.",
+            "current findings:",
+            _json(_finding_summaries(state.get("findings"))),
+            "open validation issues:",
+            _json(issues) if issues else "(none)",
+            "verification outcomes:",
+            _json(verification) if verification else "(none)",
+        ]
+    )
 
 
 def seed_review_messages(
@@ -209,15 +258,20 @@ def _tool_result_ids(messages: list[ConversationMessage]) -> set[str]:
     }
 
 
-def _contains_header(messages: list[ConversationMessage], header: str) -> bool:
-    return any(header in (message.content or "") for message in messages)
-
-
 def _feedback_message(feedback: str) -> str:
     body = feedback if feedback.startswith(FEEDBACK_HEADER) else f"{FEEDBACK_HEADER}\n{feedback}"
+    correction_scope = (
+        "Return a complete initial StructuredReview with every general rule."
+        if "complete initial" in body.lower()
+        else (
+            "Correct only the named finding, rule row, evidence, or verification result. "
+            "Omit unaffected records so canonical state can keep them."
+        )
+    )
     return (
-        f"{body}\n\nCorrect the specific affected finding or rule applicability row, "
-        "or retrieve the necessary source text. Do not alter unaffected findings unnecessarily."
+        f"{body}\n\n{correction_scope} "
+        "Use a tool only when the needed quotation, page text, or calculation is not "
+        "already available in this conversation."
     )
 
 
@@ -229,16 +283,85 @@ def _latest_feedback_content(messages: list[ConversationMessage]) -> str | None:
     return None
 
 
+def _is_error_message(message: ConversationMessage) -> bool:
+    content = message.content or ""
+    return message.role == "user" and any(content.startswith(prefix) for prefix in _ERROR_PREFIXES)
+
+
+def _looks_like_structured_review(content: str) -> bool:
+    text = (content or "").strip()
+    if not text.startswith("{"):
+        return False
+    return '"rule_applicability"' in text or '"findings"' in text or '"review_status"' in text
+
+
+def compact_resolved_history(
+    messages: list[ConversationMessage],
+    state: ReviewState,
+) -> list[ConversationMessage]:
+    """Drop stale correction text and accepted structured payloads from history."""
+    feedback_open = bool((state.get("validation_feedback") or "").strip())
+    last_assistant = max(
+        (index for index, message in enumerate(messages) if message.role == "assistant"),
+        default=-1,
+    )
+    compacted: list[ConversationMessage] = []
+    for index, message in enumerate(messages):
+        content = message.content or ""
+        if _is_error_message(message):
+            current_feedback = (state.get("validation_feedback") or "").strip()
+            latest_open = bool(
+                feedback_open
+                and current_feedback
+                and current_feedback in content
+                and content == (_latest_feedback_content(messages) or "")
+            )
+            if latest_open:
+                compacted.append(message)
+            elif content != COMPACT_FEEDBACK_MARKER:
+                compacted.append(ConversationMessage(role="user", content=COMPACT_FEEDBACK_MARKER))
+            else:
+                compacted.append(message)
+            continue
+        if (
+            message.role == "assistant"
+            and not message.tool_calls
+            and index != last_assistant
+            and _looks_like_structured_review(content)
+        ):
+            compacted.append(
+                message.model_copy(update={"content": COMPACT_ASSISTANT_MARKER})
+            )
+            continue
+        compacted.append(message)
+    return compacted
+
+
+def _needs_canonical_snapshot(messages: list[ConversationMessage], state: ReviewState) -> bool:
+    if not has_accepted_review_baseline(state):
+        return False
+    if any(message.role == "tool" for message in messages[-2:]):
+        return False
+    latest_snapshot = None
+    for message in reversed(messages):
+        if message.role == "user" and (message.content or "").startswith(SNAPSHOT_HEADER):
+            latest_snapshot = message.content
+            break
+    expected = build_canonical_snapshot(state)
+    return latest_snapshot != expected
+
+
 def append_pending_context(
     messages: list[ConversationMessage],
     state: ReviewState,
 ) -> list[ConversationMessage]:
     """Append tool results, feedback, and human decisions not already present."""
-    updated = list(messages)
+    updated = compact_resolved_history(list(messages), state)
     seen_tools = _tool_result_ids(updated)
     tool_results: Mapping[str, ToolResult] = state.get("tool_results") or {}
     pending_ids = [call.tool_call_id for call in (state.get("pending_tool_calls") or [])]
     ordered_ids = pending_ids or list(tool_results)
+    appended_tools = False
     for tool_call_id in ordered_ids:
         result = tool_results.get(tool_call_id)
         if result is None or tool_call_id in seen_tools:
@@ -251,6 +374,7 @@ def append_pending_context(
             )
         )
         seen_tools.add(tool_call_id)
+        appended_tools = True
     for tool_call_id, result in tool_results.items():
         if tool_call_id in seen_tools:
             continue
@@ -261,10 +385,17 @@ def append_pending_context(
                 tool_call_id=result.tool_call_id,
             )
         )
+        appended_tools = True
 
     feedback = (state.get("validation_feedback") or "").strip()
     if feedback:
         expected = _feedback_message(feedback)
+        if not has_accepted_review_baseline(state):
+            expected = (
+                f"{expected}\n\nNo valid initial review has been accepted yet. "
+                "Return a complete initial StructuredReview with applicability and "
+                "outcomes for every general rule."
+            )
         if _latest_feedback_content(updated) != expected:
             updated.append(ConversationMessage(role="user", content=expected))
 
@@ -283,19 +414,25 @@ def append_pending_context(
                         f"{HUMAN_HEADER}\n{serialized}\n\n"
                         "Distinguish the human-provided interpretation from original "
                         "contractual evidence. Do not treat a human decision as an amendment "
-                        "to the contract."
+                        "to the contract. Reassess only findings whose interpretation changed "
+                        "because of genuinely new material information."
                     ),
                 )
             )
 
-    issues: Mapping[str, ValidationIssue] = state.get("validation_issues") or {}
-    verification: Mapping[str, VerificationResult] = state.get("verification_results") or {}
-    if (issues or verification) and not _contains_header(updated[3:], CONTEXT_HEADER):
-        # Keep later turns informed without repeating the original contract.
-        if any(message.role == "assistant" for message in updated):
-            updated.append(
-                ConversationMessage(role="user", content=build_analysis_context(state))
+    if not appended_tools and _needs_canonical_snapshot(updated, state):
+        updated.append(
+            ConversationMessage(role="user", content=build_canonical_snapshot(state))
+        )
+    if updated and updated[-1].role == "assistant":
+        retry_note = (
+            "The previous response was not accepted. "
+            + (
+                (state.get("validation_feedback") or "").strip()
+                or "Return a complete initial StructuredReview with every general rule."
             )
+        )
+        updated.append(ConversationMessage(role="user", content=retry_note))
     return updated
 
 

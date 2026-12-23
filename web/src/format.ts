@@ -112,7 +112,22 @@ export function displayStatus(
   if (runStatus === "IN_PROGRESS" || runStatus === "AWAITING_HUMAN" || runStatus === "FAILED" || runStatus === "INCOMPLETE") {
     return runStatus;
   }
+  if (reportStatus === "PARTIAL") {
+    return "INCOMPLETE";
+  }
   return reportStatus || runStatus;
+}
+
+export function citationValidity(finding: { evidence?: Array<{ citation_match?: string }>; related_evidence?: Array<{ citation_match?: string }>; conflicting_evidence?: Array<{ citation_match?: string }> }): string {
+  const matches = [
+    ...(finding.evidence || []),
+    ...(finding.related_evidence || []),
+    ...(finding.conflicting_evidence || []),
+  ].map((item) => item.citation_match || "UNCHECKED");
+  if (!matches.length) return "UNCHECKED";
+  if (matches.some((item) => item === "NOT_FOUND")) return "NOT_FOUND";
+  if (matches.every((item) => item === "EXACT")) return "EXACT";
+  return "UNCHECKED";
 }
 
 export function statusTone(status: string | null | undefined): "success" | "attention" | "error" | "neutral" {

@@ -356,6 +356,39 @@ def apply_human_decision(
     }
 
 
+def decision_requires_semantic_reassessment(
+    decision: HumanDecision | dict[str, Any],
+    review_item: HumanReviewItem | None = None,
+) -> bool:
+    """Reassess only when the human supplied genuinely new material information."""
+    if isinstance(decision, HumanDecision):
+        decision_type = decision.decision_type
+        additional = ""
+        selected = decision.selected_interpretation
+    elif isinstance(decision, dict):
+        raw_type = decision.get("decision_type")
+        if raw_type is None and decision.get("option") == 2:
+            decision_type = DecisionType.PROVIDE_INTERPRETATION
+        elif raw_type is None and decision.get("option") == 1:
+            decision_type = DecisionType.ACCEPT_INTERPRETATION
+        elif raw_type is None:
+            decision_type = DecisionType.LEAVE_UNRESOLVED
+        else:
+            decision_type = DecisionType(str(raw_type))
+        additional = str(decision.get("additional_information") or "").strip()
+        selected = decision.get("selected_interpretation")
+    else:
+        return False
+    if decision_type == DecisionType.LEAVE_UNRESOLVED:
+        return False
+    if additional:
+        return True
+    if decision_type == DecisionType.PROVIDE_INTERPRETATION:
+        listed = list(review_item.alternative_interpretations) if review_item is not None else []
+        return str(selected or "").strip() not in listed
+    return False
+
+
 def apply_human_decisions(
     state: ReviewState,
     decisions: list[HumanDecision | dict[str, Any]],

@@ -215,7 +215,7 @@ async def test_openai_review_model_records_provider_usage(app_settings, fake_cli
     assert len(model_runs) == 1
     meta = model_runs[0]["metadata"]
     assert meta["model"] == app_settings.contract_analysis_model
-    assert meta["request_purpose"] == "review_agent"
+    assert meta["request_purpose"] == "initial_review"
     assert meta["cached_input_tokens"] == 4
     assert meta["reasoning_tokens"] == 2
     assert SECRET_CLAUSE not in fake_client.serialized()

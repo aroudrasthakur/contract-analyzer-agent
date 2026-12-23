@@ -56,6 +56,7 @@ export interface Finding {
   consequences?: string;
   verification_status?: Verdict | null;
   human_resolution?: string;
+  interpretation_status?: string;
   confidence?: string;
   category?: string;
   revision?: number;
@@ -244,6 +245,8 @@ export interface ReportView {
     unsupported_claim_ids: string[];
     unresolved_ambiguity_ids: string[];
     overall_level: string;
+    highest_unresolved_severity?: string;
+    unresolved_severity_finding_ids?: string[];
   } | null;
 }
 

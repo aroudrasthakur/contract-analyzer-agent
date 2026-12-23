@@ -11,17 +11,27 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from contract_analysis.core.models import ContractReport, Finding, OverallStatus
+from contract_analysis.core.models import (
+    ContractReport,
+    Finding,
+    OverallStatus,
+    current_semantic_verification,
+)
 from contract_analysis.core.state import ReviewState
+from contract_analysis.reporting.canonical import (
+    established_parties,
+    finding_citation_validity,
+)
 from contract_analysis.reporting.risks import aggregate_risks_detailed
 from contract_analysis.reporting.sorting import sort_findings
+from contract_analysis.reporting.status import determine_run_status
 from contract_analysis.validation.coverage import compute_coverage_metrics
 
 SUMMARY_SYSTEM_PROMPT = """You write the executive summary for a completed contract analysis.
 
 Use only the facts in the JSON payload. You may summarize those facts, explain the business implications already supported by the findings, prioritize the listed risks, and state unresolved ambiguities and recorded human decisions.
 
-Do not introduce findings. Do not change severity, status, or verification. Do not invent evidence, quotes, amounts, parties, or page numbers. Do not override validation results or human decisions. Write plain prose for a reader who will also see the structured findings. Do not return JSON, a title, or a list of new recommendations.
+Do not introduce findings. Do not change severity, classification, or verification. Do not invent evidence, quotes, amounts, parties, or page numbers. Do not replace established legal party names with generic role labels. Do not treat human interpretations as original contract facts. Do not override validation results, human decisions, or the recorded completion status. Write plain prose for a reader who will also see the structured findings. Do not return JSON, a title, or a list of new recommendations.
 """
 
 
@@ -34,6 +44,8 @@ def build_summary_payload(report: ContractReport, state: ReviewState) -> dict[st
     findings = sort_findings(
         [record.current for record in (state.get("findings") or {}).values()]
     )
+    results = state.get("verification_results") or {}
+    issues = state.get("validation_issues") or {}
     return {
         "document": {
             "filename": report.filename,
@@ -45,14 +57,22 @@ def build_summary_payload(report: ContractReport, state: ReviewState) -> dict[st
             "confidence": classification.confidence.value,
             "explanation": classification.explanation,
         },
+        "parties": established_parties(state),
+        "run_status": determine_run_status(state).value,
         "overall_analysis_status": report.overall_analysis_status.value,
-        "findings": [_finding_payload(finding) for finding in findings],
+        "findings": [
+            _finding_payload(finding, results, issues) for finding in findings
+        ],
         "risks": {
-            "overall_level": risks.aggregation.overall_level.value,
+            "highest_substantiated_commercial_risk": risks.aggregation.overall_level.value,
+            "highest_unresolved_material_issue_severity": (
+                risks.highest_unresolved_severity.value
+            ),
             "counts_by_severity": dict(risks.aggregation.counts_by_severity),
             "counts_by_category": dict(risks.aggregation.counts_by_role),
             "top_finding_ids": list(risks.aggregation.top_finding_ids),
             "overall_level_finding_ids": list(risks.overall_level_finding_ids),
+            "unresolved_severity_finding_ids": list(risks.unresolved_severity_finding_ids),
             "supported_risk_ids": list(risks.supported_risk_ids),
             "partially_supported_risk_ids": list(risks.partially_supported_risk_ids),
             "unsupported_claim_ids": list(risks.unsupported_claim_ids),
@@ -66,6 +86,7 @@ def build_summary_payload(report: ContractReport, state: ReviewState) -> dict[st
             "pct_applicable_evaluated": metrics.pct_applicable_evaluated,
             "pct_applicable_verified": metrics.pct_applicable_verified,
             "missing_evaluations": metrics.missing_evaluations,
+            "coverage_is_not_contractual_correctness": True,
         },
         "human_decisions": [
             {
@@ -112,14 +133,24 @@ def _eligible(report: ContractReport, state: ReviewState) -> bool:
     return status not in {OverallStatus.FAILED, OverallStatus.PARTIAL}
 
 
-def _finding_payload(finding: Finding) -> dict[str, Any]:
-    verification = finding.verification_status.value if finding.verification_status else None
+def _finding_payload(
+    finding: Finding,
+    verification_results: dict[str, Any] | None = None,
+    validation_issues: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    verdict = current_semantic_verification(finding, verification_results)
     return {
         "finding_id": finding.finding_id,
         "title": finding.title,
         "status": finding.status.value,
         "severity": finding.severity.value,
-        "verification": verification,
+        "verification": verdict.value if verdict is not None else None,
+        "citation_validity": finding_citation_validity(
+            finding, validation_issues
+        ).value,
+        "interpretation_status": finding.interpretation_status.value,
+        "human_resolution": finding.human_resolution.value,
+        "affected_parties": list(finding.affected_parties),
         "observation": finding.observation,
         "reasoning": finding.reasoning,
         "consequences": finding.consequences,

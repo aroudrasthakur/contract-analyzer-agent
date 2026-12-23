@@ -14,6 +14,8 @@ from contract_analysis.core.models import (
     FindingRecord,
     HumanDecision,
     HumanReviewItem,
+    VerificationResult,
+    current_semantic_verification,
 )
 from contract_analysis.human_review.prepare import pending_review_items
 from contract_analysis.human_review.serialize import review_item_to_payload
@@ -89,9 +91,20 @@ def _finding_status(finding: Any) -> str | None:
 _CONCERN_STATUSES = {"RISK_IDENTIFIED", "AMBIGUOUS", "MISSING", "UNVERIFIED"}
 
 
-def serialize_finding_record(record: FindingRecord) -> dict[str, Any]:
+def serialize_finding_record(
+    record: FindingRecord,
+    verification_results: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     finding = record.current
     payload = finding.model_dump(mode="json")
+    stored = (verification_results or {}).get(finding.finding_id)
+    parsed_results = {}
+    if stored is not None:
+        parsed = _as_model(stored, VerificationResult)
+        if parsed is not None:
+            parsed_results[finding.finding_id] = parsed
+    verdict = current_semantic_verification(finding, parsed_results)
+    payload["verification_status"] = verdict.value if verdict is not None else None
     payload["revision"] = record.current_revision
     payload["category"] = finding_category(finding.rule_id)
     return payload
@@ -153,11 +166,14 @@ def serialize_analysis(state: dict[str, Any] | None, *, analysis_id: str) -> dic
     if document is not None:
         normalized["document"] = document
     findings = []
+    verification_results = state.get("verification_results") or {}
     for record in (state.get("findings") or {}).values():
         parsed = _as_model(record, FindingRecord)
         if parsed is not None:
             try:
-                findings.append(serialize_finding_record(parsed))
+                findings.append(
+                    serialize_finding_record(parsed, verification_results)
+                )
             except Exception:
                 continue
     try:
@@ -264,6 +280,10 @@ def serialize_report_view(state: dict[str, Any]) -> dict[str, Any] | None:
                 "unsupported_claim_ids": list(view.risk_detail.unsupported_claim_ids),
                 "unresolved_ambiguity_ids": list(view.risk_detail.unresolved_ambiguity_ids),
                 "overall_level": view.risk_detail.aggregation.overall_level.value,
+                "highest_unresolved_severity": view.risk_detail.highest_unresolved_severity.value,
+                "unresolved_severity_finding_ids": list(
+                    view.risk_detail.unresolved_severity_finding_ids
+                ),
             }
             if view.risk_detail is not None
             else None

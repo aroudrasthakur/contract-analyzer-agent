@@ -20,6 +20,7 @@ describe("analysis status presentation", () => {
     expect(displayStatus("IN_PROGRESS", "COMPLETE")).toBe("IN_PROGRESS");
     expect(displayStatus("FAILED", "COMPLETE")).toBe("FAILED");
     expect(displayStatus("INCOMPLETE", "COMPLETE")).toBe("INCOMPLETE");
+    expect(displayStatus("COMPLETE", "PARTIAL")).toBe("INCOMPLETE");
   });
 
   it("preserves unresolved completion and keeps semantic status colors distinct", () => {

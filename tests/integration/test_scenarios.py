@@ -468,6 +468,6 @@ async def test_human_decision_returns_to_reviewer(tmp_path: Path) -> None:
         settings=settings,
         review_model=followup,
     )
-    assert len(followup.calls) == 1
+    assert followup.calls == []
     assert final.get("final_report") is not None
     assert final["human_decisions"][item.review_id].selected_interpretation == selected

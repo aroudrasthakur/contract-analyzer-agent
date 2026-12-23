@@ -34,17 +34,20 @@ const view: ReportViewData = {
     extraction_warnings: [],
     execution_metrics: { llm_calls: 5 },
     overall_analysis_status: "COMPLETE_WITH_UNRESOLVED_ISSUES",
-    rule_coverage: [],
+    rule_coverage: [{ rule_id: "FIN-01", evaluated: true, finding_ids: ["F-002"], status_summary: "evaluated" }],
   },
-  parties: ["Customer", "Provider"],
+  run_status: "COMPLETE",
+  parties: ["Northbridge Analytics LLC", "Helio Retail Inc."],
   purpose_and_scope: "Hosted software services.",
   calculations: ["F-001: multiply -> 204000"],
   risk_detail: {
     supported_risk_ids: ["F-002"],
     partially_supported_risk_ids: [],
     unsupported_claim_ids: [],
-    unresolved_ambiguity_ids: [],
-    overall_level: "HIGH",
+    unresolved_ambiguity_ids: ["F-009"],
+    overall_level: "NONE",
+    highest_unresolved_severity: "HIGH",
+    unresolved_severity_finding_ids: ["F-009"],
   },
 };
 
@@ -62,6 +65,12 @@ describe("report presentation", () => {
     expect(markup).toContain("Conflicting invoice due dates");
     expect(markup).toContain("High severity");
     expect(markup).toContain("sev-box-HIGH");
+    expect(markup).toContain("Northbridge Analytics LLC");
+    expect(markup).toContain("Helio Retail Inc.");
+    expect(markup).toContain("Highest substantiated commercial risk");
+    expect(markup).toContain("Highest unresolved material issue");
+    expect(markup).toContain("Rule coverage records whether rules were evaluated");
+    expect(markup).toContain("Complete with unresolved issues");
     expect(markup).toContain("within 30 calendar days of receipt.");
     expect(markup).toContain("Software as a service agreement");
     expect(markup).not.toContain("SOFTWARE_AS_A_SERVICE_AGREEMENT");

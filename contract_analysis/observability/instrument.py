@@ -431,6 +431,7 @@ class ReviewInstrumentation:
         attempt: int = 1,
         request_kind: str = "initial",
         inputs: dict[str, Any] | None = None,
+        validation_issue: str | None = None,
     ) -> Iterator[Span]:
         meta = self._touch_operation("model_call", iteration=iteration)
         meta.update(
@@ -442,6 +443,7 @@ class ReviewInstrumentation:
                 "attempt": attempt,
                 "retry_count": max(0, attempt - 1),
                 "request_kind": request_kind,
+                "validation_issue": validation_issue,
             }
         )
         parent = current_span()

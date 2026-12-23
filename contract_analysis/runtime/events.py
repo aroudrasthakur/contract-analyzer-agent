@@ -20,6 +20,7 @@ _EVENT_TYPES = frozenset(
         "llm_invoked",
         "llm_completed",
         "llm_failed",
+        "llm_state_effect",
         "calculator_invoked",
         "finding_created",
         "finding_revised",

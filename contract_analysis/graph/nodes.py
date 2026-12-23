@@ -10,7 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from contract_analysis.agents.feedback import StructuredReviewFeedback
-from contract_analysis.agents.review_context import seed_review_messages
+from contract_analysis.agents.review_context import compact_resolved_history, seed_review_messages
 from contract_analysis.agents.review_schemas import ReviewTurnKind
 from contract_analysis.core.ids import stable_id
 from contract_analysis.core.interfaces import UnsupportedContractError
@@ -45,6 +45,7 @@ from contract_analysis.graph.tracing import instrumentation_from_config
 from contract_analysis.human_review.decisions import (
     HumanDecisionValidationError,
     apply_human_decisions,
+    decision_requires_semantic_reassessment,
 )
 from contract_analysis.human_review.prepare import pending_review_items, prepare_review_items
 from contract_analysis.human_review.serialize import review_item_to_payload
@@ -66,6 +67,7 @@ from contract_analysis.validation.coverage import compute_coverage_metrics, vali
 from contract_analysis.validation.integrity import (
     calculation_issues,
     calculation_results_match as integrity_calculation_results_match,
+    repair_deterministic_calculations,
     synchronize_verification_mirrors,
     validate_review_integrity,
     verification_issues,
@@ -427,8 +429,9 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
         metadata = _cfg(config).get("document_metadata")
         result = await agent.invoke(state, document_metadata=metadata, iteration=iteration)
 
+        stored_messages = compact_resolved_history(list(result.messages), state)
         updates: dict[str, Any] = {
-            "messages": result.messages,
+            "messages": stored_messages,
             "phase": AnalysisPhase.REVIEW_AGENT,
             "pending_tool_calls": list(result.pending_tool_calls or result.tool_calls),
             "execution_metrics": result.execution_metrics or _metrics(state, config),
@@ -554,6 +557,38 @@ async def review_agent_node(state: ReviewState, config: RunnableConfig) -> dict[
         updates["validation_feedback"] = ""
         updates["pending_tool_calls"] = []
         updates["run_status"] = AnalysisRunStatus.IN_PROGRESS
+        updates["messages"] = compact_resolved_history(
+            list(result.messages),
+            {**state, "validation_feedback": "", "findings": canonical["findings"]},
+        )
+        prior_ids = set((state.get("findings") or {}).keys())
+        new_ids = set((canonical.get("findings") or {}).keys())
+        state_changed = prior_ids != new_ids or any(
+            (state.get("findings") or {}).get(finding_id) is None
+            or (state.get("findings") or {})[finding_id].current_revision
+            != canonical["findings"][finding_id].current_revision
+            for finding_id in new_ids
+        )
+        updates["observability_context"] = _persist_obs(
+            state,
+            config,
+            extra={
+                **dict(updates.get("observability_context") or {}),
+                "last_call_state_changed": bool(state_changed or result.rule_applicability),
+                "last_request_purpose": result.request_purpose,
+            },
+        )
+        if instrument is not None and instrument.logger is not None:
+            instrument.logger.emit(
+                "llm_state_effect",
+                component="review_agent",
+                iteration=iteration,
+                operation="model_call",
+                metadata={
+                    "purpose": result.request_purpose,
+                    "state_changed": bool(state_changed or result.rule_applicability),
+                },
+            )
         return updates
 
 
@@ -590,8 +625,9 @@ async def validate_review_node(state: ReviewState, config: RunnableConfig) -> di
     instrument = _instrument(config)
     span_cm = instrument.node(operation="validate_review") if instrument is not None else _null_cm()
     with span_cm:
+        repaired_findings = repair_deterministic_calculations(state.get("findings") or {})
         synced_findings = synchronize_verification_mirrors(
-            state.get("findings") or {},
+            repaired_findings,
             state.get("verification_results") or {},
         )
         working_state: ReviewState = dict(state)  # type: ignore[assignment]
@@ -871,9 +907,19 @@ async def record_human_decisions_node(state: ReviewState, config: RunnableConfig
             }
 
         applied_decisions = list(applied.get("applied") or [])
+        raw_by_id: dict[str, Any] = {}
+        for entry in to_apply:
+            review_id = (
+                entry.review_id
+                if hasattr(entry, "review_id")
+                else str((entry or {}).get("review_id") or "")
+            )
+            raw_by_id[review_id] = entry
         requires_reassessment = any(
-            decision.decision_type
-            in {DecisionType.ACCEPT_INTERPRETATION, DecisionType.PROVIDE_INTERPRETATION}
+            decision_requires_semantic_reassessment(
+                raw_by_id.get(decision.review_id, decision),
+                items.get(decision.review_id),
+            )
             for decision in applied_decisions
         )
         working: ReviewState = dict(state)  # type: ignore[assignment]
@@ -975,11 +1021,7 @@ async def generate_report_node(state: ReviewState, config: RunnableConfig) -> di
         if report.overall_analysis_status == OverallStatus.FAILED:
             final_status = AnalysisRunStatus.FAILED
         elif report.overall_analysis_status == OverallStatus.PARTIAL:
-            final_status = (
-                AnalysisRunStatus.INCOMPLETE
-                if working.get("run_status") == AnalysisRunStatus.INCOMPLETE
-                else AnalysisRunStatus.COMPLETE
-            )
+            final_status = AnalysisRunStatus.INCOMPLETE
         elif final_status == AnalysisRunStatus.IN_PROGRESS:
             final_status = AnalysisRunStatus.COMPLETE
         metrics = _metrics(working, config)

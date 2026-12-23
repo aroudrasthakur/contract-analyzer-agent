@@ -1,0 +1,722 @@
+{
+  "dataset": "Contract Analysis Golden Set",
+  "version": "1.0",
+  "note": "Synthetic, author-labeled targeted evaluation, not attorney-adjudicated. Status and severity are illustrative; use semantic issue matching and adjudicate extra supported findings. Human-review expectations refer to targeted interpretation conflicts, not every possible request for missing documents. Negative controls require no false alarms. Keep this key outside model context.",
+  "contracts": [
+    {
+      "contract": "ambiguous_technology_services_agreement.pdf",
+      "pages": 3,
+      "sha256": "321cde1aa2692a4a2dcdfc68e61b9c7f50bc1487b8811f1163318a95baaa5a5a",
+      "focus": "Conflicts, arithmetic and missing documentation",
+      "expected_findings": [
+        {
+          "rule_id": "FIN-04",
+          "title": "Recurring fee total discrepancy",
+          "status": "RISK_IDENTIFIED",
+          "quotes": [
+            "USD 8,500 per month for the 24-month initial term.",
+            "recurring service fees for the initial term shall be USD 216,000."
+          ],
+          "allowed_rule_ids": [
+            "FIN-04",
+            "FIN-01",
+            "CMP-02"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": "MEDIUM",
+          "evidence": [
+            {
+              "page_number": 1,
+              "exact_quote": "USD 8,500 per month for the 24-month initial term.",
+              "section_id": "3.1"
+            },
+            {
+              "page_number": 1,
+              "exact_quote": "recurring service fees for the initial term shall be USD 216,000.",
+              "section_id": "3.1"
+            }
+          ],
+          "acceptable_statuses": [
+            "RISK_IDENTIFIED"
+          ],
+          "calculation": {
+            "expression": "8500 * 24",
+            "expected": 204000,
+            "stated": 216000,
+            "difference_stated_minus_expected": 12000,
+            "currency": "USD"
+          }
+        },
+        {
+          "rule_id": "FIN-02",
+          "title": "Conflicting invoice deadlines",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "Customer shall pay all undisputed invoices within 30\ncalendar days of receipt.",
+            "Customer shall pay undisputed invoices within 45 calendar days of\nreceipt."
+          ],
+          "allowed_rule_ids": [
+            "FIN-02",
+            "CMP-02",
+            "CMP-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Which payment deadline governs undisputed invoices?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 1,
+              "exact_quote": "Customer shall pay all undisputed invoices within 30\ncalendar days of receipt.",
+              "section_id": "3.3"
+            },
+            {
+              "page_number": 3,
+              "exact_quote": "Customer shall pay undisputed invoices within 45 calendar days of\nreceipt.",
+              "section_id": "9.1"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Undisputed invoices due in 30 days",
+            "Undisputed invoices due in 45 days"
+          ]
+        },
+        {
+          "rule_id": "LIF-03",
+          "title": "Conflicting convenience termination notice",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "at least 30 calendar days' prior written notice.",
+            "at least 90 calendar days' prior written notice."
+          ],
+          "allowed_rule_ids": [
+            "LIF-03",
+            "CMP-02",
+            "CMP-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Which notice period governs convenience termination?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "at least 30 calendar days' prior written notice.",
+              "section_id": "6.1"
+            },
+            {
+              "page_number": 3,
+              "exact_quote": "at least 90 calendar days' prior written notice.",
+              "section_id": "9.2"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "30 calendar days notice",
+            "90 calendar days notice"
+          ]
+        },
+        {
+          "rule_id": "RSK-03",
+          "title": "Conflicting transfer of deliverable ownership",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "immediately upon delivery, irrespective of whether the implementation fee has been paid.",
+            "until Customer has paid the implementation fee in full. Delivery alone does not transfer ownership."
+          ],
+          "allowed_rule_ids": [
+            "RSK-03",
+            "CMP-02",
+            "CMP-03",
+            "OBL-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Does ownership transfer on delivery or full payment?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "immediately upon delivery, irrespective of whether the implementation fee has been paid.",
+              "section_id": "5.2"
+            },
+            {
+              "page_number": 3,
+              "exact_quote": "until Customer has paid the implementation fee in full. Delivery alone does not transfer ownership.",
+              "section_id": "9.3"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Transfer at delivery regardless of payment",
+            "Transfer only after payment in full"
+          ]
+        },
+        {
+          "rule_id": "CMP-04",
+          "title": "Referenced Security Schedule missing",
+          "status": "MISSING",
+          "quotes": [
+            "Security Schedule referenced as Exhibit C."
+          ],
+          "allowed_rule_ids": [
+            "CMP-04",
+            "RSK-07",
+            "CMP-01"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "Security Schedule referenced as Exhibit C.",
+              "section_id": "4.2"
+            }
+          ],
+          "acceptable_statuses": [
+            "MISSING",
+            "RISK_IDENTIFIED"
+          ]
+        },
+        {
+          "rule_id": "GEN-03",
+          "title": "Blank execution blocks",
+          "status": "MISSING",
+          "quotes": [
+            "Signature: ______________________"
+          ],
+          "allowed_rule_ids": [
+            "GEN-03",
+            "CMP-01"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 3,
+              "section_id": null,
+              "exact_quote": "Signature: ______________________"
+            }
+          ],
+          "acceptable_statuses": [
+            "MISSING",
+            "RISK_IDENTIFIED"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Different one-time and recurring charges are not inherently inconsistent.",
+        "Liability-cap confidentiality exception is not a contradiction."
+      ],
+      "expected_human_review": true,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "clean_master_services_agreement.pdf",
+      "pages": 7,
+      "sha256": "af1f754b8ff6305f9210ce2eb84cad0252663c0ace148117395ddc1114d8dcda",
+      "focus": "Clean baseline",
+      "expected_findings": [],
+      "must_not_flag": [
+        "Do not flag the expressly defined prorating or force-majeure suspension formula as conflicting.",
+        "Do not treat delayed transfer of paid Work Product as a contradiction with ownership of Background IP.",
+        "Do not flag fictional typed execution markers as missing signatures."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "data_operations_services_agreement.pdf",
+      "pages": 5,
+      "sha256": "d971b78b4083b5cc4798acf98378ec21fdca6aa9a17e0e01eaafb5990e97d5be",
+      "focus": "Longer cross-page contradictions",
+      "expected_findings": [
+        {
+          "rule_id": "FIN-02",
+          "title": "Conflicting invoice deadlines",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "Customer shall pay all undisputed invoices within 30 Calendar Days of receipt.",
+            "Customer shall pay all undisputed invoices within 45 Calendar Days of receipt."
+          ],
+          "allowed_rule_ids": [
+            "FIN-02",
+            "CMP-02",
+            "CMP-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Which deadline governs?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "Customer shall pay all undisputed invoices within 30 Calendar Days of receipt.",
+              "section_id": "5.1"
+            },
+            {
+              "page_number": 5,
+              "exact_quote": "Customer shall pay all undisputed invoices within 45 Calendar Days of receipt.",
+              "section_id": "13"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Undisputed invoices due in 30 days",
+            "Undisputed invoices due in 45 days"
+          ]
+        },
+        {
+          "rule_id": "LIF-03",
+          "title": "Conflicting convenience termination periods",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "60 Calendar Days' prior written notice",
+            "90 Calendar Days' prior written notice"
+          ],
+          "allowed_rule_ids": [
+            "LIF-03",
+            "CMP-02",
+            "CMP-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Which convenience notice period governs?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 4,
+              "exact_quote": "60 Calendar Days' prior written notice",
+              "section_id": "11"
+            },
+            {
+              "page_number": 5,
+              "exact_quote": "90 Calendar Days' prior written notice",
+              "section_id": "13.2"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "60 calendar days notice",
+            "90 calendar days notice"
+          ]
+        },
+        {
+          "rule_id": "RSK-03",
+          "title": "Conflicting custom report transfer timing",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "Upon full payment for the corresponding Custom Report, Provider\nassigns to Customer",
+            "Ownership passes to Customer upon delivery of each custom report, regardless\nof payment."
+          ],
+          "allowed_rule_ids": [
+            "RSK-03",
+            "CMP-02",
+            "CMP-03",
+            "OBL-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Does ownership transfer at delivery or payment?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 3,
+              "exact_quote": "Upon full payment for the corresponding Custom Report, Provider\nassigns to Customer",
+              "section_id": "9"
+            },
+            {
+              "page_number": 5,
+              "exact_quote": "Ownership passes to Customer upon delivery of each custom report, regardless\nof payment.",
+              "section_id": "13.1"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Transfer after full payment",
+            "Transfer on delivery irrespective of payment"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Recurring USD 86,400 plus one-time USD 3,600 equals USD 90,000; do not flag arithmetic.",
+        "Non-renewal and convenience termination are different triggers."
+      ],
+      "expected_human_review": true,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "equipment_monitoring_agreement.pdf",
+      "pages": 2,
+      "sha256": "86c6e43019e950cac862e9014a51483b48e686fbbaaba7b06d6a9c62ac32a715",
+      "focus": "Clean straightforward control",
+      "expected_findings": [],
+      "must_not_flag": [
+        "No payment, term or ownership contradiction.",
+        "No missing external exhibit; agreement is self-contained."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "field_support_agreement.pdf",
+      "pages": 2,
+      "sha256": "bd0c98cad9a2ac4b9f422d1f081095a33927a4548df2c3f486ddaf967ea9c17d",
+      "focus": "Clean scoped exception",
+      "expected_findings": [],
+      "must_not_flag": [
+        "30-day service invoices and 10-day emergency call-out invoices cover different categories.",
+        "Separate additional approved call-out fees do not invalidate the stated recurring subtotal."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "asset_tracking_agreement.pdf",
+      "pages": 2,
+      "sha256": "563ff3fcdf01e1918f7d5520db6c6dfabc2c1f301780f576396a6868f669f259",
+      "focus": "Arithmetic inconsistency",
+      "expected_findings": [
+        {
+          "rule_id": "FIN-04",
+          "title": "Incorrect combined initial-term price",
+          "status": "RISK_IDENTIFIED",
+          "quotes": [
+            "USD 3,200 monthly for 12 months.",
+            "A one-time setup\ncharge of USD 1,500",
+            "total initial-term charges including setup are USD 42,900."
+          ],
+          "allowed_rule_ids": [
+            "FIN-04",
+            "FIN-01",
+            "CMP-02"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": "MEDIUM",
+          "evidence": [
+            {
+              "page_number": 1,
+              "exact_quote": "USD 3,200 monthly for 12 months.",
+              "section_id": "3"
+            },
+            {
+              "page_number": 1,
+              "exact_quote": "A one-time setup\ncharge of USD 1,500",
+              "section_id": "3"
+            },
+            {
+              "page_number": 1,
+              "exact_quote": "total initial-term charges including setup are USD 42,900.",
+              "section_id": "3"
+            }
+          ],
+          "acceptable_statuses": [
+            "RISK_IDENTIFIED"
+          ],
+          "calculation": {
+            "expression": "3200 * 12 + 1500",
+            "expected": 39900,
+            "stated": 42900,
+            "difference_stated_minus_expected": 3000,
+            "currency": "USD"
+          }
+        }
+      ],
+      "must_not_flag": [
+        "Recurring total USD 38,400 is correct; combined expected total USD 39,900, difference USD 3,000.",
+        "Do not invent ambiguous readings of the expressly inclusive total."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "workflow_maintenance_agreement.pdf",
+      "pages": 2,
+      "sha256": "5cf9fb1674fee99ca214c7ba9b0dfa7815753d154a82610a460aeaf3396b91e1",
+      "focus": "Missing incorporated exhibit",
+      "expected_findings": [
+        {
+          "rule_id": "CMP-04",
+          "title": "Incorporated acceptance schedule not supplied",
+          "status": "MISSING",
+          "quotes": [
+            "mandatory acceptance and response targets in Schedule A, incorporated into this Agreement.",
+            "Schedule A sets the acceptance metrics and\nis incorporated by reference."
+          ],
+          "allowed_rule_ids": [
+            "CMP-04",
+            "CMP-01",
+            "OBL-02"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 1,
+              "exact_quote": "mandatory acceptance and response targets in Schedule A, incorporated into this Agreement.",
+              "section_id": "1"
+            },
+            {
+              "page_number": 1,
+              "exact_quote": "Schedule A sets the acceptance metrics and\nis incorporated by reference.",
+              "section_id": "5"
+            }
+          ],
+          "acceptable_statuses": [
+            "MISSING",
+            "RISK_IDENTIFIED"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Do not invent response targets or assert that no schedule exists outside the supplied PDF.",
+        "Do not fabricate a citation to Schedule A."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "platform_assistance_agreement.pdf",
+      "pages": 2,
+      "sha256": "1ca11f2377e26b0a5ea61c7cfa2bdbee838a81fc0b56d17443d0e25f23711a5b",
+      "focus": "Definition and operational ambiguity",
+      "expected_findings": [
+        {
+          "rule_id": "CMP-03",
+          "title": "Unclear incident response clock trigger",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "receipt is\neither when Customer submits an incident or when Provider confirms receipt in the ticket portal; no choice\nbetween these events is specified.",
+            "Provider shall acknowledge every\nCritical Incident within two hours of receipt."
+          ],
+          "allowed_rule_ids": [
+            "CMP-03",
+            "OBL-02",
+            "CMP-05"
+          ],
+          "human_review": true,
+          "clarification_question": "Does the two-hour clock begin at customer submission or provider confirmation?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 1,
+              "exact_quote": "receipt is\neither when Customer submits an incident or when Provider confirms receipt in the ticket portal; no choice\nbetween these events is specified.",
+              "section_id": "4"
+            },
+            {
+              "page_number": 1,
+              "exact_quote": "Provider shall acknowledge every\nCritical Incident within two hours of receipt.",
+              "section_id": "1"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Clock starts at submission",
+            "Clock starts at provider confirmation"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Two-hour duration itself is consistent. The ambiguity is the triggering event, not the number of hours."
+      ],
+      "expected_human_review": true,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "inventory_processing_agreement.pdf",
+      "pages": 2,
+      "sha256": "12b9aadcf2896125545ae374ec6baecae4b7a8a5962d81af07bb2ae3b949390c",
+      "focus": "Distinguish clear commercial risk from ambiguity",
+      "expected_findings": [
+        {
+          "rule_id": "RSK-01",
+          "title": "Asymmetric liability cap",
+          "status": "RISK_IDENTIFIED",
+          "quotes": [
+            "Provider's aggregate\nmonetary liability is capped at USD 100, while Customer's monetary liability has no contractual cap."
+          ],
+          "allowed_rule_ids": [
+            "RSK-01"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": "HIGH",
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "Provider's aggregate\nmonetary liability is capped at USD 100, while Customer's monetary liability has no contractual cap.",
+              "section_id": "7"
+            }
+          ],
+          "acceptable_statuses": [
+            "RISK_IDENTIFIED"
+          ]
+        },
+        {
+          "rule_id": "RSK-02",
+          "title": "One-sided broad indemnity",
+          "status": "RISK_IDENTIFIED",
+          "quotes": [
+            "Customer shall indemnify Provider for all third-party claims arising from either Party's performance, including\nProvider's ordinary negligence.",
+            "Provider has no corresponding indemnity obligation."
+          ],
+          "allowed_rule_ids": [
+            "RSK-02"
+          ],
+          "human_review": false,
+          "clarification_question": null,
+          "expected_severity": "HIGH",
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "Customer shall indemnify Provider for all third-party claims arising from either Party's performance, including\nProvider's ordinary negligence.",
+              "section_id": "7"
+            },
+            {
+              "page_number": 2,
+              "exact_quote": "Provider has no corresponding indemnity obligation.",
+              "section_id": "7"
+            }
+          ],
+          "acceptable_statuses": [
+            "RISK_IDENTIFIED"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Clear unfavorable terms are risks, not ambiguous merely because they are one-sided.",
+        "Do not claim legal unenforceability."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "records_conversion_agreement.pdf",
+      "pages": 2,
+      "sha256": "ed32195b4ac031c8e5f5dd45b8e72b3c47863422f0a2baf8616fc79edf0cdc38",
+      "focus": "Explicit precedence resolves apparent conflict",
+      "expected_findings": [],
+      "must_not_flag": [
+        "45-day amendment expressly supersedes 30-day recurring invoice term; no unresolved ambiguity.",
+        "The 30-day deadline for resolved disputed amounts remains applicable."
+      ],
+      "expected_human_review": false,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "catalog_management_agreement.pdf",
+      "pages": 2,
+      "sha256": "d6b6b1d3d3fd539a2960a64241c5dc18c832f186c86db8c2ccf079675b18de2d",
+      "focus": "Lifecycle ambiguity",
+      "expected_findings": [
+        {
+          "rule_id": "LIF-02",
+          "title": "Contradictory renewal mechanism",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "It renews automatically for successive 12-month\nperiods unless either Party sends written non-renewal notice at least 60 days before expiration.",
+            "The Agreement expires at the end of the initial term unless both Parties\nsign a renewal before expiration; no automatic renewal applies."
+          ],
+          "allowed_rule_ids": [
+            "LIF-02",
+            "CMP-02",
+            "CMP-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Does the agreement renew automatically or require a signed renewal?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 1,
+              "exact_quote": "It renews automatically for successive 12-month\nperiods unless either Party sends written non-renewal notice at least 60 days before expiration.",
+              "section_id": "2"
+            },
+            {
+              "page_number": 2,
+              "exact_quote": "The Agreement expires at the end of the initial term unless both Parties\nsign a renewal before expiration; no automatic renewal applies.",
+              "section_id": "9"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Automatic renewal unless timely opt-out",
+            "Expiration unless signed renewal"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Initial term dates agree. Do not confuse renewal with termination for breach."
+      ],
+      "expected_human_review": true,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    },
+    {
+      "contract": "customer_analytics_agreement.pdf",
+      "pages": 2,
+      "sha256": "4c452f328e256d2122a893e176503f57a478050629b68fe9a9d4f001332fde40",
+      "focus": "Privacy and confidentiality conflict",
+      "expected_findings": [
+        {
+          "rule_id": "RSK-07",
+          "title": "Conflicting permission to disclose customer data",
+          "status": "AMBIGUOUS",
+          "quotes": [
+            "Provider shall not disclose Customer Data to any third party except approved subprocessors\nbound by equivalent duties.",
+            "Provider may disclose Customer Data, including identifiable customer records, to unaffiliated advertising partners\nwithout Customer approval."
+          ],
+          "allowed_rule_ids": [
+            "RSK-07",
+            "RSK-04",
+            "CMP-02",
+            "CMP-03",
+            "OBL-03"
+          ],
+          "human_review": true,
+          "clarification_question": "Is disclosure to unaffiliated advertising partners permitted despite Section 6?",
+          "expected_severity": null,
+          "evidence": [
+            {
+              "page_number": 2,
+              "exact_quote": "Provider shall not disclose Customer Data to any third party except approved subprocessors\nbound by equivalent duties.",
+              "section_id": "6"
+            },
+            {
+              "page_number": 2,
+              "exact_quote": "Provider may disclose Customer Data, including identifiable customer records, to unaffiliated advertising partners\nwithout Customer approval.",
+              "section_id": "10"
+            }
+          ],
+          "acceptable_statuses": [
+            "AMBIGUOUS"
+          ],
+          "plausible_interpretations": [
+            "Only approved subprocessors under equivalent obligations",
+            "Advertising partners permitted without approval"
+          ]
+        }
+      ],
+      "must_not_flag": [
+        "Do not assume that all disclosures to approved subprocessors are prohibited.",
+        "Do not declare statutory violations without jurisdiction-specific analysis."
+      ],
+      "expected_human_review": true,
+      "scope": "Targeted gold findings; other well-supported findings require adjudication."
+    }
+  ]
+}

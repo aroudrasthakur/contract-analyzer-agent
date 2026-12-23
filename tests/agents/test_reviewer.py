@@ -397,7 +397,7 @@ async def test_citation_correction_after_validation_feedback(review_state) -> No
     state["validation_issues"] = {issue.issue_id: issue for issue in issues}
     second = await agent.invoke(state)
     assert second.kind == ReviewTurnKind.CORRECTED_REVIEW
-    assert second.request_purpose == "correction"
+    assert second.request_purpose in {"business_correction", "semantic_correction"}
     assert "this quotation does not appear" not in second.findings[0].evidence[0].exact_quote
     followup = "\n".join(message.content for message in model.calls[1]["messages"])
     assert "VALIDATION FEEDBACK" in followup
@@ -532,7 +532,11 @@ async def test_reassessment_of_unsupported_finding(review_state) -> None:
     assert revised.evidence
     assert revised.related_evidence
     assert second.verification_results[0].verdict == Verdict.SUPPORTED
-    assert second.request_purpose in {"correction", "reassessment"}
+    assert second.request_purpose in {
+        "business_correction",
+        "semantic_correction",
+        "human_reassessment",
+    }
 
 
 @pytest.mark.asyncio

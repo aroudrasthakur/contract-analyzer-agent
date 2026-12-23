@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from contract_analysis.core.models import AnalysisRunStatus, DecisionType, IssueType
+from contract_analysis.core.models import AnalysisRunStatus, IssueType
 from contract_analysis.core.state import ReviewState
 from contract_analysis.human_review.prepare import pending_review_items
 
@@ -124,12 +124,7 @@ def route_after_human_decisions(
         return stored  # type: ignore[return-value]
     if _ctx(state).get("invalid_human_decision"):
         return "human_review_interrupt"
-    decisions = state.get("human_decisions") or {}
-    if any(
-        decision.decision_type
-        in {DecisionType.ACCEPT_INTERPRETATION, DecisionType.PROVIDE_INTERPRETATION}
-        for decision in decisions.values()
-    ) and _ctx(state).get("human_requires_reassessment"):
+    if _ctx(state).get("human_requires_reassessment"):
         return "review_agent"
     if pending_review_items(state):
         return "prepare_human_review"

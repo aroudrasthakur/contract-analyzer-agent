@@ -57,7 +57,7 @@ export default function CoverageView({
     <div className="coverage-view">
       <div className="analysis-section-heading">
         <h2>Rule coverage</h2>
-        <span className="meta">{rules.filter((rule) => Boolean(outcomes[rule.rule_id])).length} of {rules.length} outcomes recorded</span>
+        <span className="meta">{rules.filter((rule) => Boolean(outcomes[rule.rule_id])).length} of {rules.length} outcomes recorded. Coverage is not contractual correctness.</span>
       </div>
       <ul className="coverage-list">
         {rules.map((rule) => {

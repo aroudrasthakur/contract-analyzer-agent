@@ -150,6 +150,18 @@ class OpenAISummaryModel:
                     model=usage.model_name or self._model,
                     assumptions=price_assumptions(usage.model_name or self._model),
                 )
+                tracer = getattr(instrumentation, "tracer", None) if instrumentation is not None else None
+                stats = getattr(tracer, "stats", None)
+                if stats is not None:
+                    stats.record_llm(
+                        retry=False,
+                        failed=False,
+                        structured_failure=False,
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens,
+                        cost_usd=cost,
+                        concurrent=1,
+                    )
                 if span is not None:
                     self._finish_model_span(
                         span,
@@ -197,6 +209,18 @@ class OpenAISummaryModel:
                 model=self._model,
                 assumptions=price_assumptions(self._model),
             )
+            tracer = getattr(self._instrumentation, "tracer", None) if self._instrumentation is not None else None
+            stats = getattr(tracer, "stats", None)
+            if stats is not None:
+                stats.record_llm(
+                    retry=False,
+                    failed=True,
+                    structured_failure=False,
+                    input_tokens=None,
+                    output_tokens=None,
+                    cost_usd=None,
+                    concurrent=1,
+                )
             self._collector.record_provider_error(category)
             if self._logger is not None:
                 self._logger.emit(

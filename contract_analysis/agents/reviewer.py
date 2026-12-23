@@ -10,7 +10,10 @@ from contract_analysis.agents.review_business import (
     is_correction_turn,
     validate_review_business,
 )
-from contract_analysis.agents.review_context import prepare_review_messages
+from contract_analysis.agents.review_context import (
+    has_accepted_review_baseline,
+    prepare_review_messages,
+)
 from contract_analysis.agents.review_parse import (
     coverage_gaps,
     current_schema_fingerprint,
@@ -40,22 +43,61 @@ _TRANSPORT_FAILURES = {
 
 
 def _purpose_for_state(state: ReviewState) -> str:
-    if (state.get("validation_feedback") or "").strip():
-        return "correction"
+    context = state.get("observability_context") or {}
+    if isinstance(context, dict) and context.get("human_requires_reassessment"):
+        return "human_reassessment"
+    feedback = (state.get("validation_feedback") or "").strip()
+    if feedback:
+        upper = feedback.upper()
+        if "STRUCTURED OUTPUT PARSING FAILURE" in upper or "SCHEMA VALIDATION" in upper:
+            return "schema_repair"
+        if "BUSINESS VALIDATION" in upper:
+            return "business_correction"
+        if "SEMANTIC_REASSESSMENT" in upper or "UNSUPPORTED_CONCLUSION" in upper:
+            return "semantic_correction"
+        return "business_correction"
+    messages = list(state.get("messages") or [])
+    if messages and messages[-1].role == "tool":
+        return "tool_continuation"
     verification = state.get("verification_results") or {}
     if any(
         getattr(item, "verdict", None) in {Verdict.UNSUPPORTED, Verdict.PARTIALLY_SUPPORTED}
         for item in verification.values()
     ):
-        return "reassessment"
+        return "semantic_correction"
     findings = state.get("findings") or {}
     if any(
         record.current.status == FindingStatus.UNVERIFIED
         or record.current.verification_status == Verdict.UNSUPPORTED
         for record in findings.values()
     ):
+        return "semantic_correction"
+    if not has_accepted_review_baseline(state):
+        return "initial_review"
+    return "semantic_correction"
+
+
+def _request_kind_for_purpose(purpose: str) -> str:
+    if purpose == "tool_continuation":
+        return "continuation"
+    if purpose in {"schema_repair", "business_correction", "semantic_correction"}:
+        return "repair"
+    if purpose == "human_reassessment":
         return "reassessment"
-    return "review_agent"
+    return "initial"
+
+
+def _triggering_issue(state: ReviewState) -> str | None:
+    issues = state.get("validation_issues") or {}
+    open_ids = [
+        issue.issue_id
+        for issue in issues.values()
+        if not str(issue.explanation).startswith("Resolved:")
+    ]
+    if open_ids:
+        return ",".join(sorted(open_ids)[:8])
+    feedback = (state.get("validation_feedback") or "").strip()
+    return feedback.splitlines()[0][:160] if feedback else None
 
 
 def _metrics_from(model: Any, instrumentation: Any | None, state: ReviewState) -> ExecutionMetrics | None:
@@ -80,20 +122,31 @@ async def _complete_once(
     iteration: int | None,
     previous_response_id: str | None = None,
     prompt_cache_key: str | None = None,
+    validation_issue: str | None = None,
 ) -> ReviewTurn:
     kwargs: dict[str, Any] = {"model": model_name, "tools": tools}
     try:
         signature = inspect.signature(model.complete)
-        if "purpose" in signature.parameters:
+        accepts_var_kw = any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+        if "purpose" in signature.parameters or accepts_var_kw:
             kwargs["purpose"] = purpose
-        if "iteration" in signature.parameters:
+        if "iteration" in signature.parameters or accepts_var_kw:
             kwargs["iteration"] = iteration
-        if "request_kind" in signature.parameters:
-            kwargs["request_kind"] = "repair" if purpose == "correction" else "initial"
-        if "previous_response_id" in signature.parameters and previous_response_id:
+        if "request_kind" in signature.parameters or accepts_var_kw:
+            kwargs["request_kind"] = _request_kind_for_purpose(purpose)
+        if previous_response_id and (
+            "previous_response_id" in signature.parameters or accepts_var_kw
+        ):
             kwargs["previous_response_id"] = previous_response_id
-        if "prompt_cache_key" in signature.parameters and prompt_cache_key:
+        if prompt_cache_key and ("prompt_cache_key" in signature.parameters or accepts_var_kw):
             kwargs["prompt_cache_key"] = prompt_cache_key
+        if validation_issue and (
+            "validation_issue" in signature.parameters or accepts_var_kw
+        ):
+            kwargs["validation_issue"] = validation_issue
     except (TypeError, ValueError):
         pass
     return await model.complete(messages, **kwargs)
@@ -282,7 +335,7 @@ class ReviewAgent:
         if not isinstance(document, Document):
             raise ValueError("ReviewState.document is required")
         messages = prepare_review_messages(state, document_metadata=document_metadata)
-        purpose = _purpose_for_state(state)
+        purpose = _purpose_for_state({**state, "messages": messages})
         metrics_before = state.get("execution_metrics")
         resolved_iteration = iteration
         if resolved_iteration is None and isinstance(metrics_before, ExecutionMetrics):
@@ -302,6 +355,7 @@ class ReviewAgent:
                 iteration=resolved_iteration,
                 previous_response_id=previous_response_id,
                 prompt_cache_key=str(state.get("analysis_id") or "") or None,
+                validation_issue=_triggering_issue(state),
             )
         except Exception as exc:  # noqa: BLE001 - graph needs a structured model failure
             error = f"{type(exc).__name__}: {exc}"

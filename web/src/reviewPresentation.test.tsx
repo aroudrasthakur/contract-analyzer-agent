@@ -18,7 +18,11 @@ describe("review presentation", () => {
       finding_id: "f1", rule_id: "R1", title: "Payment deadline",
       status: "AMBIGUOUS", severity: "MEDIUM", observation: "The deadline is unclear.",
       reasoning: "The wording allows two interpretations.", category: "financial",
-      evidence: [{ page_number: 3, section_id: "2.1", exact_quote: "Payment is due upon acceptance." }],
+      verification_status: "SUPPORTED",
+      interpretation_status: "UNRESOLVED",
+      human_resolution: "UNRESOLVED",
+      affected_parties: ["Northbridge Analytics LLC"],
+      evidence: [{ page_number: 3, section_id: "2.1", exact_quote: "Payment is due upon acceptance.", citation_match: "EXACT" }],
     };
     const markup = renderToStaticMarkup(
       <FindingsPanel findings={[finding]} initialOpenId="f1" onOpenPage={vi.fn()} />,
@@ -27,6 +31,15 @@ describe("review presentation", () => {
     expect(markup).toContain("Contract evidence");
     expect(markup).toContain("Payment is due upon acceptance.");
     expect(markup).toContain("Page 3");
+    expect(markup).toContain("Classification.");
+    expect(markup).toContain("Semantic verification.");
+    expect(markup).toContain("Supported");
+    expect(markup).toContain("Citation validity.");
+    expect(markup).toContain("Exact");
+    expect(markup).toContain("Interpretation status.");
+    expect(markup).toContain("Unresolved");
+    expect(markup).toContain("Human resolution.");
+    expect(markup).toContain("Northbridge Analytics LLC");
   });
 
   it("renders a readable review-required status, not just a color", () => {

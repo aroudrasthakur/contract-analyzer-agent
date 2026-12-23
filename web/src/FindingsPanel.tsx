@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { categoryLabel, humanizeToken } from "./format";
+import { categoryLabel, citationValidity, humanizeToken } from "./format";
 import type { Finding } from "./types";
 
 const CATEGORIES = [
@@ -38,9 +38,18 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
       }
       if (
         unresolvedOnly &&
+        finding.interpretation_status !== "UNRESOLVED" &&
         finding.status !== "AMBIGUOUS" &&
         finding.human_resolution !== "PENDING" &&
         finding.human_resolution !== "UNRESOLVED"
+      ) {
+        return false;
+      }
+      if (
+        unresolvedOnly &&
+        (finding.interpretation_status === "RESOLVED" ||
+          finding.human_resolution === "ACCEPTED" ||
+          finding.human_resolution === "PROVIDED")
       ) {
         return false;
       }
@@ -116,7 +125,7 @@ export default function FindingsPanel({ findings, onOpenPage, initialOpenId = nu
                     <span className={`sev-${finding.severity}`}>{humanizeToken(finding.severity)} severity</span>
                     {section ? <span>Section {section}</span> : null}
                     {page ? <span className="tabular">p. {page}</span> : null}
-                    <span>{finding.verification_status ? humanizeToken(finding.verification_status) : "Unverified"}</span>
+                    <span>{finding.verification_status ? humanizeToken(finding.verification_status) : "Not reviewed"}</span>
                   </span>
                 </button>
                 {open ? <FindingDetail finding={finding} onOpenPage={onOpenPage} /> : null}
@@ -171,13 +180,23 @@ function FindingDetail({
         </p>
       ) : null}
       <p>
-        <strong>Verification.</strong> {finding.verification_status || "Not recorded"}
+        <strong>Classification.</strong> {humanizeToken(finding.status)}
       </p>
-      {finding.human_resolution && finding.human_resolution !== "NOT_REQUIRED" ? (
-        <p>
-          <strong>Human decision.</strong> {finding.human_resolution.replaceAll("_", " ")}
-        </p>
-      ) : null}
+      <p>
+        <strong>Severity.</strong> {humanizeToken(finding.severity)}
+      </p>
+      <p>
+        <strong>Semantic verification.</strong> {finding.verification_status ? humanizeToken(finding.verification_status) : "Not reviewed"}
+      </p>
+      <p>
+        <strong>Citation validity.</strong> {humanizeToken(citationValidity(finding))}
+      </p>
+      <p>
+        <strong>Interpretation status.</strong> {humanizeToken(finding.interpretation_status || "NOT_REQUIRED")}
+      </p>
+      <p>
+        <strong>Human resolution.</strong> {humanizeToken(finding.human_resolution || "NOT_REQUIRED")}
+      </p>
       <button type="button" className="linkish" onClick={() => setMore((value) => !value)}>
         {more ? "Hide secondary fields" : "Show secondary fields"}
       </button>

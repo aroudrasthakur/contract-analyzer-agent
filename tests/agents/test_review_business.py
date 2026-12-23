@@ -85,7 +85,28 @@ def test_correction_turn_allows_partial_rule_arrays() -> None:
     assert draft is not None
     state = _state()
     state["validation_feedback"] = "Correct the citation."
-    state["rule_applicability"] = {"GEN-01": object()}
+    from contract_analysis.core.models import FindingStatus, RuleAssignment, RuleOutcome
+    from tests.integration.review_helpers import coverage_rows
+
+    applicability, outcomes = coverage_rows()
+    state["rule_applicability"] = {
+        row["rule_id"]: RuleAssignment(
+            rule_id=row["rule_id"],
+            applicable=row["applicable"],
+            applicability_reason=row["applicability_reason"],
+            supporting_evidence=[],
+        )
+        for row in applicability
+    }
+    state["rule_outcomes"] = {
+        row["rule_id"]: RuleOutcome(
+            rule_id=row["rule_id"],
+            classification=FindingStatus(row["classification"]),
+            finding_ids=row["finding_ids"],
+            notes=row["notes"],
+        )
+        for row in outcomes
+    }
     errors = validate_review_business(draft, state)
     assert not any("exactly once" in item for item in errors)
 

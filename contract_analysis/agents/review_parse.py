@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from pydantic import ValidationError
@@ -247,54 +246,18 @@ def finding_from_review_draft(draft: FindingReview, document: Document) -> Findi
     )
 
 
-def _issue_key(finding: Finding) -> str:
-    related = [rule_id for rule_id in (finding.rule_ids or [finding.rule_id]) if rule_id]
-    rules = ",".join(sorted(set(related)))
-    title = re.sub(r"\s+", " ", finding.title.strip().lower())
-    return f"{rules}|{title}"
-
-
 def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
-    """Merge repeated findings that describe the same underlying issue."""
+    """Keep findings distinct by stable finding_id. Do not merge by title or rule."""
     by_id: dict[str, Finding] = {}
-    by_issue: dict[str, str] = {}
     order: list[str] = []
     for finding in findings:
-        issue = _issue_key(finding)
-        existing_id = finding.finding_id if finding.finding_id in by_id else by_issue.get(issue)
-        if existing_id is None:
-            by_id[finding.finding_id] = finding
-            by_issue[issue] = finding.finding_id
-            order.append(finding.finding_id)
-            continue
-        current = by_id[existing_id]
-        merged_rules = list(
-            dict.fromkeys(
-                [
-                    rule_id
-                    for rule_id in [*current.rule_ids, *finding.rule_ids, finding.rule_id]
-                    if rule_id
-                ]
-            )
-        )
-        evidence = list(current.evidence)
-        seen_quotes = {(e.page_number, e.start_offset, e.end_offset, e.exact_quote) for e in evidence}
-        for item in finding.evidence:
-            key = (item.page_number, item.start_offset, item.end_offset, item.exact_quote)
-            if key not in seen_quotes:
-                evidence.append(item)
-                seen_quotes.add(key)
-        by_id[existing_id] = current.model_copy(
-            update={
-                "rule_ids": merged_rules,
-                "evidence": evidence,
-                "related_evidence": [*current.related_evidence, *finding.related_evidence],
-                "conflicting_evidence": [
-                    *current.conflicting_evidence,
-                    *finding.conflicting_evidence,
-                ],
-            }
-        )
+        finding_id = (finding.finding_id or "").strip()
+        if not finding_id:
+            raise ValueError("finding_id must not be empty")
+        if finding_id in by_id:
+            raise ValueError(f"duplicate finding identifier {finding_id}")
+        by_id[finding_id] = finding
+        order.append(finding_id)
     return [by_id[fid] for fid in order]
 
 

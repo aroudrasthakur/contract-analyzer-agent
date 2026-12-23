@@ -14,6 +14,7 @@ from contract_analysis.core.models import (
     HumanDecision,
     HumanResolutionStatus,
     HumanReviewItem,
+    InterpretationStatus,
 )
 from contract_analysis.core.state import ReviewState
 from contract_analysis.human_review.package import package_from_review_item
@@ -21,6 +22,49 @@ from contract_analysis.human_review.package import package_from_review_item
 
 class HumanDecisionValidationError(ValueError):
     """Raised when a human decision cannot be normalized."""
+
+
+def _decision_payload_analysis_id(decision: HumanDecision | dict[str, Any]) -> str:
+    if isinstance(decision, dict):
+        return str(decision.get("analysis_id") or "").strip()
+    return ""
+
+
+def _item_analysis_id(review_item: HumanReviewItem) -> str:
+    return package_from_review_item(review_item).analysis_id.strip()
+
+
+def _assert_analysis_membership(
+    *,
+    state_analysis_id: str,
+    review_item: HumanReviewItem,
+    decision: HumanDecision | dict[str, Any],
+) -> None:
+    expected = (state_analysis_id or "").strip()
+    item_analysis = _item_analysis_id(review_item)
+    payload_analysis = _decision_payload_analysis_id(decision)
+    if expected and item_analysis and item_analysis != expected:
+        raise HumanDecisionValidationError(
+            "Review item does not belong to this analysis."
+        )
+    if expected and payload_analysis and payload_analysis != expected:
+        raise HumanDecisionValidationError(
+            "Human decision does not belong to this analysis."
+        )
+    if item_analysis and payload_analysis and item_analysis != payload_analysis:
+        raise HumanDecisionValidationError(
+            "Human decision analysis_id does not match the review item."
+        )
+
+
+def _decisions_equivalent(left: HumanDecision, right: HumanDecision) -> bool:
+    return (
+        left.review_id == right.review_id
+        and left.decision_type == right.decision_type
+        and left.selected_interpretation == right.selected_interpretation
+        and left.justification == right.justification
+        and left.reviewer == right.reviewer
+    )
 
 
 def validate_human_decision(
@@ -42,7 +86,17 @@ def validate_human_decision(
         _assert_decision_matches_item(decision, review_item)
         return decision
 
+    if not isinstance(decision, dict):
+        raise HumanDecisionValidationError(
+            "Human decisions must identify a review_id; list position is not accepted."
+        )
+
     raw = dict(decision)
+    if "index" in raw or "position" in raw:
+        if not raw.get("review_id"):
+            raise HumanDecisionValidationError(
+                "Human decisions must identify a review_id; list position is not accepted."
+            )
     review_id = raw.get("review_id", review_item.review_id)
     if review_id != review_item.review_id:
         raise HumanDecisionValidationError("review_id must match the review package.")
@@ -156,13 +210,25 @@ def _resolution_for(decision: HumanDecision) -> HumanResolutionStatus:
     return HumanResolutionStatus.UNRESOLVED
 
 
+def _interpretation_for(decision: HumanDecision) -> InterpretationStatus:
+    if decision.decision_type == DecisionType.LEAVE_UNRESOLVED:
+        return InterpretationStatus.UNRESOLVED
+    return InterpretationStatus.RESOLVED
+
+
 def _revise_finding(
     record: FindingRecord,
     *,
     resolution: HumanResolutionStatus,
+    interpretation_status: InterpretationStatus,
 ) -> FindingRecord:
     current = record.current
-    updated = current.model_copy(update={"human_resolution": resolution})
+    updated = current.model_copy(
+        update={
+            "human_resolution": resolution,
+            "interpretation_status": interpretation_status,
+        }
+    )
     history = list(record.history)
     history.append(
         FindingRevision(
@@ -192,6 +258,10 @@ def apply_human_decision(
     """
     items = dict(state.get("human_review_items") or {})
     if review_item is None:
+        if not isinstance(decision, (HumanDecision, dict)):
+            raise HumanDecisionValidationError(
+                "Human decisions must identify a review_id; list position is not accepted."
+            )
         review_id = (
             decision.review_id
             if isinstance(decision, HumanDecision)
@@ -202,22 +272,75 @@ def apply_human_decision(
             raise HumanDecisionValidationError(
                 "No pending review item matches this decision."
             )
+    stored_item = items.get(review_item.review_id)
+    if stored_item is not None:
+        if set(stored_item.related_finding_ids) != set(review_item.related_finding_ids):
+            raise HumanDecisionValidationError(
+                "Review item finding associations do not match the stored review item."
+            )
+        if set(stored_item.related_rule_ids) != set(review_item.related_rule_ids):
+            raise HumanDecisionValidationError(
+                "Review item rule associations do not match the stored review item."
+            )
+    _assert_analysis_membership(
+        state_analysis_id=str(state.get("analysis_id") or ""),
+        review_item=review_item,
+        decision=decision,
+    )
     existing = dict(state.get("human_decisions") or {})
-    if review_item.review_id in existing:
-        raise HumanDecisionValidationError(
-            f"A decision is already recorded for review item {review_item.review_id}."
-        )
     normalized = validate_human_decision(decision, review_item)
+    prior = existing.get(review_item.review_id)
+    if prior is not None:
+        if _decisions_equivalent(prior, normalized):
+            findings = dict(state.get("findings") or {})
+            package = package_from_review_item(review_item)
+            return {
+                "human_decisions": existing,
+                "findings": findings,
+                "updated_finding_ids": [],
+                "preserved_evidence": [
+                    ev.model_dump(mode="json") for ev in review_item.evidence
+                ],
+                "source_question": package.question,
+                "selected_interpretation": prior.selected_interpretation,
+                "decision": prior,
+            }
+        raise HumanDecisionValidationError(
+            f"A conflicting decision is already recorded for review item {review_item.review_id}."
+        )
     existing[normalized.review_id] = normalized
 
     findings = dict(state.get("findings") or {})
     resolution = _resolution_for(normalized)
+    interpretation_status = _interpretation_for(normalized)
     updated_findings: dict[str, FindingRecord] = {}
+    missing_ids = [
+        finding_id
+        for finding_id in review_item.related_finding_ids
+        if finding_id not in findings
+    ]
+    if missing_ids:
+        raise HumanDecisionValidationError(
+            "Review item references unknown finding identifiers: "
+            + ", ".join(missing_ids)
+        )
     for finding_id in review_item.related_finding_ids:
-        record = findings.get(finding_id)
-        if record is None:
-            continue
-        revised = _revise_finding(record, resolution=resolution)
+        record = findings[finding_id]
+        original_status = record.current.status
+        original_quotes = [ev.exact_quote for ev in record.current.evidence]
+        revised = _revise_finding(
+            record,
+            resolution=resolution,
+            interpretation_status=interpretation_status,
+        )
+        if revised.current.status != original_status:
+            raise HumanDecisionValidationError(
+                "Human decisions must not change finding classification."
+            )
+        if [ev.exact_quote for ev in revised.current.evidence] != original_quotes:
+            raise HumanDecisionValidationError(
+                "Human decisions must not alter original contract quotations."
+            )
         findings[finding_id] = revised
         updated_findings[finding_id] = revised
 

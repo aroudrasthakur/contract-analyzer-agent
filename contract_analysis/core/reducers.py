@@ -4,10 +4,19 @@ from __future__ import annotations
 
 from typing import Any, Callable, TypeVar
 
+from contract_analysis.core.identity import (
+    preserve_application_owned_finding,
+    preserve_classification,
+    require_id,
+)
 from contract_analysis.core.models import (
+    ContractClassification,
     Finding,
     FindingRecord,
     FindingRevision,
+    HumanDecision,
+    RuleAssignment,
+    RuleOutcome,
     VerificationResult,
     finding_payload_equal,
 )
@@ -34,26 +43,127 @@ def merge_by_key(
         else:
             items = [update]
         for item in items:
-            key = str(getattr(item, key_attr))
+            key = require_id(str(getattr(item, key_attr)), kind=key_attr)
             base[key] = item
         return base
 
     return _merge
 
 
-merge_rule_assignments = merge_by_key("rule_id")
-merge_rule_outcomes = merge_by_key("rule_id")
+def merge_rule_assignments(
+    existing: dict[str, RuleAssignment] | None,
+    update: RuleAssignment | list[RuleAssignment] | dict[str, RuleAssignment] | None,
+) -> dict[str, RuleAssignment]:
+    """Upsert applicability rows by rule ID. Empty reason keeps prior metadata."""
+    base: dict[str, RuleAssignment] = dict(existing or {})
+    if update is None:
+        return base
+    if isinstance(update, dict):
+        items = list(update.values())
+    elif isinstance(update, list):
+        items = update
+    else:
+        items = [update]
+    for item in items:
+        rule_id = require_id(item.rule_id, kind="rule_id")
+        prior = base.get(rule_id)
+        if prior is not None and not (item.applicability_reason or "").strip():
+            item = item.model_copy(
+                update={"applicability_reason": prior.applicability_reason}
+            )
+        base[rule_id] = item
+    return base
+
+
+def merge_rule_outcomes(
+    existing: dict[str, RuleOutcome] | None,
+    update: RuleOutcome | list[RuleOutcome] | dict[str, RuleOutcome] | None,
+) -> dict[str, RuleOutcome]:
+    """Upsert outcomes by rule ID. Empty notes keep prior metadata."""
+    base: dict[str, RuleOutcome] = dict(existing or {})
+    if update is None:
+        return base
+    if isinstance(update, dict):
+        items = list(update.values())
+    elif isinstance(update, list):
+        items = update
+    else:
+        items = [update]
+    for item in items:
+        rule_id = require_id(item.rule_id, kind="rule_id")
+        prior = base.get(rule_id)
+        if prior is not None and not (item.notes or "").strip() and prior.notes:
+            item = item.model_copy(update={"notes": prior.notes})
+        base[rule_id] = item
+    return base
+
+
 merge_tool_results = merge_by_key("tool_call_id")
 merge_validation_issues = merge_by_key("issue_id")
 merge_human_review_items = merge_by_key("review_id")
-merge_human_decisions = merge_by_key("review_id")
+
+
+def _decision_equal(left: HumanDecision, right: HumanDecision) -> bool:
+    return (
+        left.review_id == right.review_id
+        and left.decision_type == right.decision_type
+        and left.selected_interpretation == right.selected_interpretation
+        and left.justification == right.justification
+        and left.reviewer == right.reviewer
+    )
+
+
+def merge_human_decisions(
+    existing: dict[str, HumanDecision] | None,
+    update: HumanDecision | list[HumanDecision] | dict[str, HumanDecision] | None,
+) -> dict[str, HumanDecision]:
+    """Merge decisions by review ID. Identical repeats are idempotent."""
+    base: dict[str, HumanDecision] = dict(existing or {})
+    if update is None:
+        return base
+    if isinstance(update, dict):
+        items = list(update.values())
+    elif isinstance(update, list):
+        items = update
+    else:
+        items = [update]
+    for item in items:
+        require_id(item.review_id, kind="review_id")
+        prior = base.get(item.review_id)
+        if prior is None:
+            base[item.review_id] = item
+            continue
+        if _decision_equal(prior, item):
+            continue
+        raise IdentityError(
+            f"conflicting human decision for review item {item.review_id}"
+        )
+    return base
+
+
+def merge_classification(
+    existing: ContractClassification | None,
+    update: ContractClassification | None,
+) -> ContractClassification | None:
+    """Last classification write, preserving established legal party names."""
+    return preserve_classification(existing, update)
 
 
 def merge_verification_results(
     existing: dict[str, VerificationResult] | None,
     update: VerificationResult | list[VerificationResult] | dict[str, VerificationResult] | None,
 ) -> dict[str, VerificationResult]:
-    return merge_by_key("finding_id")(existing, update)
+    if update is None:
+        return dict(existing or {})
+    if isinstance(update, dict):
+        items = list(update.values())
+    elif isinstance(update, list):
+        items = update
+    else:
+        items = [update]
+    for item in items:
+        require_id(item.finding_id, kind="finding_id")
+    return merge_by_key("finding_id")(existing, items)
 
 
 def _normalize_findings_update(
@@ -72,6 +182,9 @@ def _apply_finding_merge(
     base: dict[str, FindingRecord],
     finding: Finding,
 ) -> None:
+    finding_id = require_id(finding.finding_id, kind="finding_id")
+    if finding.finding_id != finding_id:
+        finding = finding.model_copy(update={"finding_id": finding_id})
     record = base.get(finding.finding_id)
     if record is None:
         base[finding.finding_id] = FindingRecord(
@@ -81,6 +194,7 @@ def _apply_finding_merge(
             history=[],
         )
         return
+    finding = preserve_application_owned_finding(record.current, finding)
     if finding_payload_equal(record.current, finding):
         return
     history = list(record.history)
@@ -103,6 +217,7 @@ def merge_findings(
     base: dict[str, FindingRecord] = dict(existing or {})
     if isinstance(update, dict):
         for finding_id, record in sorted(update.items()):
+            require_id(finding_id, kind="finding_id")
             if finding_id != record.finding_id:
                 raise ValueError("finding record key must match finding_id")
             base[finding_id] = record

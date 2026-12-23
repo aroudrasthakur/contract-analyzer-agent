@@ -22,12 +22,10 @@ def test_checkpoint_serializer_round_trip_review_state(sample_document) -> None:
 def test_finding_revision_after_replay(sample_document) -> None:
     serializer = build_checkpoint_serializer()
     state = initial_review_state(sample_document, analysis_id="analysis_history")
+    first = merge_findings({}, make_finding("finding_rev"))
     state["findings"] = merge_findings(
-        {},
-        [
-            make_finding("finding_rev"),
-            make_finding("finding_rev").model_copy(update={"observation": "Revised"}),
-        ],
+        first,
+        make_finding("finding_rev").model_copy(update={"observation": "Revised"}),
     )
     packed = serializer.dumps_typed(state)
     restored = serializer.loads_typed(packed)

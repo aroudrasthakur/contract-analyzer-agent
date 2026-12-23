@@ -22,6 +22,7 @@ _META_PREFIXES = (
     "question:",
     "additional:",
     "interp:",
+    "analysis:",
 )
 
 
@@ -62,6 +63,7 @@ class ReviewPackage:
     investigations_performed: list[str] = field(default_factory=list)
     implications: str = ""
     recommended_action: str = ""
+    analysis_id: str = ""
 
     def to_review_item(self) -> HumanReviewItem:
         return HumanReviewItem(
@@ -94,6 +96,7 @@ def package_from_review_item(item: HumanReviewItem) -> ReviewPackage:
         review_id=item.review_id,
         related_finding_ids=list(item.related_finding_ids),
         related_rule_ids=list(item.related_rule_ids),
+        analysis_id=str(meta.get("analysis") or ""),
         issue_type=item.issue_type,
         title=item.title,
         explanation=item.explanation,
@@ -130,6 +133,8 @@ def _encode_investigations(package: ReviewPackage) -> list[str]:
         f"parties:{'; '.join(package.affected_parties)}",
         f"question:{package.question}",
     ]
+    if package.analysis_id:
+        lines.append(f"analysis:{package.analysis_id}")
     for info in package.additional_information:
         lines.append(f"additional:{info}")
     for index, option in enumerate(package.interpretations, start=1):
@@ -171,6 +176,8 @@ def _decode_investigations(lines: list[str]) -> dict[str, object]:
             meta["parties"] = [p.strip() for p in raw.split(";") if p.strip()]
         elif line.startswith("question:"):
             meta["question"] = line.split(":", 1)[1]
+        elif line.startswith("analysis:"):
+            meta["analysis"] = line.split(":", 1)[1]
         elif line.startswith("additional:"):
             additional.append(line.split(":", 1)[1])
         elif line.startswith("interp:"):

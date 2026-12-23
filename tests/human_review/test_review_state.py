@@ -189,7 +189,7 @@ def test_leave_unresolved_does_not_repeat_request() -> None:
     )
 
 
-def test_duplicate_decision_is_rejected() -> None:
+def test_duplicate_decision_is_idempotent() -> None:
     state, _, _ = contradictory_termination_state()
     item = prepare_review_items(state)[0]
     state["human_review_items"] = {item.review_id: item}
@@ -200,8 +200,20 @@ def test_duplicate_decision_is_rejected() -> None:
     }
     first = apply_human_decision(state, payload, item)
     state["human_decisions"] = first["human_decisions"]
+    state["findings"] = first["findings"]
+    second = apply_human_decision(state, payload, item)
+    assert second["decision"].review_id == first["decision"].review_id
+    assert len(second["human_decisions"]) == 1
     with pytest.raises(HumanDecisionValidationError):
-        apply_human_decision(state, payload, item)
+        apply_human_decision(
+            state,
+            {
+                "option": 3,
+                "reviewer": "reviewer-1",
+                "justification": "A different unresolved reason.",
+            },
+            item,
+        )
 
 
 def test_decision_cannot_target_wrong_finding() -> None:
